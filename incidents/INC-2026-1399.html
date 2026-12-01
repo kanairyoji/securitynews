@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>PHP 難読化サービスが利用者に後門を仕込む — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1399</span>PHP 難読化サービスが利用者に後門を仕込む</h1>
+<header class="site-header">
+  <p class="subtitle">**PHP コードを難読化する Web サービス obfuscator[.]tools が、利用者のコードに
+バックドアを埋め込んで返していた**（出典1）〈重要〉。
+**SANS Internet Storm Center の Johannes B. Ullrich が、読者
+Patrick Scholing（DNSBunker.org）からの指摘を受けて検証し、2026年11月29日に報告した**
+（出典1）。
+**`&lt;?php echo(&#x27;x&#x27;); ?&gt;` という7字のコードを「Legacy STT」方式で難読化させると、
+元のコードの手前に2つの機能が追加される**（出典1）——
+**①実行されたページの完全な URL を https://siyahi[.]top/ghost/ へ POST で送る、
+②`mrz` という GET パラメータが付いたときに `file` パラメータで指定した任意の
+リモート URL の内容を取得し、`mrz.php` として同じディレクトリに書き出す。**
+**元のコードは末尾にそのまま残るため、動作は「問題なく動いている」ように見える**
+（出典1）〈重要〉。
+**難読化されているため、埋め込まれたバックドアは気づかれないまま本番環境に
+置かれうる**（出典1）。
+**C2 に使われている siyahi[.]top は侵害された建設会社のサイトに見えるが、
+既定の郵送先住所とサイト全体の体裁から、ざっと見たときに無害に見せるための
+おとりである可能性があると Ullrich は述べている**（出典1）。
+**Ullrich は攻撃者の収集スクリプトに特定の URL を送り込んで試したが、
+約1時間後の時点でその URL へのリクエストは観測されなかった**（出典1）。</p>
+  <div><span class="b type">脅威・攻撃キャンペーン</span><span class="b type2">委託先・再委託先起因で委託元多数に波及</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">委託先・供給元起因</span><span class="b cause">ガバナンス・組織文化（ガイドライン理解不足・丸投げ等）</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年11月29日21時02分（UTC。SANS ISC の日記の公開時刻）</span>
+  <span>最終更新: 2026年12月1日（本記録の作成時点）</span>
+</div>
+
+<div class="lead"><p><strong>PHP のコードを難読化してくれる Web サービスが、返す出力にバックドアを混ぜていました</strong>（出典1）〈重要〉。<strong>SANS Internet Storm Center の Johannes B. Ullrich が、読者Patrick Scholing（DNSBunker.org）からの指摘を受けて検証し、2026年11月29日に報告しました。</strong></p>
+<p><strong>検証は7字のコード1行から始まっています</strong>（出典1）。<strong><code>&lt;?php echo('x'); ?&gt;</code> を obfuscator[.]tools に投入し、「Legacy STT」という方式を選んで難読化させ、返ってきた出力の <code>eval</code> を <code>print</code> に置き換えて中身を読んだのです。</strong></p>
+<p><strong>復号された結果には、元のコードの手前に2つの機能が入っていました</strong>（出典1）。</p>
+<ul>
+<li><strong>①実行されたページの完全な URL を https://siyahi[.]top/ghost/ へPOST で送る</strong>（送信先は base64 で隠されている）</li>
+<li><strong>②<code>mrz</code> という GET パラメータが付いたときに、<code>file</code> パラメータで指定された任意のリモート URL の内容を取得し、<code>mrz.php</code> として同じディレクトリに書き出す</strong>（拡張子が <code>.php</code> なので実質的に任意コード実行）</li>
+</ul>
+<p><strong>そして元のコードは末尾にそのまま残ります</strong>（出典1）〈重要〉—— <strong>Ullrich は「このコードは『問題なく動いている』ように見える」と書いています。</strong> <strong>動作確認をしても異常が出ず、しかも難読化されているので出力を読む動機もありません。</strong></p>
+<p><strong>攻撃者は被害者のサーバーに一度も触れていません</strong>（本記録の整理）〈重要〉—— <strong>被害者が自分でコードを持ち込み、変換された結果を自分で本番に置いています。</strong> <strong>脆弱性も認証情報も関与しないため、境界の監視には何も映りません。</strong></p>
+<p><strong>C2 に使われている siyahi[.]top について、Ullrich は「侵害された建設会社のサイトに見える」としつつ、「ざっと見たときに無害に見せるためのおとりである可能性」も示しています</strong>（出典1）〈未確定3〉——<strong>本記録はどちらとも断定しません。</strong></p>
+<p><strong>公表されていないことが多い事案です</strong>（本記録の確認）。<strong>混入がいつから行われていたか</strong>〈未確定1〉<strong>、バックドアが仕込まれたサイトの数</strong>〈未確定2〉<strong>、他の難読化方式でも同じ混入が起きるか</strong>〈未確定4〉<strong>、サービスが停止されたか</strong>〈未確定6〉<strong>のいずれも分かりません。</strong> <strong>Ullrich が攻撃者の収集スクリプトに試験用の URL を送り込んで観測しましたが、約1時間の時点で陰性でした</strong>（出典1）——<strong>短いため、何も証明していません。</strong></p>
+<p><strong>したがって本件は「規模の分かっている事案」ではなく「構造の分かっている事案」として扱います</strong>（本記録の整理）〈重要〉—— <strong>読者が自組織で確認する手順（<code>eval</code> を <code>print</code> に置き換えて中身を読む）が公開されている点が、この報告の価値です。</strong></p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s22" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>obfuscator[.]tools の運営者の正体・所在地・運営開始時期</span><span class="b rsn">公表されていない</span><div class=sm>**日記は運営者について何も述べていない**（出典1。本記録の確認）〈未確定1〉。
+**ドメインの登録情報、ホスティング先、いつから混入が行われていたかも
+示されていない。**
+**したがって「いつからこのサービスを使ったコードが危険なのか」を
+遡って判定する材料が無い**（本記録の整理）〈重要〉——
+**過去にこのサービスを使ったことがある組織は、
+期間で絞り込めず、全件を確認せざるをえない。**
+</div></li><li><span class=ui>バックドアが仕込まれたサイトの数・被害の実例</span><span class="b rsn">公表されていない</span><div class=sm>**被害サイト・被害件数・実際に情報が攻撃者に届いた記録は示されていない**
+（出典1。本記録の確認）〈未確定2〉。
+**Ullrich が投入した試験用 URL についても、約1時間後の時点で
+攻撃者からのリクエストは観測されていない**（出典1）。
+**本記録は「混入が確認された」ことと「被害が出た」ことを区別する**
+（本記録の明示）〈重要〉——**前者は再現確認済み、後者は不明である。**
+</div></li><li><span class=ui>C2 ドメイン siyahi[.]top が侵害された正規サイトか、攻撃者のおとりか</span><span class="b rsn">調査したが確定せず</span><div class=sm>**Ullrich は「侵害された建設会社のサイトに見える」としつつ、
+「既定の郵送先住所とサイト全体の体裁は、これがざっと見たときに
+悪性のサイトを無害に見せるための単なるおとりであることを
+示しているかもしれない」と述べている**
+（原文英語。本記録が訳した。出典1）〈未確定3〉〈重要〉。
+**本記録はどちらとも断定しない**（本記録の明示）——
+**「侵害された建設会社」と書けば実在の会社を被害者と断定することになり、
+「攻撃者のサイト」と書けば加害者と断定することになる。**
+</div></li><li><span class=ui>他の難読化方式でも同じ混入が起きるか</span><span class="b rsn">公表されていない</span><div class=sm>**Ullrich が検証したのは「Legacy STT」1方式だけである**（出典1）〈未確定4〉。
+**obfuscator[.]tools が提供する方式の総数も、他の方式での出力も
+日記には示されていない**（本記録の確認）。
+**したがって「別の方式を使ったから安全」とは言えない**（本記録の整理）
+〈重要〉——**逆に「他の方式では混入しない」ことも確認されていない。**
+</div></li><li><span class=ui>出力に含まれる2つ目の変数（`$stt0`）の用途</span><span class="b rsn">公表されていない</span><div class=sm>**「Legacy STT」方式の出力には `$stt1`（実際に `eval` される
+base64/gzip の文字列）とは別に、`$stt0` という変数が含まれている**
+（出典1。本記録の確認）〈未確定5〉。
+**復号されたコードの中で `$stt0` が使われている記述は日記に無く、
+Ullrich もこの変数に触れていない**（本記録の確認）。
+**用途（識別子・バージョン・鍵・単なる撹乱のいずれか）は分からない**
+（本記録の整理）。
+</div></li><li><span class=ui>サービスの停止・ドメインの停止などの事後対応</span><span class="b rsn">公表されていない</span><div class=sm>**日記の公開時点で、obfuscator[.]tools が停止されたか、
+通報が行われたか、ホスティング事業者やドメイン登録機関が対応したかは
+示されていない**（出典1。本記録の確認）〈未確定6〉。
+**Ullrich は「リクエストが来たら本稿を更新する」と書いているが、
+本記録の作成時点で更新は確認していない**（本記録の確認）。
+</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>obfuscator[.]tools（PHP コード難読化を提供する Web サービス）</span><span class="b role">推定加害者</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>siyahi[.]top（C2 として使われているドメイン）</span><span class="b role">悪用された資産の保有者</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Patrick Scholing（DNSBunker.org）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>SANS Internet Storm Center（Johannes B. Ullrich, Ph.D.）</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>難読化の出力に追加されていた機能の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>2<span class=fu>件</span></div><div class=fn>**①実行ページの完全な URL を https://siyahi[.]top/ghost/ へ POST する、
+②`?mrz` のときに `file` で指定した任意の URL の内容を `mrz.php` として
+書き出す、の2件である**（出典1）。
+**元のコードは末尾にそのまま残るため、動作は正常に見える**（出典1）〈重要〉。
+</div></div><div class=fig><div class=fh><span class=fl>混入が確認された難読化方式の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>1<span class=fu>方式</span></div><div class=fn>**確認されたのは「Legacy STT」1方式だけである**（出典1）〈重要〉——
+**obfuscator[.]tools が他に何種類の方式を提供しているか、
+他の方式でも同じ混入が起きるかは検証されていない**〈未確定4〉。
+**「1方式で確認された」ことを「1方式に限られる」と読まないこと**
+（本記録の明示）。
+</div></div><div class=fig><div class=fh><span class=fl>試験用 URL への攻撃者のアクセスを観測した時間</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>1<span class=fu>時間</span></div><div class=fn>**Ullrich は攻撃者の収集スクリプトに特定の URL を送り込み、
+「これまで（約1時間後）、その特定の URL へのリクエストは見ていない」と
+書いている**（原文英語。本記録が訳した。出典1）〈重要〉。
+**結果は陰性だが、観測時間が短い**（本記録の評価）——
+**攻撃者が収集した URL を使っていないことの証明にはならない。**
+</div></div><div class=fig><div class=fh><span class=fl>検証に使われた入力コードの長さ</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>20<span class=fu>字</span></div><div class=fn>**入力は日記に明記されている `&lt;?php echo(&#x27;x&#x27;); ?&gt;` で、
+字数は本記録が数えた**（出典1）。
+**規模感を示す背景値として置く**〈重要〉——
+**これだけの入力でも、出力には base64/gzip で圧縮された
+数百字規模の文字列と、使途不明の2つ目の変数（`$stt0`）が含まれる**（出典1）。
+**Ullrich は「結果は始めたときよりかなり長いが、
+難読化でコードサイズが増えるのは珍しくない」と述べており、
+長さだけでは異常と判定できない**（出典1）。
+</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**攻撃者は被害者のサーバーに一度も触れていない**（出典1。本記録の整理）〈重要〉
+——**被害者が自分でコードを持ち込み、変換された結果を自分で本番に置く。**
+**混入されるのは2つの機能である**（出典1）——
+**①実行ページの完全な URL を https://siyahi[.]top/ghost/ へ POST する収集機能、
+②`?mrz` のときに任意のリモート URL の内容を `mrz.php` として書き出す設置機能。**
+**①で「どのサイトに自分のコードが置かれたか」を知り、
+②で任意の PHP を置ける**（本記録の整理）
+——**順序として、偵察と初期侵入の両方が1つの出力に入っている。**
+</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**開発者が obfuscator[.]tools に PHP コードを貼り付け、
+難読化された出力を受け取って公開サーバーに置く**（出典1）。
+**出力は `$stt1` に base64/gzip の文字列を持ち、
+`eval(gzinflate(base64_decode($stt1)))` で実行される形になっている**（出典1）。
+**復号すると、元のコードの手前に攻撃者の2つの機能が挿入されており、
+元のコードは末尾に残っている**（出典1）。
+</div><div class=fn>根拠: 出典1「Note that my original code remains at the end as the last line.
+The code will appear to work &quot;just fine&quot;. But a few extra lines have been
+added.」（本記録が訳した）。
+**Ullrich は `eval` を `print` に置き換えて復号し、
+復号結果のコード全文を日記に掲載している**（出典1）。
+</div></li><li><div class=stg><span class="b stage">2. 偵察</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**バックドアは、実行されたページの完全な URL を攻撃者へ送る**（出典1）。
+**`$_SERVER[&#x27;HTTP_HOST&#x27;]` と `$_SERVER[&#x27;REQUEST_URI&#x27;]` を連結して
+現在の URL を組み立て、`file_url` というキーで
+https://siyahi[.]top/ghost/ へ POST する**（出典1）。
+**送信先 URL は base64 で隠されている
+（`aHR0cHM6Ly9zaXlhaGkudG9wL2dob3N0Lw==`）**（出典1）。
+</div><div class=fn>根拠: 出典1 に復号後のコードが全文掲載されている——
+`$k3yw = base64_decode(&#x27;aHR0cHM6Ly9zaXlhaGkudG9wL2dob3N0Lw==&#x27;);`
+`$cur = &#x27;http://&#x27; . $_SERVER[&#x27;HTTP_HOST&#x27;] . $_SERVER[&#x27;REQUEST_URI&#x27;];`
+`$data = array(&#x27;file_url&#x27; =&gt; $cur);`（出典1）。
+</div></li><li><div class=stg><span class="b stage">3. 実行</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**`mrz` という GET パラメータが付いたリクエストを受けると、
+`file` パラメータで指定されたリモート URL の内容を `file_get_contents` で取得し、
+`mrz.php` として同じディレクトリに書き出す**（出典1）。
+**成功時は「File : mrz.php Success !」、失敗時は「Error」を出力して終了する**
+（出典1）。
+**書き出す拡張子が `.php` であるため、
+攻撃者は任意の PHP コードを設置できる**（本記録の評価）。
+</div><div class=fn>根拠: 出典1 に復号後のコードが全文掲載されている——
+`if ( isset($_GET[&#x27;mrz&#x27;]) ) { $remoteUrl = $_GET[&#x27;file&#x27;]; ... `
+`if (file_put_contents(&#x27;mrz.php&#x27;, base64_decode($encodedContent))) { ... }`
+（出典1）。
+</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>混入の開始から発見まで</div><div class=mv>**算出できない**〈未確定1〉——**obfuscator[.]tools がいつから混入を
+行っていたかが公表されていない**（出典1。本記録の確認）。
+**これは実務上の問題でもある**（本記録の評価）〈重要〉——
+**期間が分からないため、過去にこのサービスを使った組織は
+「いつ以降の分を確認すればよいか」を絞り込めない。**
+</div></div><div class=met><div class=ml>指摘から公表まで</div><div class=mv>**算出できない**——**Scholing が Ullrich に知らせた日付が
+公表されていない**（出典1。本記録の確認）。
+**公表は2026年11月29日21時02分（UTC）で、
+翌11月30日に更新されている**（出典1）。
+</div></div><div class=met><div class=ml>検知からサービス停止まで</div><div class=mv>**算出できない**〈未確定6〉——**obfuscator[.]tools が停止されたか、
+通報が行われたか、ホスティング事業者やドメイン登録機関が対応したかは
+示されていない**（出典1。本記録の確認）。
+**本記録の作成時点で、サービス停止の確認は取れていない。**
+</div></div><div class=met><div class=ml>利用者への通知</div><div class=mv>**通知の経路が存在しない**（本記録の整理）〈重要〉——
+**obfuscator[.]tools の利用者は匿名でコードを貼り付けただけであり、
+誰が使ったかを知る者がいない。**
+**SANS ISC の日記として公開することが、事実上唯一の周知手段である**
+（出典1）。
+</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**復号の手順と復号結果のコード全文を公開した**（出典1）。
+</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **公開すればサービス側は方式を変えられる**（本記録の評価）〈重要〉——
+**特に「`eval` を `print` に置き換えれば読める」という手順を
+公開した以上、次は復号を妨げる形に変わりうる。**
+**一方、公開しなければ、既に難読化されたコードを本番に置いている
+利用者が自分で確認する手がかりを得られない。**
+</div></li><li><div class=ui>**攻撃者の収集スクリプトに特定の URL を送り込み、
+攻撃者がそれを取りに来るかを観測した**（出典1）。
+</div><div class=fn><b>トレードオフ:</b> **攻撃者に「気づかれている」ことを知らせる**（本記録の評価）——
+**一方、攻撃者が収集した URL を実際に使っているかを知るには
+この方法しかない。**
+**観測は約1時間で、結果は陰性である**（出典1）〈重要〉——
+**短いため、何も証明していない。**
+</div></li></ul></div>
+<section id="s6"><h2>難読化を頼んだら、読めないコードの中に2つのおまけが入っていた<span class="b slot">概観</span></h2><p><strong>検証は、7字のコード1行から始まっています</strong>（出典1）。</p>
+<p><strong>Johannes B. Ullrich が obfuscator[.]tools に投入したのは、<code>&lt;?php echo('x'); ?&gt;</code> というだけのコードです</strong>（出典1）。<strong>「Legacy STT」という方式を選んで難読化させ、返ってきた出力の <code>eval</code> を <code>print</code> に置き換えて中身を読みました</strong>（出典1）。</p>
+<p><strong>復号された結果には、元のコードの手前に2つの機能が入っていました</strong>（出典1）〈重要〉。</p>
+<p><strong>①実行されたページの完全な URL を攻撃者へ送る。</strong> <strong><code>$_SERVER['HTTP_HOST']</code> と <code>$_SERVER['REQUEST_URI']</code> を連結して現在の URL を組み立て、<code>file_url</code> というキーでhttps://siyahi[.]top/ghost/ へ POST します</strong>（出典1）。<strong>送信先は base64 で隠されています（<code>aHR0cHM6Ly9zaXlhaGkudG9wL2dob3N0Lw==</code>）</strong>（出典1）。</p>
+<p><strong>②任意のファイルを設置する。</strong> <strong><code>mrz</code> という GET パラメータが付いたリクエストを受けると、<code>file</code> パラメータで指定されたリモート URL の内容を取得し、<code>mrz.php</code> として同じディレクトリに書き出します</strong>（出典1）。<strong>成功すると「File : mrz.php Success !」と表示されます</strong>（出典1）。<strong>拡張子が <code>.php</code> なので、実質的に任意コード実行です</strong>（本記録の評価）。</p>
+<p><strong>そして最も厄介な点が、元のコードの扱いです</strong>（出典1）〈重要〉。</p>
+<blockquote>
+<p><strong>私の元のコードは最後の行として末尾に残っている。このコードは「問題なく動いている」ように見える。しかし、数行が追加されている。</strong><br />
+（原文英語。本記録が訳した。出典1）</p>
+</blockquote>
+<p><strong>動作確認をしても期待どおりに動くので、利用者は気づきません。</strong> <strong>そして難読化されているので、出力を読む動機も最初からありません。</strong></p></section>
+<section id="s7"><h2>攻撃者は一度もサーバーに触れていない——被害者が自分で持ち込む<span class="b slot">評価・解釈</span></h2><p><strong>この事案の構造を、侵入の事案と並べて考えると分かりやすくなります</strong>（本記録の整理）〈重要〉。</p>
+<p><strong>攻撃者は被害者のサーバーに侵入していません。</strong> <strong>脆弱性も使っていません。認証情報も盗んでいません。</strong> <strong>被害者が自分でコードを持ち込み、変換された結果を自分で本番に置いています。</strong></p>
+<p><strong>結果として、検知の手がかりが3つとも消えます</strong>（本記録の評価）。</p>
+<ul>
+<li><strong>ネットワーク越しの侵入痕跡が存在しない</strong> ——境界の監視には何も映りません</li>
+<li><strong>置かれたファイルは正規のデプロイ手順で入る</strong> ——「許可されていない変更」ではなく、開発者本人の意図した変更です</li>
+<li><strong>出力は難読化されているため目視で異常が分からない</strong> ——しかも長さが増えるのは難読化の正常な挙動です（出典1）</li>
+</ul>
+<p><strong>Ullrich が最初に書いているのは、動機の話です</strong>（出典1）。</p>
+<blockquote>
+<p><strong>誰かがバックドアを難読化する理由はたくさんある。そのうち「良い」理由はほとんどない。</strong><br />
+（原文英語。本記録が訳した。出典1）</p>
+</blockquote>
+<p><strong>本記録はこれを一歩進めて読みます</strong>（本記録の評価）〈重要〉。<strong>難読化サービスという業態は、構造上、利用者の検証が働きません。</strong> <strong>整形ツールや圧縮ツールであれば、利用者は出力を読んで確認できます。</strong> <strong>難読化は「読めなくすること」が目的なので、読めない出力が返ってくるのが正常です。</strong> <strong>つまり、混入の検知を利用者の注意力に期待できない業態です。</strong></p>
+<p><strong>したがって実務上の結論は、サービスの選別ではなく運用の禁止になります</strong>（本記録の整理）—— <strong>「どの難読化サービスが安全か」という問いには答えがありません。</strong></p></section>
+<section id="s8"><h2>C2 は建設会社のサイトに見えるが、おとりの可能性がある<span class="b slot">帰属</span></h2><p><strong>バックドアの通信先は siyahi[.]top の <code>/ghost/</code> です</strong>（出典1）。</p>
+<p><strong>Ullrich はこのドメインについて、慎重な書き方をしています</strong>（出典1）〈重要〉。</p>
+<blockquote>
+<p><strong>指令統制に使われている Web サイト siyahi.top は、侵害された建設会社のサイトに見える。しかし「既定の」郵送先住所とサイト全体のありきたりな見た目と雰囲気は、これがざっと見たときに悪性のサイトを無害に見せるための単なるおとりであることを示しているかもしれない。</strong><br />
+（原文英語。本記録が訳した。出典1）</p>
+</blockquote>
+<p><strong>つまり2つの可能性が並んでいます</strong>〈未確定3〉。</p>
+<ul>
+<li><strong>実在する建設会社のサイトが侵害され、C2 に流用されている</strong></li>
+<li><strong>攻撃者が、建設会社らしく見えるサイトを用意しておとりにしている</strong></li>
+</ul>
+<p><strong>本記録はどちらとも断定しません</strong>（本記録の明示）〈重要〉。<strong>「侵害された建設会社」と書けば実在の会社を被害者と断定することになり、「攻撃者のサイト」と書けば加害者と断定することになります。</strong> <strong>Ullrich 自身は後者を示唆していますが、断定はしていません。</strong></p>
+<p><strong>遮断の判断としては、どちらであっても siyahi[.]top への通信を止めることは妥当です</strong>（本記録の評価）—— <strong>ただし「この会社が加害者」として扱うのは誤りになります。</strong></p>
+<p><strong>なお本記録は、このドメインの悪性を独自に検証していません</strong>（本記録の明示）——<strong>照合先のテレメトリを持たないためです。</strong></p></section>
+<section id="s9"><h2>自組織で確認するなら、ソースコードとアクセスログの両方を見る<span class="b slot">対策・注意喚起</span></h2><p><strong>本件は被害サイトが1件も特定されていません</strong>〈未確定2〉。<strong>したがって「自分が該当するか」は各自で判定する必要があります</strong>（本記録の整理）。</p>
+<p><strong>まずソースコード側です</strong>（本記録の評価）〈重要〉—— <strong>仕込まれているかどうかは、ここでしか分かりません。</strong></p>
+<ul>
+<li><strong><code>eval(</code> を含む PHP ファイルを列挙する。</strong> <strong>特に <code>eval(gzinflate(base64_decode(</code> の形を探す</strong>（出典1 の方式）</li>
+<li><strong>見つけたら <code>eval</code> を <code>print</code> または <code>var_dump</code> に置き換えて実行し、復号結果を読む</strong>（出典1 が実際に使った手順）</li>
+<li><strong>復号結果に、自分が書いていない <code>file_get_contents</code>・<code>file_put_contents</code>・<code>stream_context_create</code>・<code>$_SERVER['REQUEST_URI']</code> があれば疑う</strong>（本記録の整理）</li>
+<li><strong>過去に外部の難読化・圧縮サービスを使った履歴を確認する。</strong> <strong>ただし混入がいつから行われていたかは公表されていないため</strong>〈未確定1〉<strong>、期間で絞り込めず全件を見ることになる</strong>（本記録の評価）</li>
+</ul>
+<p><strong>次にアクセスログ側です</strong>（本記録の評価）—— <strong>こちらは「攻撃者が実際に使った後」でしか見えません。</strong></p>
+<ul>
+<li><strong>クエリ文字列に <code>mrz</code> を含むリクエストを検索する</strong>（出典1）</li>
+<li><strong>公開ディレクトリに <code>mrz.php</code> が存在しないか確認する</strong>（出典1）</li>
+<li><strong>出口の通信ログで siyahi[.]top への POST を探す</strong>（出典1）</li>
+</ul>
+<p><strong>ただし、パラメータ名もファイル名も攻撃者は変えられます</strong>（本記録の整理）〈重要〉—— <strong>「名前」で探す方法は今回の検体にしか効きません。</strong> <strong>持続する形は「Web ルート配下に想定外のファイルが増えていないか」です。</strong></p>
+<p><strong>構造として止める方法は3つあります</strong>（本記録の評価）。</p>
+<ul>
+<li><strong>外部の無料サービスにコードを渡して本番に置く運用を禁止する</strong> ——<strong>これが唯一の予防策です</strong>〈重要〉</li>
+<li><strong>公開 Web サーバーからの外向き通信を許可リスト方式にする</strong> ——<strong>収集機能（URL の送信）も設置機能（リモート URL の取得）もどちらも止まります</strong></li>
+<li><strong>Web ルート配下への書き込み権限を、アプリケーション実行ユーザーから外す</strong> ——<strong><code>file_put_contents</code> が失敗し、「Error」を返して終わります</strong></li>
+</ul></section>
+<section id="s10"><h2>公表されていないこと——規模も、期間も、サービスの行方も<span class="b slot">未確定事項</span></h2><p><strong>本件は「構造の分かっている事案」であって、「規模の分かっている事案」ではありません</strong>（本記録の整理）〈重要〉。</p>
+<p><strong>公表されていないことを並べます</strong>（出典1。本記録の確認）。</p>
+<p><strong>①obfuscator[.]tools の運営者の正体・所在地・運営開始時期</strong>〈未確定1〉——<strong>いつから混入が行われていたかが分からないため、過去の利用分を期間で絞り込めません。</strong></p>
+<p><strong>②バックドアが仕込まれたサイトの数・被害の実例</strong>〈未確定2〉——<strong>利用者数も、攻撃者が収集した URL の件数も、<code>mrz.php</code> が設置された事例の有無も示されていません。</strong></p>
+<p><strong>③C2 ドメインが侵害された正規サイトかおとりか</strong>〈未確定3〉。</p>
+<p><strong>④他の難読化方式でも同じ混入が起きるか</strong>〈未確定4〉——<strong>確認されたのは「Legacy STT」1方式だけです。</strong> <strong>「別の方式なら安全」とも「他の方式では混入しない」とも言えません。</strong></p>
+<p><strong>⑤出力に含まれる2つ目の変数（<code>$stt0</code>）の用途</strong>〈未確定5〉——<strong>復号されたコードの中で使われている記述が無く、Ullrich も触れていません。</strong></p>
+<p><strong>⑥サービスの停止・通報・ホスティング事業者の対応</strong>〈未確定6〉——<strong>本記録の作成時点で、サービスが停止された確認は取れていません。</strong></p>
+<p><strong>検証の結果が陰性だったものも、1つあります</strong>（出典1）。<strong>Ullrich は攻撃者の収集スクリプトに特定の URL を送り込みましたが、約1時間後の時点でその URL へのリクエストは観測されていません。</strong> <strong>これは「攻撃者が収集した URL を使っていない」ことの証明にはなりません</strong>（本記録の評価）〈重要〉——<strong>観測が短すぎます。</strong> <strong>Ullrich は「リクエストが来たら本稿を更新する」と書いています。</strong></p></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>campaign_nature</th><td>**「開発者向けの便利なツール」が供給網の起点になる形である**
+（出典1。本記録の整理）〈重要〉。
+**攻撃者は被害者のサーバーに侵入していない。**
+**被害者が自分でコードを持ち込み、変換された結果を自分で本番に置いている。**
+**この形は検知が難しい**（本記録の評価）——
+**①ネットワーク越しの侵入痕跡が存在しない、
+②置かれたファイルは正規のデプロイ手順で入る、
+③出力は難読化されているため目視で異常が分からない。**
+<div class=fn>**検証の手順が公開されているため、第三者が再現できる種類の報告である**
+（出典1。本記録の評価）〈重要〉——
+**Ullrich は入力（`&lt;?php echo(&#x27;x&#x27;); ?&gt;`）、選んだ方式（「Legacy STT」）、
+得られた出力、復号の方法（`eval` を `print` に置き換える）、
+復号結果のコード全文を日記に載せている。**
+**一方、被害の規模・期間・他の難読化方式での挙動は検証されていない**
+（本記録の確認）〈未確定2・未確定4〉。
+</div></td></tr><tr><th>campaign_nature_confidence</th><td>third_party_research</td></tr><tr><th>backdoor_behavior</th><td><ul class=cl><li>**①実行されたページの完全な URL を攻撃者へ送る**（出典1）〈重要〉。
+**挿入されたコードは `$_SERVER[&#x27;HTTP_HOST&#x27;]` と `$_SERVER[&#x27;REQUEST_URI&#x27;]` を
+連結して現在の URL を組み立て、`file_url` というキーで
+https://siyahi[.]top/ghost/ へ POST する**（出典1）。
+**送信先の URL は base64 で隠されている
+（`aHR0cHM6Ly9zaXlhaGkudG9wL2dob3N0Lw==`）**（出典1）。
+</li><li>**②任意ファイルの設置機能**（出典1）〈重要〉。
+**`mrz` という GET パラメータが付いたリクエストを受けると、
+`file` パラメータで指定されたリモート URL の内容を `file_get_contents` で取得し、
+`mrz.php` として書き出す**（出典1）。
+**成功すると「File : mrz.php Success !」、失敗すると「Error」を出力して終了する**
+（出典1）。
+**書き出すファイルの拡張子が `.php` であるため、
+実質的に任意コード実行に至る**（本記録の評価）。
+</li><li>**③元のコードは末尾にそのまま残る**（出典1）〈重要〉——
+**Ullrich は「私の元のコードは最後の行として末尾に残っている。
+このコードは『問題なく動いている』ように見える」と述べている**
+（原文英語。本記録が訳した。出典1）。
+**動作確認をしても異常が出ないため、利用者は気づかない。**
+</li><li>**難読化の方式自体は単純である**（出典1）——
+**「Legacy STT」方式の出力は base64 と gzip の組み合わせで、
+`eval(gzinflate(base64_decode($stt1)))` という形になっている。**
+**`eval` を `print` に置き換えるだけで復号できる**（出典1）。
+**また、出力には使われていないように見える2つ目の変数（`$stt0`）も
+含まれている**（出典1。本記録の整理）
+——**Ullrich はこの変数の用途に触れていない**〈未確定5〉。
+</li></ul><span class="b rsn">stated</span></td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **Ullrich が検証手順（入力・方式・出力・復号方法・復号結果）を全文公開した**
+（出典1）。
+　<b>副作用:</b> **同じ手順が、攻撃者側にも「どこまで見破られたか」を知らせる**
+（本記録の評価）——**サービス側は難読化方式を変えるか、
+混入する機能を別の形に差し替えることができる。**
+**Ullrich が検証したのは「Legenacy STT」1方式だけであり、
+他の方式での挙動は分かっていない**〈未確定4〉。
+　<b>補足:</b> **それでも公開の価値は大きい**（本記録の評価）〈重要〉——
+**「`eval` を `print` に置き換えて中身を見る」という手順は、
+別の難読化サービスを疑うときにもそのまま使える。**
+</div><div class=sub><b>数え方:</b> **C2 ドメイン（siyahi[.]top）と難読化サービスのドメイン
+（obfuscator[.]tools）を公開した**（出典1）。
+　<b>副作用:</b> **siyahi[.]top が侵害された正規サイトである可能性が排除されていない**
+〈未確定3〉〈重要〉——**遮断は妥当だが、
+「この建設会社が加害者」と読むのは誤りになる。**
+**Ullrich 自身は、おとりの可能性のほうを示唆している**（出典1）。
+　<b>補足:</b> **本記録はこれらのドメインの悪性を独自に検証していない**
+（本記録の明示）——**照合先のテレメトリを持たないためである。**
+</div><div class=sub><b>数え方:</b> **攻撃者の収集スクリプトに特定の URL を送り込み、
+攻撃者がそれを取りに来るかを観測した**（出典1）。
+　<b>副作用:</b> **観測は短時間で、結果は陰性である**（出典1）〈重要〉——
+**約1時間後の時点でリクエストは来ていない。**
+**これは「攻撃者が収集した URL を使っていない」ことの証明にはならない**
+（本記録の評価）——**手作業で後からまとめて処理している可能性、
+選別している可能性、投入した URL が条件に合わなかった可能性がいずれも残る。**
+　<b>補足:</b> **Ullrich は「リクエストが来たら本稿を更新する」と書いている**（出典1）
+——**本記録の作成時点で更新は確認していない**（本記録の確認）。
+</div><span class="b rsn">stated</span></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認済み　<b>時点:</b> 2026年11月29日（SANS ISC の日記の公開時点）　<b>詳細:</b> **混入そのものは確認されている**（出典1）〈重要〉——
+**Ullrich が自ら投入して再現し、復号結果のコードを提示している。**
+**一方、そのバックドアが実際に使われて被害が出たことは確認されていない**
+〈未確定2〉——**被害サイト・被害件数・情報が実際に攻撃者に届いた記録は
+示されていない。**
+**Ullrich が投入した試験用 URL についても、約1時間後の時点で
+攻撃者からのリクエストは観測されていない**（出典1）。
+　<b>ログの有無:</b> **本件で参照できるログは、Ullrich 自身の観測だけである**（出典1。本記録の整理）
+〈重要〉——**被害サイト側のログは存在しない（被害サイトが特定されていない）。**
+**自組織で確認する場合に見るべきログは2つある**（本記録の評価）——
+**①Web サーバーのアクセスログで `mrz` を含むクエリ文字列を持つリクエスト、
+②出口の通信ログで siyahi[.]top への POST。**
+**ただし①は、攻撃者が実際に使ったかどうかの記録であり、
+バックドアが仕込まれているかどうかはソースコード側で確認する必要がある。**
+</td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">混入の開始時期は公表されていない</td><td class=nowrap><span class="b kind">発生</span></td><td>**obfuscator[.]tools が難読化の出力にバックドアを混入し始めた時期は
+公表されていない**〈未確定1〉〈重要〉——**そのため、過去にこのサービスを
+使った組織は「いつ以降の分を確認すればよいか」を絞り込めない**
+（本記録の整理）。
+</td></tr><tr><td class="sm nowrap tw">2026年11月29日より前（日付は公表されていない）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**SANS ISC の読者 Patrick Scholing（DNSBunker.org）が、
+「単にコードを難読化する以上のことをする興味深いサービス」として
+obfuscator[.]tools を Johannes B. Ullrich に知らせた**（出典1）。
+**指摘の日付は公表されていない**（本記録の確認）。
+</td></tr><tr><td class="sm nowrap tw">2026年11月29日より前（日付は公表されていない）</td><td class=nowrap><span class="b kind">判明</span></td><td>**Ullrich が `&lt;?php echo(&#x27;x&#x27;); ?&gt;` を「Legacy STT」方式で難読化させ、
+`eval` を `print` に置き換えて復号し、混入を再現した**（出典1）〈重要〉。
+</td></tr><tr><td class="sm nowrap tw">2026年11月29日（公表のおよそ1時間前）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**Ullrich が攻撃者の収集スクリプトに特定の URL を送り込み、
+攻撃者がそれを取りに来るかを観測した**（出典1）
+——**約1時間後の時点でリクエストは観測されていない。**
+</td></tr><tr><td class="sm nowrap tw">2026年11月29日21時02分（UTC）</td><td class=nowrap><span class="b kind">調査報告書の公表</span></td><td>**SANS Internet Storm Center の日記として公開。
+入力・方式・出力・復号手順・復号結果のコード全文・C2 ドメインを示した**
+（出典1）。
+</td></tr><tr><td class="sm nowrap tw">2026年11月30日</td><td class=nowrap><span class="b kind">訂正</span></td><td>**日記が更新された（更新表記）**（出典1。本記録の確認）——
+**更新の内容は本記録では特定できていない。**
+**Ullrich は「試験用 URL へのリクエストが来たら本稿を更新する」と
+書いていたが、観測結果の報告が追加されたかは確認できない。**
+</td></tr><tr><td class="sm nowrap tw">2026年12月1日（本記録の作成時点）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の確認。obfuscator[.]tools 側の説明、サービスの停止、
+ドメインの停止、被害サイトの特定のいずれも確認できなかった**
+〈未確定2・未確定6〉（本記録の明示）。
+**本記録は obfuscator[.]tools に自らコードを投入して再現していない**
+〈差異5〉。
+</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>6</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>C2 ドメインが侵害された正規サイトか攻撃者のおとりか決まっていない</span><div class=sm>**Ullrich は1つの文の中に2つの読みを並べている**（出典1）〈未確定3〉〈重要〉
+——**「侵害された建設会社のサイトに見える。しかし『既定の』郵送先住所と
+サイト全体のありきたりな見た目と雰囲気は、これがざっと見たときに
+悪性のサイトを無害に見せるための単なるおとりであることを
+示しているかもしれない」**（原文英語。本記録が訳した）。
+**本記録はどちらとも断定せず、「悪用された資産の保有者」として
+記録したうえで、その保有者が実在する会社なのかも分からないと明示する**
+（本記録の明示）。
+**断定すれば、実在の建設会社を被害者または加害者として扱うことになる。**
+</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>確認されたのは1方式だけで、サービス全体の挙動は検証されていない</span><div class=sm>**Ullrich が検証したのは「Legacy STT」方式の出力1件である**（出典1）
+〈未確定4〉〈重要〉。
+**obfuscator[.]tools が提供する方式の総数も、他の方式での出力も
+日記には示されていない**（本記録の確認）。
+**本記録は「1方式で確認された」と書き、「このサービスの出力はすべて危険」とは
+書かない**（本記録の明示）——
+**ただし逆に「他の方式なら安全」とも書かない。**
+**報道や二次引用で「このサービスはバックドアを埋め込む」と要約された場合、
+検証範囲が1方式だったという前提が落ちる。**
+</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>攻撃者が収集した URL を使っているかの観測が短く、結果から何も結論できない</span><div class=sm>**Ullrich は攻撃者の収集スクリプトに特定の URL を送り込み、
+「これまで（約1時間後）、その特定の URL へのリクエストは見ていない」と
+書いている**（原文英語。本記録が訳した。出典1）〈重要〉。
+**本記録はこれを「陰性の観測」として記録し、
+「攻撃者が収集した URL を使っていない」とは読まない**（本記録の明示）
+——**観測時間が約1時間であり、手作業で後からまとめて処理している可能性、
+選別している可能性、投入した URL が攻撃者の条件に合わなかった可能性が
+いずれも残る。**
+**Ullrich も結論を出しておらず、「リクエストが来たら本稿を更新する」と
+書くにとどめている。**
+**本記録の作成時点で更新は確認していない**（本記録の確認）。
+</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>出力に含まれる2つ目の変数の用途が説明されていない</span><div class=sm>**「Legacy STT」方式の出力には、実際に `eval` される `$stt1` とは別に
+`$stt0` という変数が含まれている**（出典1。本記録の確認）〈未確定5〉。
+**復号されたコードの中で `$stt0` が使われている記述は日記に無く、
+Ullrich もこの変数に触れていない**（本記録の確認）〈重要〉。
+**用途（識別子・バージョン・鍵・単なる撹乱のいずれか）は分からない。**
+**本記録は推測で埋めず、未確定事項として残す**（本記録の明示）。
+</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>本記録はサービスとドメインの現況を独自に検証していない</span><div class=sm>**本記録は obfuscator[.]tools に実際にコードを投入して混入を再現していない**
+（本記録の明示）〈重要〉——
+**検証を行えば自組織の通信が攻撃者の収集対象に入るおそれがあり、
+またサービスの運営に関与することになるためである。**
+**したがって混入の事実は、すべて Ullrich の報告（出典1）に依拠する。**
+**同様に、siyahi[.]top の悪性も独自に検証していない**
+——**照合先のテレメトリを持たないためである。**
+**サービスが現在も稼働しているか、停止されたかも確認していない**
+〈未確定6〉。
+</div></li><li><span class="b dk">本記録による推定</span><span class=ui>「意図的な混入である」は本記録の判断である</span><div class=sm>**Ullrich は冒頭で「誰かがバックドアを難読化する理由はたくさんある。
+そのうち『良い』理由はほとんどない」と述べ、
+obfuscator[.]tools が「おまけをいくつか隠している」と書いているが、
+運営者の意図を直接断定する表現は使っていない**（出典1。本記録の確認）。
+**本記録は、難読化の処理に含まれる必然性のない2つの機能
+（外部への URL 送信と任意ファイルの設置）が追加されていることから、
+意図的な混入として扱う**（本記録の判断）〈重要〉。
+**ただし運営者の正体・動機は公表されていない**〈未確定1〉——
+**「サービス自体が侵害されて混入された」という可能性は、
+本記録の材料では排除できない。**
+</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>開発者が PHP コードを obfuscator[.]tools に貼る → 難読化の出力に
+2つの機能が混入 → 開発者が自分で本番に設置 → ①ページ URL が
+siyahi[.]top へ送られる ②`?mrz` で任意の PHP を設置できる
+</div><div class=svgwrap><svg viewBox="0 0 182 1018" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,48.0 C91.0,48.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,204.0 C91.0,204.0 91.0,282.0 16,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,282.0 C91.0,282.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C91.0,126.0 91.0,360.0 16,360.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,360.0 C91.0,360.0 91.0,438.0 16,438.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,360.0 C91.0,360.0 91.0,516.0 16,516.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,204.0 C91.0,204.0 91.0,587.0 16,587.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,360.0 C91.0,360.0 91.0,587.0 16,587.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,438.0 C91.0,438.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,658.0 C91.0,658.0 91.0,48.0 16,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,516.0 C91.0,516.0 91.0,814.0 16,814.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,814.0 C91.0,814.0 91.0,587.0 16,587.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,587.0 C91.0,587.0 91.0,736.0 16,736.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C91.0,126.0 91.0,892.0 16,892.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,892.0 C91.0,892.0 91.0,970.0 16,970.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,970.0 C91.0,970.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,970.0 C91.0,970.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">obfuscator[.</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">]tools の運営者（</text><text x="91.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">正体・所在地・開始時期…</text><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">obfuscator[.</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">]tools（PHP 難</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">読化サービス／確認され…</text><rect x="16" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">PHP 開発者・Web </text><text x="91.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">サイト運営者（匿名でコー</text><text x="91.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ドを貼り付ける）</text><rect x="16" y="250.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">元のコード（検証では `</text><text x="91.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">&lt;?php echo(&#x27;</text><text x="91.0" y="300.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">x&#x27;); ?&gt;`）</text><rect x="16" y="328.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">難読化された出力（`ev</text><text x="91.0" y="364.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">al(gzinflate</text><text x="91.0" y="378.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">(base64_dec…</text><rect x="16" y="406.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="428.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">混入①URL 収集（`$</text><text x="91.0" y="442.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">_SERVER` から </text><text x="91.0" y="456.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">URL を組み立てて …</text><rect x="16" y="484.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="506.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">混入②任意ファイル設置（</text><text x="91.0" y="520.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">`?mrz` ＋ `fi</text><text x="91.0" y="534.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">le` → `mrz.…</text><rect x="16" y="562.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="584.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公開 Web サーバー（</text><text x="91.0" y="598.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">開発者が自分で設置）</text><rect x="16" y="626.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="648.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">siyahi[.]top</text><text x="91.0" y="662.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">/ghost/（侵害され</text><text x="91.0" y="676.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">た建設会社サイトか、お…</text><rect x="16" y="704.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="726.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">サイトの訪問者・顧客（U</text><text x="91.0" y="740.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">RL に秘密が乗る構成で</text><text x="91.0" y="754.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">は影響が及ぶ）</text><rect x="16" y="782.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="804.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">任意 PHP の実行（`</text><text x="91.0" y="818.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">mrz.php` 設置後</text><text x="91.0" y="832.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">に可能になる）</text><rect x="16" y="860.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="882.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Patrick Scho</text><text x="91.0" y="896.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ling（DNSBunk</text><text x="91.0" y="910.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">er.org／発見・指…</text><rect x="16" y="938.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="960.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">SANS Interne</text><text x="91.0" y="974.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">t Storm Cent</text><text x="91.0" y="988.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">er（Johannes…</text></svg></div><div class=fn>出典1（SANS Internet Storm Center の日記）から読み取れる経路。
+実線は Ullrich が再現して確認した関係、破線は確認されていない関係
+（C2 ドメインの性格〈未確定3〉、収集された URL が実際に使われたか
+〈未確定2〉、他の難読化方式での挙動〈未確定4〉）。
+攻撃者は被害サーバーに一度も接触していない。
+</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**検証の機会はあった**（本記録の評価）〈重要〉——
+**`eval` を `print` に置き換えて出力を読むだけで分かる。**
+**しかし難読化の目的は「読めなくすること」なので、
+利用者は出力を読んで検証する動機を最初から持たない**
+（本記録の整理）。
+**また、動作確認をしても元のコードが末尾に残っているため
+期待どおりに動き、異常が出ない**（出典1）。
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>外部の無料サービスにソースコードを渡して変換結果を本番に置く運用を禁止する。
+難読化・圧縮・整形は、自組織内で実行できるツールに限定する。
+<span class=sm>　本記録の評価。**本件はこの運用そのものが入口である**（出典1）〈重要〉——
+**「どのサービスが危ないか」を選別する方針は成立しない。**
+**変換して返すサービスは、変換結果に何を足してもよい立場にあり、
+しかも難読化の場合は結果が読めない。**
+</span></div><div class=ctl><span class="b eff">検知できた</span>どうしても外部サービスを使う場合は、出力を必ず復号して読む手順を
+作業に組み込む（`eval` を `print`／`var_dump` に置き換えて実行し、
+復号結果を差分として確認する）。
+<span class=sm>　本記録の評価。**Ullrich が実際に行った手順である**（出典1）——
+**「単純な難読化解除として、`eval` を `print` に置き換えただけで
+得られた」。**
+**この手順は本件の方式に限らず、`eval` 系の難読化全般に使える**
+（本記録の整理）。
+</span></div></td></tr><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**出口の通信として観測できる**（本記録の評価）〈重要〉——
+**Web サーバーから外部サイトへの POST は、
+本来そのサーバーが行う必要のない通信である。**
+**ただし初回アクセス時にしか出ない場合や、通信量が極小である場合、
+閾値方式の監視では埋もれる**（本記録の整理）。
+**攻撃者側から見れば、これは「どのサイトに自分のコードが置かれたか」を
+知るための登録処理にあたる。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>公開 Web サーバーからの外向き通信を、業務上必要な宛先の
+許可リストに限定する。許可リスト外への HTTP POST を遮断し記録する。
+<span class=sm>　本記録の評価〈重要〉——**Web サーバーが任意の外部サイトへ
+POST できる構成は、本件に限らず多くの Web バックドアの前提である。**
+**許可リスト方式にすれば、収集機能も設置機能（リモート URL の取得）も
+どちらも止まる。**
+</span></div><div class=ctl><span class="b eff">影響を限定できた</span>URL のパスやクエリ文字列に、認証トークン・セッション識別子・
+管理画面の秘密のパスを載せない設計にする。
+<span class=sm>　本記録の評価〈重要〉——**本件が送るのは URL だけである。**
+**URL に秘密が乗っていなければ、収集されるのは
+「公開されているページの一覧」にとどまる。**
+**逆に、ワンタイムトークンやパスワードリセットのリンクが
+URL に乗る設計では、それがそのまま攻撃者に届く。**
+</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**アクセスログで検知できる**（本記録の評価）〈重要〉——
+**`mrz` と `file` をクエリ文字列に持つリクエストは、
+正規の用途を持たない。**
+**また、`mrz.php` というファイル名が公開ディレクトリに出現すること自体が
+強い指標になる**（本記録の整理）。
+**ただし、どちらも「攻撃者が実際に使った後」でしか見えない**
+——**仕込まれているかどうかはソースコード側で確認する必要がある。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>Web ルート配下のディレクトリへの書き込み権限を、
+アプリケーション実行ユーザーから外す（デプロイ時のみ書き込み可にする）。
+<span class=sm>　本記録の評価〈重要〉——**`file_put_contents` が成功するのは、
+PHP の実行ユーザーがそのディレクトリに書き込めるからである。**
+**書き込み不可なら「Error」を返して終わる。**
+</span></div><div class=ctl><span class="b eff">検知できた</span>Web ルート配下のファイルの追加・変更を検知する
+（ファイル完全性監視・デプロイ時のハッシュとの差分比較）。
+アクセスログで `mrz` を含むクエリ文字列を検索する。
+<span class=sm>　本記録の評価。**本件の具体的な検知点である**（出典1）——
+**`mrz.php` の出現と、`?mrz` を含むリクエスト。**
+**ただし攻撃者はパラメータ名とファイル名を変えられるので、
+「名前」ではなく「Web ルートに想定外のファイルが増えた」側で
+見るほうが持続する**（本記録の整理）。
+</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**復号の手順と復号結果のコード全文を公開した**（出典1）。
+</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録の評価。再現手順を含めて公開した形は、
+読者が自組織を確認できるという点で機能している**〈重要〉——
+**本件は被害サイトが特定されていないため**〈未確定2〉**、
+「自分が該当するか」を各自が判定するしかない。**
+**判定の手順が無ければ、報告は注意喚起にとどまる。**
+</td></tr><tr><td>**攻撃者の収集スクリプトに特定の URL を送り込み、
+攻撃者がそれを取りに来るかを観測した**（出典1）。
+</td><td class=nowrap><span class="b assess">評価材料なし</span></td><td class=sm>**本記録の評価。観測の設計は妥当だが、結果からは何も結論できない**
+〈重要〉——**約1時間でリクエストが来なかったことは、
+「使っていない」ことを意味しない。**
+**手作業で後からまとめて処理している可能性、選別している可能性、
+投入した URL が攻撃者の条件に合わなかった可能性がいずれも残る**
+（本記録の整理）。
+**Ullrich 自身も結論を出しておらず、更新する旨だけを書いている。**
+</td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>外部の無料オンラインツールにソースコードを渡す運用を、明文で禁止する。
+</div><div class=lw>**本件の入口は脆弱性でも認証情報でもなく、
+「コードを貼って変換結果を受け取る」という作業習慣そのものである**
+（出典1）〈重要〉。
+**変換して返すサービスは、変換結果に何を足してもよい立場にある。**
+**とくに難読化は「読めなくすること」が目的なので、
+利用者が出力を検証する動機を最初から持たない**（本記録の評価）。
+**「どのサービスが安全か」という選別では解決しない。**
+</div><div class=la><b>取るべき行動</b> **①開発・運用の規程に「ソースコード・設定ファイル・ログを
+外部のオンラインツールに貼り付けない」を明記する
+（難読化・整形・圧縮・差分比較・正規表現テスト・JSON 整形を含めて列挙する）。**
+**②代替手段を同時に用意する——同等の処理をローカルで実行できる
+ツールを標準として指定し、インストール手順を配る。**
+**③禁止の理由を「情報が漏れる」だけでなく
+「返ってきたものに何か足されている可能性がある」と説明する**〈重要〉
+——**前者だけでは、公開予定のコードなら問題ないと解釈される。**
+**④委託先・業務委託の契約と作業手順にも同じ条項を入れる。**
+</div></li><li><div class=lp>「過去に使ったかどうか」を遡れる記録を持つ。
+</div><div class=lw>**本件では obfuscator[.]tools がいつから混入を行っていたかが
+公表されていない**〈未確定1〉〈重要〉——
+**したがって「いつ以降の分を確認すればよいか」を絞り込めず、
+過去にこのサービスを使った組織は全件を見ることになる。**
+**この種の事案は、発覚時に遡及範囲を決められるかどうかで
+対応コストが桁で変わる**（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **①本番にデプロイされるファイルについて、
+「誰が・いつ・どのツールで生成したか」を記録に残す
+（ビルドの成果物とソースの対応関係を保持する）。**
+**②難読化・圧縮を行う場合、生成前のソースを必ずリポジトリに残す
+——生成後のコードしか無い状態を作らない。**
+**③外部サービスを使った経緯が記録に無いコードを棚卸しし、
+「出自が分からないファイル」の一覧を作る。**
+</div></li><li><div class=lp>公開 Web サーバーからの外向き通信を、許可リスト方式にする投資を優先する。
+</div><div class=lw>**本件の2つの機能は、どちらも外向き通信に依存する**（出典1）〈重要〉——
+**①URL を https://siyahi[.]top/ghost/ へ POST する収集機能、
+②`file` で指定されたリモート URL の内容を取得する設置機能。**
+**許可リスト方式にすれば、両方が同時に止まる**（本記録の評価）。
+**これは本件に固有の対策ではなく、Web バックドア全般に効く。**
+</div><div class=la><b>取るべき行動</b> **①公開 Web サーバーが業務上必要とする外部宛先を列挙する
+（決済・外部 API・CDN・更新サーバー）。**
+**②それ以外への外向き通信を遮断し、遮断されたものを記録する。**
+**③遮断ログを定期的に見る——
+「止まっているから安心」ではなく「何が止められたか」を異常の指標にする。**
+**④遮断が業務を壊す箇所を先に洗い出す（段階導入の順序を決める）。**
+</div></li><li><div class=lp>被害者が特定されない事案では、「自組織が該当するかを各自で判定する手順」を配る。
+</div><div class=lw>**本件では被害サイトが1件も特定されていない**〈未確定2〉〈重要〉——
+**通知の経路も存在しない。obfuscator[.]tools の利用者は
+匿名でコードを貼り付けただけであり、誰が使ったかを知る者がいない**
+（本記録の整理）。
+**Ullrich が復号手順を全文公開したのは、各自が判定できるようにするためと
+読める**（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **①この種の報告を受け取ったとき、
+「自組織が該当するかを判定する手順」に翻訳して現場に配る体制を作る
+（本件なら `eval(gzinflate(base64_decode(` の検索と復号手順）。**
+**②判定の結果（該当なし／該当あり／判定できず）を集約し、
+「判定できず」の件数を把握する。**
+**③判定に必要な情報が足りない場合（本件なら混入の開始時期）、
+それを未確定事項として明示したうえで保守的な範囲を決める。**
+</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>`eval` を含む PHP ファイルを棚卸しし、`eval` を `print` に置き換えて中身を読む。
+</div><div class=lw>**Ullrich が実際に使った手順である**（出典1）〈重要〉——
+**「単純な難読化解除として、`eval` を `print` に置き換えただけで得られた」。**
+**本件の出力は `eval(gzinflate(base64_decode($stt1)))` という形で、
+base64 と gzip の組み合わせにすぎない**（出典1）。
+**この手順は本件の方式に限らず、`eval` 系の難読化全般に使える**
+（本記録の整理）。
+</div><div class=la><b>取るべき行動</b> **①Web ルート配下の PHP ファイルから `eval(` を grep で列挙する
+（特に `eval(gzinflate(`・`eval(base64_decode(`・`eval(str_rot13(`）。**
+**②見つけたファイルを本番から切り離した環境にコピーし、
+`eval` を `print` または `var_dump` に置き換えて実行し、復号結果を読む。**
+**③復号結果に、自分が書いていない `file_get_contents`・
+`file_put_contents`・`stream_context_create`・`$_SERVER[&#x27;REQUEST_URI&#x27;]`・
+`base64_decode` された URL が含まれていないかを確認する。**
+**④確認した結果を、ファイル単位で記録に残す（次回の棚卸しの基準にする）。**
+</div></li><li><div class=lp>Web ルート配下への書き込み権限を、アプリケーション実行ユーザーから外す。
+</div><div class=lw>**本件の設置機能は `file_put_contents(&#x27;mrz.php&#x27;, ...)` で成立する**
+（出典1）〈重要〉——**PHP の実行ユーザーがそのディレクトリに
+書き込めることが前提である。**
+**書き込み不可なら「Error」を返して終わる**（出典1 のコードから読める）。
+**これは本件に限らず、Web シェル設置全般を止める。**
+</div><div class=la><b>取るべき行動</b> **①Web ルート配下のディレクトリとファイルの所有者・権限を棚卸しし、
+PHP-FPM／Apache の実行ユーザーが書き込めるパスを列挙する。**
+**②アップロード先・キャッシュ・ログの置き場を Web ルートの外に移し、
+移せないものは `.php` の実行を無効化する
+（`php_admin_flag engine off`・ハンドラの解除）。**
+**③デプロイ時のみ書き込み可にする仕組みにする
+（デプロイ用アカウントと実行アカウントを分ける）。**
+**④変更後に、アプリケーションが書き込みを必要とする箇所を洗い出して試験する。**
+</div></li><li><div class=lp>Web ルート配下のファイルの追加・変更を検知する仕組みを入れる。
+</div><div class=lw>**本件の具体的な指標は `mrz.php` の出現と `?mrz` を含むリクエストである**
+（出典1）。
+**しかし攻撃者はパラメータ名とファイル名を変えられる**
+（本記録の整理）〈重要〉——
+**「名前」で探す方法は今回の検体にしか効かない。**
+**持続するのは「Web ルート配下に想定外のファイルが増えた」という
+形の検知である。**
+</div><div class=la><b>取るべき行動</b> **①デプロイ時に Web ルート配下の全ファイルのハッシュ一覧を生成し、
+定期的に差分を取る（ファイル完全性監視）。**
+**②差分のうち「デプロイ由来でないもの」をアラートにする。**
+**③アクセスログで、クエリ文字列に `mrz` を含むリクエストを検索する
+（今回の検体の確認用）。**
+**④公開ディレクトリに `mrz.php` が存在しないか確認する。**
+</div></li><li><div class=lp>URL のパスやクエリ文字列に、秘密の情報を載せない設計にする。
+</div><div class=lw>**本件のバックドアが送るのは URL だけである**（出典1）〈重要〉——
+**`$_SERVER[&#x27;HTTP_HOST&#x27;]` と `$_SERVER[&#x27;REQUEST_URI&#x27;]` を連結したもの。**
+**URL に秘密が乗っていなければ、攻撃者が得るのは
+「公開されているページの一覧」にとどまる**（本記録の評価）。
+**逆に、ワンタイムトークン・パスワードリセットのリンク・
+セッション識別子・秘密の管理画面パスが URL に乗る設計では、
+それがそのまま攻撃者に届く。**
+</div><div class=la><b>取るべき行動</b> **①自組織のアプリケーションで、URL のパス・クエリ文字列に
+トークン・識別子・秘密のパスが乗っている箇所を列挙する。**
+**②ワンタイムトークンは URL に載せる場合、有効期限を短くし、
+1回使用で失効させる（既に漏れている前提で設計する）。**
+**③「URL を知っている人だけがアクセスできる」ことを
+アクセス制御の代わりに使っている箇所を洗い出し、認証に置き換える。**
+**④アクセスログ・プロキシログ・リファラ経由でも URL は漏れることを
+前提に、設計レビューの確認項目に入れる。**
+</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **開発者が、外部の無料オンラインツール（難読化・圧縮・整形・差分比較・
+正規表現テスト・JSON 整形）にソースコードや設定を貼り付ける運用になっていないか。
+規程で明示的に禁止しているか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **本番にデプロイされるファイルについて、
+「誰が・いつ・どのツールで生成したか」を遡れる記録があるか。
+難読化・圧縮の前のソースがリポジトリに残っているか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **公開 Web サーバーからの外向き通信が、業務上必要な宛先の
+許可リストに限定されているか。許可リスト外への HTTP POST を
+遮断・記録しているか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **Web ルート配下のディレクトリに、アプリケーション実行ユーザーが
+書き込めるパスがあるか。そこで `.php` が実行できるか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **URL のパス・クエリ文字列に、ワンタイムトークン・セッション識別子・
+秘密の管理画面パスが乗っていないか。
+「URL を知っている人だけがアクセスできる」ことを
+アクセス制御の代わりに使っていないか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **Web ルート配下のファイルの追加・変更を検知できるか。
+デプロイ時のハッシュ一覧と差分を取る仕組みがあるか。**
+</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年11月29日21時02分（UTC。公開。翌11月30日に更新されている） SANS Internet Storm Center（Johannes B. Ullrich, Ph.D.／SANS.edu Dean of Research）</span> <a href="https://isc.sans.edu/diary/33556" target="_blank" rel="noreferrer noopener nofollow">Backdoored PHP Obfuscator</a> <span class="b kind">ブログ</span><span class=sm>（**本件の一次資料。本記録が取得して確認した**（原文英語。本記録が訳した）
+〈重要〉——**obfuscator[.]tools 側の説明は存在せず、
+被害サイトも特定されていないため、これが唯一の根拠である。**
+**本記録がここから直接確認したのは、①投入した入力コードと選んだ方式
+（Legacy STT）、②得られた難読化出力の形（`$stt1`・`$stt0`・
+`eval(gzinflate(base64_decode($stt1)))`）、③復号の手順
+（`eval` を `print` に置き換える）、④復号結果のコード全文
+（送信先 URL の base64・`$_SERVER` からの URL 組み立て・
+`?mrz` と `file` による `mrz.php` の設置）、⑤C2 ドメイン siyahi[.]top と
+その性格についての留保、⑥試験用 URL の種まきと約1時間後の陰性の観測、
+⑦発見者 Patrick Scholing（DNSBunker.org）の名である**（本記録の明示）。
+**ライセンスは Creative Commons Attribution-Noncommercial 3.0 United States**
+（出典1）。
+）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月1日</span> <span class="b rev">新規作成</span> **新規作成。** 2026年11月30日収集分の記事
+〈output/articles/20261130/0052_sans-internet-storm-cente_backdoored-php-obfuscator-sun-nov-29th.md〉
+を起点に、**SANS ISC の日記本体（出典1）を取得して裏を取った。**
+**当事者の公表は存在しないため、一次資料は SANS ISC の日記である**
+（primary_source_disclosure: not_applicable）。
+**本記録は obfuscator[.]tools に自らコードを投入して再現していない**
+——**検証すれば自組織の通信が攻撃者の収集対象に入るおそれがあるためで、
+この点を discrepancies に明示した**〈差異5〉。
+**C2 ドメイン siyahi[.]top が「侵害された建設会社のサイト」か
+「攻撃者のおとり」かを断定しなかった**〈差異1・未確定3〉
+——**Ullrich 自身が両方の読みを並べているためである。**
+**検証されたのは「Legacy STT」1方式だけであることを figure と
+discrepancies の両方に残した**〈差異2・未確定4〉
+——**「このサービスの出力はすべて危険」とも「他の方式なら安全」とも
+書かないためである。**
+**約1時間の陰性の観測を「使っていない証明」として扱わなかった**〈差異3〉。
+**出力に含まれる `$stt0` の用途が説明されていない点を未確定事項に残した**
+〈差異4・未確定5〉。
+**「意図的な混入」は本記録の判断であることを明示した**〈差異6〉。
+</li></ul></div></div>
+<div class="blk " id="s22"><h3>タグ</h3><span class="b tag">obfuscator.tools</span><span class="b tag">PHP</span><span class="b tag">難読化</span><span class="b tag">バックドア</span><span class="b tag">供給網</span><span class="b tag">開発者向けツール</span><span class="b tag">Web シェル</span><span class="b tag">任意ファイル設置</span><span class="b tag">SANS Internet Storm Center（SANS インターネット・ストーム・センター。原文英語）</span><span class="b tag">DNSBunker.org</span><span class="b tag">siyahi.top</span><span class="b tag">eval</span><span class="b tag">base64</span><span class="b tag">gzinflate</span><span class="b tag">ファイル完全性監視</span><span class="b tag">外向き通信の許可リスト</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-01 10:29 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
