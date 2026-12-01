@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Movable Type に未認証 RCE の脆弱性 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1402</span>Movable Type に未認証 RCE の脆弱性</h1>
+<header class="site-header">
+  <p class="subtitle">**シックス・アパート株式会社**が提供する CMS **Movable Type** のインストールウィザード
+（**mt-wizard.cgi**）に、**認証なしで任意の OS コマンドを実行できる**脆弱性
+（**CVE-2026-125615**・CWE-78・CVSS 3.0 基本値 **9.8** / CVSS 4.0 基本値 **9.3**）が公表された。
+**開発元は「深刻な脆弱性であり、当社ではすでに攻撃を観測しています」と明記**し、
+影響は**サポート終了済みの Movable Type 3.3 以降のすべてのバージョン**に及ぶ。
+回避策は **mt-wizard.cgi の削除**（2026年12月1日・JVN#73624238および開発元告知）</p>
+  <div><span class="b type">脆弱性</span><span class="b st">続報が続いている</span><span class="b jr">日本の組織が当事者</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月1日（JVN#73624238 の公開日、および開発元告知）</span>
+  <span>最終更新: 2026年12月1日（JVN 最終更新日）</span>
+</div>
+
+<div class="lead"><p><strong>シックス・アパート株式会社</strong>は2026年12月1日、同社の CMS <strong>Movable Type</strong> および<strong>Movable Type Premium</strong> に存在する脆弱性 <strong>CVE-2026-125615</strong> を修正した<strong>Movable Type 9.3.2 / 9.0.12 / 8.8.8</strong>、<strong>Movable Type Premium 9.3.2 / 9.0.12 / 2.20</strong> の提供を開始した。同日、JPCERT/CC は <strong>JVN#73624238</strong> として「緊急」区分で公表している。<strong>脆弱性はインストールウィザード <code>mt-wizard.cgi</code> の OS コマンドインジェクション（CWE-78）で、細工したリクエストを送信されると任意の OS コマンドを実行される</strong>（出典1）。<strong>CVSS 3.0 基本値は 9.8、CVSS 4.0 基本値は 9.3</strong>で、ベクタは認証不要・利用者の操作不要である。<strong>開発元は「深刻な脆弱性であり、当社ではすでに攻撃を観測しています」と明記した</strong>（出典2）。<strong>影響範囲は現行系列にとどまらない。</strong> <strong>サポート終了済みの Movable Type 3.3 以降のすべてのバージョン（3.3系・4系・5系・6系・7系・8.0系・8.4系）および Movable Type Premium 1系すべてと 2.0〜2.19 も影響を受ける</strong>（出典2）。<strong>アップデートが直ちに行えない場合の回避策は <code>mt-wizard.cgi</code> の削除</strong>であり、<strong>攻撃を受けたかどうかはアクセスログ等で同スクリプトへの不審なリクエストの有無を確認する</strong>とされた。<strong>クラウド版は開発元が全顧客環境のアップデートを完了しており、利用者側の作業は不要</strong>である。<strong>本記録が本件を取り上げる理由は、脆弱性の深刻度より、「初期設定用のスクリプトが20年近く本番に残り続ける」構造にある</strong>（本記録の判断）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（7件）">公表・報道からわかったこと（7件）</a></li><li><a href="#s13" title="事案の詳細">事案の詳細</a></li><li><a href="#s14" title="経過">経過</a></li><li><a href="#s15" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s16" title="波及の構造">波及の構造</a></li><li><a href="#s17" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s18" title="対応の評価">対応の評価</a></li><li><a href="#s19" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s20" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s21" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s22" title="出典">出典</a></li><li><a href="#s23" title="この記録の更新履歴">この記録の更新履歴</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>観測されている攻撃の内容（時期・件数・手口・被害の有無）</span><span class="b rsn">公表されていない</span><div class=sm>**開発元は「当社ではすでに攻撃を観測しています」と述べるだけで、
+いつから、どの程度、どのような形の攻撃かを示していない**（出典2。本記録が原文で確認した）。
+**IoC（リクエストのパターン・アクセス元・投入されるコマンドの例）も示されていない。**
+**示されているのは調査の方法だけである**——
+「アクセスログ等で mt-wizard.cgi への不審なリクエストの有無をご確認ください」。
+**本記録の評価では、攻撃が観測されている脆弱性の告知としては、
+リクエストの形の例示があれば利用者の調査精度が上がった。**</div></li><li><span class=ui>侵害された事例の有無と件数</span><span class="b rsn">公表されていない</span><div class=sm>**「攻撃を観測しています」は攻撃の試行の観測を意味し、
+侵害に至った事例があるかは述べられていない**（出典2。本記録の読み）。
+**JVN も影響として「任意のOSコマンドを実行される可能性があります」と
+可能性の表現にとどめている**（出典1）。
+**本記録は侵害事例を確認していない。**</div></li><li><span class=ui>脆弱性が導入された時期</span><span class="b rsn">公表されていない</span><div class=sm>**影響範囲として「Movable Type 3.3 以降のすべてのバージョン」が挙げられているが、
+いつのコードで導入されたかは示されていない**（出典2。本記録の確認）。
+**3.3 が起点として挙げられている理由（それ以前は該当しないのか、
+確認の対象外なのか）も述べられていない。**</div></li><li><span class=ui>「設定値の検証において再帰的なリクエストが行なわれる問題」の詳細</span><span class="b rsn">公表されていない</span><div class=sm>**開発元は CVE-2026-125615 と並べてこの問題の修正も告知しているが、
+技術的な中身・影響・CVE 番号の有無を示していない**（出典2。本記録の確認）。
+**JVN はこの問題に触れていない**（出典1）。
+**本記録は、これが本件の脆弱性と同じ入口（`mt-wizard.cgi`）に関する別の問題であることだけを
+確認している。**</div></li><li><span class=ui>影響を受ける環境の規模（設置数・公開されている mt-wizard.cgi の数）</span><span class="b rsn">公表されていない</span><div class=sm>**ソフトウェア版・AMI版・個人無償版の設置数は公表されていない**（本記録の確認）。
+**サポート終了済みバージョンを含むため、開発元も把握できない範囲がある**（本記録の評価）。
+**本記録も規模の測定は行っていない。**</div></li><li><span class=ui>JPCERT/CC 独自の注意喚起が出るか</span><span class="b rsn">公表されていない</span><div class=sm>**JVN ページには「JPCERT 緊急報告」「JPCERT REPORT」の欄があるが、
+本記録が確認した2026年12月1日時点では内容が入っていない**（出典1。本記録の確認）。
+**攻撃が観測されている脆弱性であるため、別途の注意喚起が出る可能性があるが、
+本記録は確認していない。**</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>シックス・アパート株式会社</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Movable Type / Movable Type Premium を自社で運用する国内の組織（範囲は公表されていない）</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>JPCERT コーディネーションセンター（JPCERT/CC）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVSS 3.0 の基本値（JVN による評価）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9.8<span class=fu>点</span></div><div class=fn>**ベクタは `CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`**（出典1）。
+**`AV:N`（ネットワーク経由）・`AC:L`（容易）・`PR:N`（権限不要）・`UI:N`（利用者の操作不要）であり、
+機密性・完全性・可用性のすべてに高い影響がある**（本記録の読み）。
+**つまり、インターネットから認証なしで単独で成立する。**</div></div><div class=fig><div class=fh><span class=fl>CVSS 4.0 の基本値（JVN による評価）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9.3<span class=fu>点</span></div><div class=fn>**ベクタは `CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N`**（出典1）。
+**`AT:N`（攻撃の前提条件なし）が加わっており、後続システムへの影響（`SC:N/SI:N/SA:N`）は
+無しと評価されている**（本記録の読み）。
+**CVSS 3.0 の 9.8 と 4.0 の 9.3 の差は評価軸の違いによるもので、
+深刻度の評価が下がったことを意味しない**（本記録の明記）。</div></div><div class=fig><div class=fh><span class=fl>同時に提供された修正版の数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>6<span class=fu>版</span></div><div class=fn>**本記録が数えた**（Movable Type 9.3.2 / 9.0.12 / 8.8.8 と
+Movable Type Premium 9.3.2 / 9.0.12 / 2.20。出典2）。
+**現行サポート対象が3系列×2製品に分かれているため、1つの脆弱性に対して
+6つの版を同時に出す必要があった**（本記録の整理）。
+**利用者側は自環境がどの系列かを把握していないと、適用先を誤りうる。**</div></div><div class=fig><div class=fh><span class=fl>影響を受けるサポート終了済みバージョンの起点</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>3.3<span class=fu>バージョン</span></div><div class=fn>**「Movable Type 3.3 以降（3.3系, 4系, 5系, 6系, 7系, 8.0系, 8.4系すべて）」が
+サポート終了済みのうち影響を受ける範囲として明記されている**（出典2）。
+**Movable Type Premium については「1 系すべて」と「2.0 から 2.19」。**
+**本記録の評価では、この記載が本件で最も重い情報である**——
+**同じファイルが同じ場所に長期間存在し続けたことを示しており、
+影響の母数は現行の契約数では測れない。**</div></div><div class=fig><div class=fh><span class=fl>開発元告知と JVN 公開の間隔</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>0<span class=fu>日</span></div><div class=fn>**本記録が算出した**（いずれも2026年12月1日。出典1・2）。
+**修正版の提供、開発元の告知、JVN の公開が同日に揃っている**（本記録の整理）。
+**攻撃が既に観測されている状況では、この同期が利用者の対応速度を左右する。**</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**公表されている攻撃の形は、「インターネットから `mt-wizard.cgi` に細工したリクエストを
+送信し、任意の OS コマンドを実行する」というものである**（出典1・2。本記録の整理）。
+**認証も利用者の操作も不要**（CVSS ベクタの `PR:N`・`UI:N`。出典1）。
+**開発元は「すでに攻撃を観測しています」と述べているが、
+観測された攻撃の時期・件数・手口・リクエストの形はいずれも公表されていない**（出典2）。
+**本記録は、公表された範囲で段階を整理する。再現手順にあたる記述は書かない。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 偵察</span><span class="b conf">推定</span><span class=srcs></span></div><div>**公開されている Movable Type の設置先で、`mt-wizard.cgi` が到達可能かを確認する段階**
+（本記録の整理）。
+**この段階の具体は公表されていない。**
+**本記録が公表から言えるのは、回避策が「削除」であることから、
+当該スクリプトの存在そのものが攻撃の前提になるという点だけである。**</div><div class=fn>根拠: 出典2「直ちにアップデートを行なうことが難しい場合には、回避策として mt-wizard.cgi の
+削除を実施してください」。および出典2「すでに攻撃を受けているかどうかの調査は、
+アクセスログ等で mt-wizard.cgi への不審なリクエストの有無をご確認ください」。</div></li><li><div class=stg><span class="b stage">2. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**`mt-wizard.cgi` に細工したリクエストを送信する**（出典1・2）。
+**認証は不要で、利用者の操作も不要**（`PR:N`・`UI:N`。出典1）。
+**リクエストの具体的な形（メソッド・パラメータ・投入される文字列）は公表されていない。**</div><div class=fn>根拠: 出典1「`mt-wizard.cgi` に細工したリクエストを送信された場合、
+任意のOSコマンドを実行される可能性があります」。
+出典2「インストールウィザード（mt-wizard.cgi スクリプト）において、
+細工したリクエストを送信することで、任意のコマンドを実行できる問題を修正（CVE-2026-125615）」。</div></li><li><div class=stg><span class="b stage">3. 実行</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**Web サーバー（CGI の実行権限）で任意の OS コマンドが実行される**（出典1・2）。
+**影響は機密性・完全性・可用性のすべてに「高」と評価されている**
+（`C:H/I:H/A:H`。出典1）。
+**実行される権限の具体、および実際に何が行われたかは公表されていない。**</div><div class=fn>根拠: 出典1「任意のOSコマンドを実行される可能性があります」および
+CVSS ベクタ `CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`（基本値 9.8）。
+出典2「任意のコマンドを実行できる問題を修正」。</div></li><li><div class=stg><span class="b stage">4. 影響（暗号化・破壊・改ざん）</span><span class="b conf">推定</span><span class=srcs></span></div><div>**開発元は「すでに攻撃を観測しています」と述べている**（出典2）。
+**ただし観測されたのは攻撃であり、侵害に至った事例があるかは述べられていない**
+（本記録の読み）。
+**JVN も影響を「任意のOSコマンドを実行される可能性があります」と可能性の表現にとどめている**
+（出典1）。</div><div class=fn>根拠: 出典2「今回修正を行なった脆弱性（CVE-2026-125615）は深刻な脆弱性であり、
+当社ではすでに攻撃を観測しています」。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>修正版の提供から公表まで</div><div class=mv>同日（修正版提供・開発元告知・JVN 公開がいずれも2026年12月1日）</div><div class=fn>**本記録が確認した**（出典1・2）。
+**攻撃が既に観測されている状況では、公表の日に直せることが被害の広がりを左右する**
+（本記録の評価）。
+**「修正版が無いまま注意喚起だけが出る」形になっていない。**</div></div><div class=met><div class=ml>攻撃の観測開始から公表まで</div><div class=mv>算出できない（観測の開始時期が公表されていない）</div><div class=fn>**本記録は算出しない**（本記録の明記）。
+開発元は「すでに攻撃を観測しています」と述べるのみで、時期を示していない（出典2）。</div></div><div class=met><div class=ml>クラウド版の封じ込め</div><div class=mv>公表時点で完了（すべての顧客環境でアップデート完了・利用者の作業は不要）</div><div class=fn>**「ご利用のお客様の環境において既にメンテナンスを実施し、
+すべてのお客様の環境でアップデートが完了しています」**（出典2）。
+**自動アップデートを無効にしている環境も対象とされている。**
+**実施の日時は示されていない**（本記録の確認）。</div></div><div class=met><div class=ml>利用者への通知</div><div class=mv>公表と同日（開発元の告知と JVN、いずれも2026年12月1日）</div><div class=fn>**個別通知の有無は公表されていない**（本記録の確認）。
+**ソフトウェア版・AMI版・個人無償版の利用者に対して、
+告知以外の手段（メール等）で連絡したかは述べられていない。**</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**「すでに攻撃を観測しています」と明記し、同時に調査方法
+（アクセスログで `mt-wizard.cgi` への不審なリクエストを確認）を示した。
+一方、観測された攻撃の時期・件数・リクエストの形は示さなかった**（出典2）。</div><div class=fn><b>トレードオフ:</b> **得たのは、脆弱性の詳細を悪用可能な水準で公開しないことである**（本記録の評価）。
+**捨てたのは、利用者が侵害の有無を一意の条件で確認できる状態である。**
+**なお本件では、入口のパスが1本に特定されているため、
+利用者は「`mt-wizard.cgi` へのアクセスが記録にあるか」という条件で
+最低限の確認は行える**（本記録の整理）——
+**この点で、入口を明示した判断が調査可能性を支えている。**</div></li><li><div class=ui>**クラウド版について、自動アップデートを無効にしている顧客の環境も含め、
+開発元が全環境のアップデートを実施して完了させた**（出典2）。</div><div class=fn><b>トレードオフ:</b> **得たのは、クラウド版の利用者に残存リスクが無い状態である**（本記録の評価）。
+**捨てたのは、顧客が更新のタイミングを選ぶ自由である。**
+**更新による不具合が出た場合の責任の所在は、公表からは読み取れない**（本記録の明記）。</div></li><li><div class=ui>**修正版6版の提供、開発元の告知、JVN#73624238 の公開を同日（2026年12月1日）に揃えた**
+（出典1・2）。</div><div class=fn><b>トレードオフ:</b> **得たのは、公表の日に直せる状態である**（本記録の評価）。
+**捨てたのは、公表前に利用者へ事前通知して準備させる選択肢である**
+（行ったかは公表されていない。本記録の明記）。</div></li></ul></div>
+<section id="s6"><h2>初期設定用のスクリプトが、認証なしで OS コマンドを実行できる入口になっていた<span class="b slot">概観</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>公表されている事実関係は次のとおりである</strong>（出典1・2。事実）。</p>
+<ul>
+<li><strong>脆弱性は <code>mt-wizard.cgi</code>（インストールウィザード）の OS コマンドインジェクション</strong>（CWE-78）で、<strong>細工したリクエストを送信されると任意の OS コマンドを実行される</strong>。</li>
+<li><strong>CVE 番号は CVE-2026-125615。</strong> <strong>CVSS 3.0 基本値 9.8</strong>（<code>AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</code>）、<strong>CVSS 4.0 基本値 9.3</strong>（<code>AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N</code>）。<strong>認証も利用者の操作も不要である。</strong></li>
+<li><strong>JVN#73624238 の区分は「緊急」</strong>で、公開日・最終更新日はいずれも<strong>2026年12月1日</strong>。</li>
+<li><strong>開発元は「深刻な脆弱性であり、当社ではすでに攻撃を観測しています」と明記した。</strong></li>
+<li><strong>影響を受ける現行系列</strong>は、Movable Type / Advanced の <strong>9.3.1以前・9.0.11以前・8.8.7以前</strong>、Movable Type Premium / Advanced Edition の <strong>9.3.1以前・9.0.11以前・8.8.7以前</strong>（JVN は Premium の MT8系を「2.19およびそれ以前」と表記）。</li>
+<li><strong>サポート終了済みの Movable Type 3.3 以降のすべてのバージョン</strong>（3.3系・4系・5系・6系・7系・8.0系・8.4系）、<strong>Movable Type Premium 1系すべてと 2.0〜2.19</strong> も影響を受ける。</li>
+<li><strong>修正版は Movable Type 9.3.2 / 9.0.12 / 8.8.8、Movable Type Premium 9.3.2 / 9.0.12 / 2.20</strong>（計6版）。</li>
+<li><strong>回避策は <code>mt-wizard.cgi</code> の削除。</strong></li>
+<li><strong>調査方法として「アクセスログ等で mt-wizard.cgi への不審なリクエストの有無」の確認が示された。</strong></li>
+<li><strong>クラウド版は開発元が全顧客環境のアップデートを完了済みで、利用者側の作業は不要。</strong></li>
+</ul>
+<p><strong>本記録の整理では、本件の構造は単純である</strong>（本記録の評価）。<strong>設置が終われば使わないスクリプトが、設置後も同じ場所に置かれたまま公開されていた。そこに未認証で到達でき、任意の OS コマンドを実行できた。</strong> <strong>だから回避策が「削除」で成立する。</strong></p></section>
+<section id="s7"><h2>回避策が「削除」であることが、本番に不要なファイルが残っていた事実を示している<span class="b slot">原因・手口</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>公表されている技術的な内容は2点である</strong>（出典1・2。事実）。</p>
+<ol>
+<li><strong>「<code>mt-wizard.cgi</code> に細工したリクエストを送信された場合、任意の OS コマンドを実行される可能性があります」</strong>（出典1）。分類は <strong>CWE-78（OS コマンドインジェクション）</strong>。</li>
+<li><strong>開発元は、同じスクリプト内で実行される「設定値の検証において、再帰的なリクエストが行なわれる問題」も同時に修正した</strong>（出典2）。<strong>この2つ目の問題の詳細・影響・CVE 番号の有無は示されていない</strong>（本記録の確認）。</li>
+</ol>
+<p><strong>入力のどの値がコマンドに渡ったか、どのような文字列で成立するかは公表されていない</strong>（本記録の確認）。<strong>攻撃が既に観測されている段階での公表であるため、再現手順を書かない判断は妥当である</strong>（本記録の評価）。</p>
+<p><strong>本記録が注目するのは、回避策の内容である</strong>（本記録の判断）。</p>
+<blockquote>
+<p>それぞれ修正済みのバージョンにアップデートしてください。直ちにアップデートを行なうことが難しい場合には、回避策として mt-wizard.cgi の削除を実施してください。</p>
+</blockquote>
+<p><strong>削除して差し支えないファイルが、本番環境に置かれ、外部から到達できる状態にあった</strong>（本記録の整理）。<strong><code>mt-wizard.cgi</code> は名前のとおりインストールウィザードであり、設置と初期設定が終われば通常は使わない。</strong> <strong>それが削除されずに残り、CGI として実行可能なまま公開されていたことが、この脆弱性を「インターネットから認証なしで到達できる」ものにしている。</strong></p>
+<p><strong>本記録の評価では、ここが読者に移植できる教訓である</strong>（本記録の判断）。<strong>脆弱性そのものは Movable Type に固有だが、「初期設定用・移行用・診断用のスクリプトが本番に残る」という形は製品を問わない。</strong> <strong><code>install.php</code>・<code>setup.cgi</code>・<code>phpinfo.php</code>・<code>adminer.php</code> のような名前で、同じことが起きている環境は珍しくない</strong>（本記録の経験に基づく評価）。</p></section>
+<section id="s8"><h2>影響は「Movable Type 3.3 以降のすべて」に及び、母数は契約数では測れない<span class="b slot">被害規模・影響範囲</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>影響範囲の記載は2層に分かれている</strong>（出典2。事実）。</p>
+<p><strong>現行サポート対象:</strong></p>
+<table>
+<thead>
+<tr>
+<th>製品</th>
+<th>影響を受けるバージョン</th>
+<th>修正版</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Movable Type / Advanced</td>
+<td>9.3.1以前（9.3系）・9.0.11以前（9.0系）・8.8.7以前（8.8系）</td>
+<td>9.3.2 / 9.0.12 / 8.8.8</td>
+</tr>
+<tr>
+<td>Movable Type Premium / Advanced Edition</td>
+<td>9.3.1以前（9.3系）・9.0.11以前（9.0系）・8.8.7以前（8.8系）</td>
+<td>9.3.2 / 9.0.12 / 2.20</td>
+</tr>
+</tbody>
+</table>
+<p><strong>サポート終了済み（EOL）:</strong></p>
+<ul>
+<li><strong>Movable Type / Advanced: Movable Type 3.3 以降（3.3系・4系・5系・6系・7系・8.0系・8.4系すべて）</strong></li>
+<li><strong>Movable Type Premium / Advanced Edition: Premium 1系すべて、Premium 2.0 から 2.19（Movable Type 8.0系ベース）</strong></li>
+</ul>
+<p><strong>開発元は「旧バージョンをご利用のお客様も内容をご確認のうえ、対策を講じていただくようお願いします」と明記している</strong>（出典2）。</p>
+<p><strong>本記録の評価では、この EOL の記載が本件で最も重い情報である</strong>（本記録の判断）。<strong>「3.3 以降のすべて」という書き方は、同じファイルが同じ場所に、製品の世代をまたいで存在し続けたことを示している。</strong> <strong>したがって影響の母数は、現行の契約数では測れない。</strong> <strong>更新が止まったまま動き続けているサイト——過去に構築して保守契約が切れたもの、担当者が代わって把握されていないもの、キャンペーン用に作って残ったもの——がそのまま対象になる</strong>（本記録の評価）。</p>
+<p><strong>なお Premium の MT8系について、JVN は「2.19およびそれ以前」、開発元は影響範囲を「8.8.7およびそれ以前」、EOL を「2.0 から 2.19」と記しており、表記が異なる</strong>（本記録の確認）。<strong>本記録はこれを矛盾ではなくバージョン体系の表記差と読み、齟齬の記録に残した。</strong></p></section>
+<section id="s9"><h2>「すでに攻撃を観測している」と書いた一方で、攻撃の形は示されなかった<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>開発元の告知は、冒頭で対応の緊急性を明示している</strong>（出典2。事実）。</p>
+<blockquote>
+<p>今回修正を行なった脆弱性（CVE-2026-125615）は深刻な脆弱性であり、当社ではすでに攻撃を観測しています。速やかに修正バージョンへのアップデートもしくは回避策を実施してください。</p>
+</blockquote>
+<p><strong>示された対策は3つである</strong>（出典2。事実）。</p>
+<ol>
+<li><strong>修正済みバージョンへのアップデート。</strong></li>
+<li><strong>直ちにアップデートできない場合の回避策として <code>mt-wizard.cgi</code> の削除。</strong></li>
+<li><strong>「すでに攻撃を受けているかどうかの調査は、アクセスログ等でmt-wizard.cgi への不審なリクエストの有無をご確認ください。」</strong></li>
+</ol>
+<p><strong>あわせて、ソフトウェア版のアップデート手順について「データベースのバックアップを必ず取得したのち、上書きアップデートではなく別ディレクトリへインストールする形でのアップデートを強くおすすめします」としている</strong>（出典2）。</p>
+<p><strong>一方で、攻撃の内容は公表されていない</strong>（本記録の確認）。<strong>観測の開始時期、件数、アクセス元、投入されるコマンド、リクエストのパターンのいずれも示されていない。</strong> <strong>本記録の評価では、これは利用者の調査精度に直接影響する</strong>（本記録の判断）—— <strong>「不審なリクエスト」を自分で定義しなければならない。</strong> <strong><code>mt-wizard.cgi</code> へのリクエストは、正常運用ではほぼ発生しないため、「このパスへのアクセスが記録にあるか」という単純な条件で足りる場合が多い</strong>（本記録の評価）。<strong>ただしアクセスログの保持期間が短ければ、観測開始時期が分からないこと自体が調査の障害になる。</strong></p></section>
+<section id="s10"><h2>クラウド版は作業不要、EOL 利用者は実質「削除」だけが残された<span class="b slot">再発防止</span><span class=srcs>出典 [2]</span></h2><p><strong>提供形態ごとに取るべき対応が大きく異なる</strong>（出典2。事実）。</p>
+<ul>
+<li><strong>クラウド版:</strong> 「ご利用のお客様の環境において既にメンテナンスを実施し、すべてのお客様の環境でアップデートが完了しています。本アップデートに基づく、お客様の作業はございません。」<strong>自動アップデートを無効にしている顧客の環境もアップデート対象とされている。</strong></li>
+<li><strong>ソフトウェア版（ライセンス保有）:</strong> シックス・アパート ユーザーサイトから最新版をダウンロード。</li>
+<li><strong>ソフトウェア版（ライセンス未保有）:</strong> ライセンスの購入が必要。</li>
+<li><strong>ソフトウェア版（年間メンテナンスの期限切れ）:</strong> <strong>「最新バージョンをご利用になるには、必要な期間分の年間メンテナンスもしくは新規でライセンスをご購入ください。」</strong></li>
+<li><strong>AMI版:</strong> マニュアルの手順に従う。<strong>AWS Marketplace には AWS による審査後に公開される。</strong></li>
+<li><strong>個人無償版:</strong> 個人無償版ダウンロードフォームから再度申し込み、改めてダウンロードする。</li>
+</ul>
+<p><strong>本記録の評価では、この一覧が本件の実務上の核心である</strong>（本記録の判断）。<strong>クラウド版の利用者は何もしなくてよい。開発元が全環境を更新した（自動アップデートを無効にしている環境も含めて）という対応は、攻撃が観測されている状況では適切である。</strong></p>
+<p><strong>一方、サポート終了済みバージョンや年間メンテナンスの期限が切れている利用者は、修正版を入手するために費用が必要になる</strong>（出典2）。<strong>攻撃が観測されている脆弱性で、未認証のリモートコード実行である。この層にとって、即日取れる手は実質的に <code>mt-wizard.cgi</code> の削除だけである</strong>（本記録の評価）。<strong>回避策が無償で実行でき、効果が明確（到達点そのものを消す）であることは、この構図において重要である。</strong></p>
+<p><strong>AMI版については、AWS Marketplace 公開が AWS の審査後になるため、新規購入の経路では修正版の入手に時間差が生じる</strong>（出典2。本記録の整理）。<strong>既存環境は手順に従って更新する。</strong></p></section>
+<section id="s11"><h2>本件の空白は「攻撃の形」と「侵害事例の有無」である<span class="b slot">未確定事項</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>公表されていない項目を、本記録の整理で並べる</strong>（本記録の判断）。</p>
+<ol>
+<li><strong>観測されている攻撃の内容。</strong> 時期・件数・手口・アクセス元・リクエストの形のいずれも示されていない（出典2）。</li>
+<li><strong>侵害に至った事例があるか。</strong> 「攻撃を観測しています」は試行の観測を指し、JVN も「任意のOSコマンドを実行される可能性があります」と可能性の表現である（出典1）。<strong>本記録は侵害事例を確認していない。</strong></li>
+<li><strong>脆弱性が導入された時期。</strong> 影響範囲は「3.3 以降のすべて」とされるが、いつのコードで入ったかは示されていない。</li>
+<li><strong>「設定値の検証において再帰的なリクエストが行なわれる問題」の詳細。</strong>開発元が同時に修正したとしているが、中身も CVE 番号の有無も示されていない。</li>
+<li><strong>影響を受ける環境の規模。</strong> 設置数・公開されている <code>mt-wizard.cgi</code> の数は公表されておらず、EOL を含むため開発元も把握できない範囲がある（本記録の評価）。</li>
+<li><strong>JPCERT/CC 独自の注意喚起が出るか。</strong> JVN ページの該当欄は本記録の確認時点で空である（出典1）。</li>
+</ol>
+<p><strong>本記録は1番と2番をもっとも重く見る</strong>（本記録の判断）。<strong>「すでに攻撃を観測している」という一文は、対応の優先度を上げる強い情報である。しかし攻撃の形が分からないと、利用者は自分が攻撃を受けたかを判定しにくい。</strong> <strong>最低限、リクエストのパスとメソッド、特徴的なパラメータ名が示されていれば、アクセスログの検索条件が一意に決まる</strong>（本記録の評価）。</p></section>
+<section id="s12"><h2>問われているのは CMS の脆弱性対応ではなく、公開面に不要物が残る運用である<span class="b slot">評価・解釈</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>本記録は、本件の読みどころを「Movable Type の脆弱性」から「公開面の棚卸し」へ移して読む</strong>（本記録の判断）。</p>
+<p><strong>理由は、回避策が「削除」で成立することにある</strong>（出典2）。<strong>アップデートではなく削除で防げるということは、その入口が本来そこに存在する必要が無かったことを意味する</strong>（本記録の評価）。<strong>脆弱性は実装の欠陥だが、「到達できたこと」は運用の結果である。</strong></p>
+<p><strong>ここから引き出せる問いは1つである</strong>（本記録の判断）。<strong>自組織の公開面に、初期設定・移行・診断のためだけに置かれ、いまは使っていないスクリプトやエンドポイントがいくつ残っているか。</strong> <strong>答えるには、①公開しているパスの一覧（実際に応答するもの）、②そのうち業務で使っているものの一覧、の差分が取れる必要がある。</strong> <strong>①だけでは分からず、②は多くの組織で文書化されていない</strong>（本記録の評価）。</p>
+<p><strong>第2の論点は、EOL 製品の扱いである</strong>（本記録の判断）。<strong>本件の影響範囲は「Movable Type 3.3 以降のすべてのバージョン」であり、開発元は EOL 利用者にも対策を呼びかけている</strong>（出典2）。<strong>一方、修正版の入手には有効なライセンスか年間メンテナンスが必要である。</strong> <strong>攻撃が観測されている未認証 RCE において、「費用を払わないと直せない」層が構造的に存在する。</strong> <strong>本記録はこれを開発元の問題として書かない</strong>—— <strong>サポート期間を定めて提供する以上、当然の帰結である。</strong> <strong>問題は利用側にある。EOL の CMS を公開したまま運用していることのリスクが、本件のような形で現実化する</strong>（本記録の評価）。<strong>回避策が無償で実行できる点は、この層にとって救いであり、開発元が削除という手を明示したことは評価できる。</strong></p>
+<p><strong>第3に、公表の同期について記す</strong>（本記録の評価）。<strong>修正版の提供、開発元の告知、JVN の公開がすべて2026年12月1日に揃っている</strong>（出典1・2）。<strong>攻撃が既に観測されている状況では、「公表された日に直せる」ことが被害の広がりを左右する。</strong> <strong>開発元が自ら JPCERT/CC に報告して調整した形（出典1）は、この同期を作るための経路として機能している</strong>（本記録の整理）。</p>
+<p><strong>第4に、適用計画の立て方について記す</strong>（本記録の判断）。<strong>本DBが2026年に記録した Movable Type の脆弱性公表は、2026年10月7日（INC-2026-0406）、11月11日（INC-2026-1003）に続いて本件が3件目である</strong>（本記録の確認。いずれも別の CVE で、悪用される箇所も異なる）。<strong>さらに開発元のニュース一覧には、11月13日の Premium 向けセキュリティアップデート、11月16日の Linux カーネル脆弱性対応、11月20日の PHP 脆弱性対応が並んでいる</strong>（出典3）。<strong>「前回入れたから大丈夫」という判断が成立しない頻度である</strong>（本記録の評価）—— <strong>自社運用している CMS については、告知の購読と、版の確認を定例作業として持つ必要がある。</strong></p></section>
+<div class="blk " id="s13"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>flaw_nature</th><td>**インストールウィザードのスクリプト `mt-wizard.cgi` において、
+細工したリクエストを送信されると任意の OS コマンドを実行できる**（出典1・2）〈重要〉。
+**分類は CWE-78（OS コマンドインジェクション）**（出典1）。
+**CVSS 3.0 基本値 9.8（`AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`）、
+CVSS 4.0 基本値 9.3（`AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N`）。**
+**認証・利用者の操作はいずれも不要である。**<div class=fn>**入力のどの値がコマンドに渡るか、どのような文字列で成立するかは公表されていない**
+（本記録の確認）。
+**攻撃が既に観測されている段階での公表であるため、本記録もこれを書かない**（本記録の判断）。
+**本記録の評価では、技術的に重いのは「どこで成立するか」より
+「どこに存在するか」である**——
+**設置後は使わないスクリプトが公開面に残り、未認証で到達できた。**</div></td></tr><tr><th>flaw_nature_confidence</th><td>公表あり</td></tr><tr><th>secondary_flaw</th><td>**開発元は、同じスクリプト内で実行される「設定値の検証において、
+再帰的なリクエストが行なわれる問題」も同時に修正したとしている**（出典2）。
+**技術的な中身・影響・CVE 番号の有無は示されていない**（本記録の確認）。
+**JVN はこの問題に触れていない**（出典1）。<span class="b rsn">公表されていない</span></td></tr><tr><th>impact_scope</th><td><ul class=cl><li>**Movable Type / Movable Type Advanced: 9.3.1 およびそれ以前（9.3系）、
+9.0.11 およびそれ以前（9.0系）、8.8.7 およびそれ以前（8.8系）**（出典1・2）。</li><li>**Movable Type Premium / Movable Type Premium Advanced Edition:
+9.3.1 およびそれ以前（9.3系）、9.0.11 およびそれ以前（9.0系）、
+8.8.7 およびそれ以前（8.8系）**（出典2）。
+**JVN は MT8系の表記を「2.19およびそれ以前（MT8系、Advanced Editionを含む）」としている**（出典1）。</li><li>**サポート終了済み（EOL）の Movable Type / Advanced:
+Movable Type 3.3 以降（3.3系・4系・5系・6系・7系・8.0系・8.4系すべて）**（出典2）〈重要〉。</li><li>**サポート終了済み（EOL）の Movable Type Premium / Advanced Edition:
+Premium 1系すべて、Premium 2.0 から 2.19（Movable Type 8.0系ベース）**（出典2）。</li><li>**クラウド版は開発元が全顧客環境のアップデートを完了しており、利用者側の作業は不要**（出典2）。
+**自動アップデートを無効にしている環境も対象とされている。**</li></ul><span class="b rsn">stated</span><div class=fn>**「Movable Type 3.3 以降のすべてのバージョン」という記載が本件の影響の広さを決めている**
+（本記録の評価）。
+**現行の契約数では母数を測れない**——保守契約が切れたまま動いているサイト、
+担当者が代わって把握されていないサイト、キャンペーン用に作って残ったサイトが
+そのまま対象になる（本記録の判断）。</div></td></tr><tr><th>fix_detail</th><td><ul class=cl><li>**`mt-wizard.cgi` において、細工したリクエストを送信することで任意のコマンドを
+実行できる問題を修正した（CVE-2026-125615）**（出典2）。</li><li>**`mt-wizard.cgi` 内で実行される設定値の検証において、
+再帰的なリクエストが行なわれる問題を修正した**（出典2）。</li><li>**クラウド版については、セキュリティ対策としてアプリケーションの設定を修正した**（出典2）。
+**ただし「[クラウド版] の修正のみ Movable Type 9.0.12（Premium 含む）は対象外」とされている。**</li><li>**修正版は Movable Type 9.3.2 / 9.0.12 / 8.8.8、
+Movable Type Premium 9.3.2 / 9.0.12 / 2.20（Movable Type 8.8.8 ベース）の計6版**（出典2）。
+**リリース対象製品は版ごとに異なる**（9.3.2 はクラウド版・ソフトウェア版・AMI版、
+9.0.12 はソフトウェア版・AMI版、8.8.8 はクラウド版・ソフトウェア版・AMI版、
+Premium 9.3.2 はクラウド版・ソフトウェア版、Premium 9.0.12 はソフトウェア版、
+Premium 2.20 はクラウド版・ソフトウェア版）。</li></ul><span class="b rsn">stated</span><div class=fn>**修正の実装内容（どのような検証を追加したか）は公表されていない**（本記録の確認）。
+**本記録が注目するのは、修正が「スクリプトを残したまま安全にする」方向であり、
+「設置後に自動で削除する」方向ではない点である**（本記録の評価）。
+**回避策として削除が案内されていることと合わせると、
+利用者側で設置後に削除する運用が前提になっていなかったことが読める**（本記録の判断）。</div></td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **修正済みバージョンへアップデートする**
+（Movable Type 9.3.2 / 9.0.12 / 8.8.8、Premium 9.3.2 / 9.0.12 / 2.20。出典2）。　<b>副作用:</b> **ソフトウェア版では、開発元が「データベースのバックアップを必ず取得したのち、
+上書きアップデートではなく別ディレクトリへインストールする形でのアップデートを
+強くおすすめします」としている**（出典2）——**つまり作業は数分では終わらない。**
+**さらに、ライセンス未保有者や年間メンテナンスの期限が切れている利用者は、
+最新版を入手するために購入が必要である**（出典2）。
+**攻撃が観測されている状況で、費用と調達の時間が対応の障害になりうる**（本記録の評価）。　<b>補足:</b> **クラウド版は開発元が全環境で完了済みのため、この手順は不要**（出典2）。
+**AMI版は AWS Marketplace への公開が AWS の審査後になるため、
+新規購入の経路では時間差が生じる。**</div><div class=sub><b>数え方:</b> **直ちにアップデートできない場合、回避策として `mt-wizard.cgi` を削除する**（出典1・2）。　<b>副作用:</b> **インストールウィザードが使えなくなる**（本記録の整理）。
+**設置・初期設定が完了している環境では通常の運用に影響しないが、
+再設定やデータベース接続情報の変更をウィザード経由で行っている運用があれば、
+その手順が使えなくなる。**
+**開発元は削除による副作用に言及していない**（本記録の確認）。　<b>補足:</b> **本記録の評価では、EOL 版や年間メンテナンス切れの利用者にとって、
+これが即日・無償で取れる唯一の手である**（本記録の判断）。
+**効果は明確で、到達点そのものが消える。**</div><div class=sub><b>数え方:</b> **すでに攻撃を受けているかどうかを、アクセスログ等で
+`mt-wizard.cgi` への不審なリクエストの有無を確認して調べる**（出典2）。　<b>副作用:</b> **「不審なリクエスト」の定義が利用者に委ねられている**（本記録の評価）。
+**開発元は観測した攻撃のリクエストの形を示していないため、
+判定の精度が環境ごとにばらつく。**
+**またアクセスログの保持期間が短い環境では、
+観測開始時期が不明なこともあって「無かった」と言い切れない**（本記録の判断）。　<b>補足:</b> **`mt-wizard.cgi` へのアクセスは設置完了後の正常運用ではほぼ発生しないため、
+「このパスへのリクエストが記録にあるか」という単純な条件で最低限の確認は行える**
+（本記録の評価）。</div></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認済み　<b>時点:</b> 2026年12月1日（開発元告知の時点）　<b>ログの有無:</b> **開発元は調査方法として「アクセスログ等で mt-wizard.cgi への不審なリクエストの有無」の
+確認を示している**（出典2）。
+**一方、観測した攻撃のリクエストの形・時期・アクセス元を公表していないため、
+利用者が自環境のログと突き合わせる材料は限られる**（本記録の整理）。
+**ログの保持期間が短い環境では、攻撃の観測開始時期が不明なこととあわせて、
+過去の探索の有無を確認できない**（本記録の評価）。　<b>詳細:</b> **開発元は「今回修正を行なった脆弱性（CVE-2026-125615）は深刻な脆弱性であり、
+当社ではすでに攻撃を観測しています」と明記している**（出典2）。
+**本記録はこれを「悪用の事実が確認されている」と扱う。**
+**ただし観測されたのは攻撃であり、侵害に至った事例があるかは述べられていない**
+（本記録の読み）。
+**JVN も影響を「任意のOSコマンドを実行される可能性があります」と可能性の表現にとどめている**
+（出典1）。
+**本記録は侵害事例・被害事例を確認していない。**
+**IoC は公表されていない。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s14"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">時期は公表されていない（公表より前）</td><td class=nowrap><span class="b kind">発生</span></td><td>**本脆弱性を悪用した攻撃が発生していた**（出典2）。
+開発元は「今回修正を行なった脆弱性（CVE-2026-125615）は深刻な脆弱性であり、
+当社ではすでに攻撃を観測しています」と述べている。
+**観測の開始時期・件数・手口・被害の有無はいずれも公表されていない**（本記録の確認）。</td></tr><tr><td class="sm nowrap tw">時期は公表されていない（公表より前）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**開発者が JPCERT/CC に本脆弱性を報告し、JPCERT/CC が開発者との調整を行った**（出典1）。
+JVN は「この脆弱性情報は、製品利用者への周知を目的に、開発者がJPCERT/CCに報告し、
+JPCERT/CCが開発者との調整を行いました」と記載している。
+**報告の日付は公表されていない。**</td></tr><tr><td class="sm nowrap tw">2026年12月1日（告知の発信時刻は11:00と記載）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**修正版 Movable Type 9.3.2 / 9.0.12 / 8.8.8、
+Movable Type Premium 9.3.2 / 9.0.12 / 2.20 の提供を開始した**（出典2）。
+**あわせてクラウド版については「ご利用のお客様の環境において既にメンテナンスを実施し、
+すべてのお客様の環境でアップデートが完了しています」と明記されている
+（自動アップデートを無効にしている環境も対象）。**</td></tr><tr><td class="sm nowrap tw">2026年12月1日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**開発元が告知「[重要] Movable Type 9.3.2 / 9.0.12 / 8.8.8、Movable Type Premium
+9.3.2 / 9.0.12 / 2.20 の提供を開始（セキュリティアップデート）」を公表した**（出典2）。
+**「すでに攻撃を観測しています」「速やかに修正バージョンへのアップデートもしくは
+回避策を実施してください」と、対応の緊急性を明記している。**</td></tr><tr><td class="sm nowrap tw">2026年12月1日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**JPCERT/CC が JVN#73624238「Movable TypeにおけるOSコマンドインジェクションの脆弱性」を
+公開した（区分「緊急」）**（出典1）。
+**公開日と最終更新日はいずれも2026年12月1日である。**
+**開発元の告知と同日であり、修正版の提供と公表が揃っている**（本記録の整理）。</td></tr></tbody></table></div></div>
+<div id="s15"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>Movable Type Premium の MT8系バージョン表記の差</span><div class=sm>**JVN は影響を受ける Movable Type Premium を
+「9.3.1およびそれ以前」「9.0.11およびそれ以前」「2.19およびそれ以前（MT8系、
+Advanced Editionを含む）」と記載している**（出典1）。
+**一方、開発元の告知は Premium の影響範囲を
+「9.3.1 およびそれ以前（9.3系）」「9.0.11 およびそれ以前（9.0系）」
+「8.8.7 およびそれ以前（8.8系）」とし、EOL として「2.0 から 2.19
+（Movable Type 8.0系ベース）」を別に挙げている**（出典2）。
+**本記録はこれを矛盾ではなくバージョン体系の表記差と読んだ**——
+**Premium 2.20 の修正版が「Movable Type 8.8.8 ベース」と説明されていることから、
+Premium の2系と Movable Type の8系が対応する**（本記録の整理）。
+**ただし利用者が自環境の該当を判定するとき、どちらの表記で確認するかで
+迷いが生じうる**（本記録の評価）。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>「すでに攻撃を観測しています」の具体</span><div class=sm>**開発元は攻撃の観測を明記したが、時期・件数・手口・アクセス元・
+リクエストの形をいずれも示していない**（出典2。本記録が原文で確認した）。
+**IoC も公表されていない。**
+**JVN は攻撃の観測に触れておらず、影響を「任意のOSコマンドを実行される
+可能性があります」と可能性の表現にとどめている**（出典1）。
+**本記録の評価では、攻撃の観測は開発元の告知にしか書かれていないため、
+JVN だけを読んだ利用者は緊急性を低く見積もる可能性がある。**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>侵害に至った事例があるか</span><div class=sm>**「攻撃を観測しています」は攻撃の試行の観測を指す表現であり、
+侵害に至った事例があるかは述べられていない**（出典2。本記録の読み）。
+**本記録は侵害事例・被害事例を確認していない。**
+**本記録が悪用の状態を `confirmed`（悪用の事実が確認されている）としたのは
+攻撃の観測についてであり、侵害の確認を意味しない**（本記録の明記）。</div></li><li><span class="b dk">本記録による推定</span><span class=ui>本記録が「初期設定用スクリプトの残置」を根の問題と位置づけたこと</span><div class=sm>**一次公表は、`mt-wizard.cgi` が設置後も残ることの是非に触れていない**
+（出典1・2。本記録の確認）。
+**本記録が「より根の深い問題は、初期設定にしか使わないスクリプトが
+設置後も公開されたまま残る配布と運用の設計にある」と評価したのは、
+回避策が削除で成立すること（出典1・2）から導いた本記録の判断である。**
+**開発元が設置後の自動削除を採っていない理由、
+および再設定でウィザードを使う運用があるかは公表されていない。**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>「設定値の検証における再帰的なリクエストの問題」の位置づけ</span><div class=sm>**開発元は CVE-2026-125615 と並べてこの問題の修正を告知しているが、
+技術的な中身・影響・CVE 番号の有無を示していない**（出典2。本記録の確認）。
+**JVN はこの問題に触れていない**（出典1）。
+**本記録は、これが同じ入口（`mt-wizard.cgi`）に関する別の問題であることだけを確認し、
+影響の評価は行わない。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s16"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>設置後は使わないスクリプトが、認証の手前に置かれていた</div><div class=svgwrap><svg viewBox="0 0 794 316" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,158.0 C193.0,158.0 193.0,119.0 220,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,119.0 C397.0,119.0 397.0,94.0 424,94.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,197.0 C397.0,197.0 397.0,94.0 424,94.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,94.0 C499.0,94.0 499.0,165.0 424,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,94.0 C499.0,94.0 499.0,229.0 424,229.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,48.0 C499.0,48.0 499.0,119.0 220,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,119.0 C499.0,119.0 499.0,119.0 220,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,190.0 C703.0,190.0 703.0,48.0 628,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,268.0 C703.0,268.0 703.0,119.0 628,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="133.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（開発元が攻撃を観</text><text x="91.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">測）</text><rect x="220" y="87.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="109.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">mt-wizard.cg</text><text x="295.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">i（インストールウィザー</text><text x="295.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ド・未認証で到達可能）</text><rect x="220" y="165.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="187.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Movable Type</text><text x="295.0" y="201.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> の管理画面の認証（本件</text><text x="295.0" y="215.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">では迂回される）</text><rect x="424" y="62.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">任意の OS コマンド実</text><text x="499.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">行（Web サーバー権限</text><text x="499.0" y="112.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="424" y="140.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公開サイトのコンテンツ・</text><text x="499.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">テンプレート</text><rect x="424" y="204.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="226.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Movable Type</text><text x="499.0" y="240.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> のデータベース</text><rect x="628" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正版（9.3.2 / </text><text x="703.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">9.0.12 / 8.8</text><text x="703.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.8・Premium …</text><rect x="628" y="94.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">回避策 = mt-wiz</text><text x="703.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ard.cgi の削除</text><rect x="628" y="158.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="180.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">クラウド版（開発元が全環</text><text x="703.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">境でアップデート完了・利</text><text x="703.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">用者作業なし）</text><rect x="628" y="236.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="703.0" y="258.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">EOL／年間メンテナンス</text><text x="703.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">切れの環境（修正版の入手</text><text x="703.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">に購入が必要）</text></svg></div><div class=fn>layer 0 は攻撃者。layer 1 は公開面に残っていたインストールウィザード
+（認証の手前に位置する）。layer 2 は OS コマンドの実行と、その先に到達し得るもの。
+layer 3 は対策の3経路（修正版・削除・クラウド版は開発元が完了）。
+点線は公表されていない部分（攻撃の具体・侵害事例の有無）を示す。</div></div></div>
+<div class="blk " id="s17"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**`mt-wizard.cgi` へのリクエストは、設置完了後の正常運用ではほぼ発生しない**
+（本記録の評価）。
+**したがってアクセスログ上、この1本のパスを見るだけで探索を区別できる。**
+**開発元が調査方法として示しているのも、まさにこの確認である**（出典2）。
+**検知の機会は構造上存在したが、多くの環境で見られていなかったと読める**
+（本記録の判断。公表は環境側の監視状況に触れていない）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>**公開面のアクセスログに対して「正常運用では呼ばれないパス」の一覧を作り、
+そこへのリクエストを検知条件にする（インストーラ・セットアップ・診断系のパス）**<span class=sm>　**本記録の評価による。** 本件では開発元自身が、調査方法として
+`mt-wizard.cgi` への不審なリクエストの確認を挙げている（出典2）。
+**1本のパスを見るだけで探索と正常利用が分かれる場所は、
+検知条件として費用が安く誤検知も少ない**（本記録の判断）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>**公開している CGI・スクリプトのうち、業務で呼ばれているものの一覧を
+アクセスログの実測から作り、呼ばれていないものを公開から外す**<span class=sm>　**本記録の評価による。** 本件の回避策が「削除」で成立することから、
+**呼ばれていないものを消すだけで到達点が消える**（出典2。本記録の整理）。
+**一覧を設計書から作ると漏れる。実測のアクセスログから作るのが要点である。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**リクエスト自体はアクセスログに残る**（出典2が調査方法としてログの確認を挙げている。
+本記録の整理）。
+**ただし成功したか否かはアクセスログのステータスコードだけでは判定しにくい**
+（本記録の評価）。
+**開発元は観測されたリクエストの形を公表していないため、
+利用者側は「このパスへのアクセスがあったか」までしか確認できない。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**外部から到達できる範囲を、到達させる必要があるパスのみに絞る
+（Web サーバー側で許可するパスを列挙する方式にする）**<span class=sm>　**本記録の評価による。** 本件は未認証で到達できたことが前提である（出典1）。
+**拒否するパスを列挙する方式では、本件の `mt-wizard.cgi` のように
+「消し忘れたもの」が常に漏れる**（本記録の判断）。
+**許可するパスを列挙する方式に変えると、未知の残置物にも効く。**</span></div><div class=ctl><span class="b eff">侵入を防げた</span>**管理機能・設定機能の入口を、アクセス元の制限か認証の前段で保護する**<span class=sm>　**本記録の評価による。** `mt-wizard.cgi` は初期設定用であり、
+**本来インターネット全体に公開する必要がない**（本記録の整理）。
+**本件では認証も不要だったため、認証の強化では防げない。
+アクセス元の制限（社内・特定IP）が効く。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">公表されていない</span><div class=sm>**コマンド実行後の挙動について、公表には記述が無い**（出典1・2。本記録の確認）。
+**開発元が示した調査方法はアクセスログの確認のみであり、
+Web サーバープロセスからの子プロセス生成や外向き通信の確認には触れていない**
+（本記録の整理）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>**Web サーバープロセスからの子プロセス生成（シェル・ネットワークコマンド）を
+記録し、検知条件にする**<span class=sm>　**本記録の評価による。** 本件は OS コマンドインジェクションであり、
+**成立すれば Web サーバーの権限でプロセスが生成される**（出典1の記述から整理）。
+**アクセスログだけでは成功を判定しにくいため、
+プロセス側の記録が「受けたか」ではなく「成立したか」を分ける**（本記録の判断）。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>**Web サーバーの実行権限を最小化し、書き込み可能なディレクトリと
+外向き通信を限定する**<span class=sm>　**本記録の評価による。** CVSS の `S:U`（影響の範囲は変化しない。出典1）は
+**権限の境界を越えないと評価されているが、
+CGI の実行権限で何ができるかは環境によって大きく変わる**（本記録の整理）。
+**Web ルート配下への書き込みが可能なら、Web シェルの設置が成立する。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">公表されていない</span><div class=sm>**侵害後の活動についての記述は無い**（出典1・2。本記録の確認）。
+**IoC も示されていないため、利用者が「侵害されたか」を判定する材料は
+アクセスログの該当パスへのリクエストの有無だけである**（本記録の整理）。</div></td><td><div class=ctl><span class="b eff">復旧を早められた</span>**アクセスログの保持期間を、脆弱性の公表から遡って調査できる長さにする
+（最低90日を目安にする）**<span class=sm>　**本記録の評価による。** 本件では攻撃の観測開始時期が公表されていない（出典2）。
+**保持期間が30日なら、それより前の探索は確認できない**（本記録の判断）。
+**「不審なリクエストが無かった」と言えるかは、保持期間で決まる。**</span></div><div class=ctl><span class="b eff">検知できた</span>**CMS の設置ディレクトリについて、ファイルの追加・変更を検知する
+（Web シェルの設置を見つける）**<span class=sm>　**本記録の評価による。** 任意のコマンド実行が成立した場合、
+**永続化の手段として Web ルート配下へのファイル設置が使われやすい**
+（本記録の評価。本件で確認された手口ではない）。
+**CMS はテンプレートやキャッシュの書き込みがあるため、
+対象ディレクトリを絞る設計が要る。**</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s18"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**「すでに攻撃を観測しています」と明記し、同時に調査方法
+（アクセスログで `mt-wizard.cgi` への不審なリクエストを確認）を示した。
+一方、観測された攻撃の時期・件数・リクエストの形は示さなかった**（出典2）。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm></td></tr><tr><td>**クラウド版について、自動アップデートを無効にしている顧客の環境も含め、
+開発元が全環境のアップデートを実施して完了させた**（出典2）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr><tr><td>**修正版6版の提供、開発元の告知、JVN#73624238 の公開を同日（2026年12月1日）に揃えた**
+（出典1・2）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s19"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>公開面に残る「初期設定用の部品」を、資産管理の対象として数える</div><div class=lw>**本件の回避策は `mt-wizard.cgi` の削除である**（出典1・2）。
+**削除して差し支えないファイルが、未認証で到達できる状態で公開面に置かれていた**
+（本記録の整理）。
+**脆弱性は製品固有だが、「初期設定・移行・診断のためのスクリプトが本番に残る」形は
+製品を問わない**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **自組織の公開しているWebサイトについて、
+「実際に応答するパスの一覧」と「業務で使っているパスの一覧」の差分を取る。**
+**前者はアクセスログとクローリングから、後者は運用担当への確認から作る。**
+**差分が出たものは、消すか、アクセス元を絞るかを決めて記録する。**</div></li><li><div class=lp>EOL の CMS を公開したまま運用しているサイトを、経営が数字で把握する</div><div class=lw>**本件の影響範囲は「Movable Type 3.3 以降のすべてのバージョン」であり、
+開発元は EOL 利用者にも対策を呼びかけている**（出典2）。
+**一方、修正版の入手には有効なライセンスか年間メンテナンスが必要である。**
+**攻撃が観測されている未認証のリモートコード実行で、
+「費用を払わないと直せない」層が構造的に存在する**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **自組織が公開しているサイトについて、
+①使っている CMS と版、②サポート状態（期限内／切れている）、③保守契約の有無、
+④最後に更新した日を1枚の表にする。**
+**②が「切れている」ものの数を、四半期ごとの報告項目にする。**
+**過去のキャンペーンサイトと、買収・統合で引き継いだサイトを必ず含める。**</div></li><li><div class=lp>「すでに攻撃を観測している」という表現が出た脆弱性は、通常のパッチ適用計画から外す</div><div class=lw>**本件は開発元自身が攻撃の観測を明記している**（出典2）。
+**CVSS 3.0 基本値 9.8・未認証・利用者の操作不要という条件が揃っている**（出典1）。
+**月次のパッチ適用サイクルに載せると、適用までの数週間が無防備になる**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **「悪用が確認されている」「未認証で成立する」「公開面にある」の3条件が揃った脆弱性について、
+通常の適用計画を飛ばす緊急経路をあらかじめ定義する。**
+**その経路には、①即日取れる回避策の確認、②アクセスログによる被害調査、
+③適用の承認を待たずに実行できる範囲、の3つを含める。**</div></li><li><div class=lp>回避策が「無償で即日実行できるか」を、脆弱性の評価軸に加える</div><div class=lw>**本件では、修正版の入手に費用が必要な層（EOL・年間メンテナンス切れ）が存在する一方、
+回避策（`mt-wizard.cgi` の削除）は無償で即日実行できる**（出典2。本記録の評価）。
+**深刻度（CVSS）だけで優先度を決めると、
+「直せない理由が技術以外にある」環境を取りこぼす**（本記録の判断）。</div><div class=la><b>取るべき行動</b> **脆弱性の対応判断の様式に、「回避策の有無」「回避策の費用」「回避策の副作用」の
+3項目を入れる。**
+**修正版の適用に調達・契約・審査の時間がかかる場合は、
+その期間を回避策で埋める計画を同時に立てる。**</div></li></ul></div></div>
+<div id="s20"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>公開するパスを「許可する一覧」で定義し、拒否リスト方式をやめる</div><div class=lw>**本件の `mt-wizard.cgi` は、拒否リスト方式では漏れる類型である**（本記録の評価）。
+**消し忘れた・知らなかったファイルは、拒否リストに載らない。**
+**CVSS ベクタは `PR:N`・`UI:N` であり、到達できれば認証なしで成立する**（出典1）。</div><div class=la><b>取るべき行動</b> **Web サーバーの設定で、外部に応答させるパスを列挙する方式に変える。**
+**CGI・スクリプトの実行を許可するディレクトリを明示し、それ以外では実行させない。**
+**移行は段階的に行い、アクセスログから「実際に呼ばれているパス」を先に洗い出す。**</div></li><li><div class=lp>正常運用では呼ばれないパスへのリクエストを、検知条件にする</div><div class=lw>**開発元が示した調査方法は「アクセスログ等で mt-wizard.cgi への
+不審なリクエストの有無」の確認である**（出典2）。
+**`mt-wizard.cgi` へのアクセスは設置完了後の正常運用ではほぼ発生しない**
+（本記録の評価）。
+**したがって1本のパスを見るだけで探索と正常利用が分かれる。**</div><div class=la><b>取るべき行動</b> **インストーラ・セットアップ・診断・バックアップ系の典型的なパス名の一覧を作り、
+そこへのリクエストを検知条件として登録する。**
+**一覧は自組織が使っている製品の配布物から作る（推測で作らない）。**
+**検知は「アラートを上げる」までを作り、ログに残すだけで止めない。**</div></li><li><div class=lp>アクセスログの保持期間を、脆弱性公表から遡って調査できる長さにする</div><div class=lw>**本件では攻撃の観測開始時期が公表されていない**（出典2）。
+**保持期間が30日なら、それより前の探索があったかは確認できない**（本記録の判断）。
+**「不審なリクエストは無かった」と言えるかどうかが、保持期間で決まる。**</div><div class=la><b>取るべき行動</b> **公開面のアクセスログについて、保持期間を確認し、最低90日を目安に延ばす。**
+**延ばせない場合は、「正常運用では呼ばれないパス」へのリクエストだけを
+長期保存する経路を別に作る**（容量を抑えられる）。
+**併せて、過去30日分で実際に検索クエリを1本書いて引けることを確認する。**</div></li><li><div class=lp>Web サーバープロセスからの子プロセス生成を記録する</div><div class=lw>**本件は OS コマンドインジェクションであり、成立すれば
+Web サーバーの権限でプロセスが生成される**（出典1の記述から本記録が整理）。
+**アクセスログだけでは、リクエストを受けたことは分かっても
+成立したかは判定しにくい**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **Web サーバーを動かしているホストで、
+そのプロセスからのシェル起動・ネットワークコマンドの実行を記録する。**
+**CMS の正常動作で発生する子プロセス（画像変換等）を先に把握して除外し、
+それ以外を検知条件にする。**</div></li><li><div class=lp>アップデートの手順を、事前に1回通しで試しておく</div><div class=lw>**開発元はソフトウェア版について
+「データベースのバックアップを必ず取得したのち、上書きアップデートではなく
+別ディレクトリへインストールする形でのアップデートを強くおすすめします」としている**（出典2）。
+**つまり緊急時に初めて読む手順ではない**（本記録の評価）。
+**攻撃が観測されている状況で手順を初見で実行すると、
+バックアップの取り忘れや設定の引き継ぎ漏れが起きる。**</div><div class=la><b>取るべき行動</b> **運用している CMS について、検証環境でアップデートを1回通しで実行し、
+①所要時間、②バックアップの手順と復旧の確認、③設定・テンプレートの引き継ぎ、
+④確認すべき画面、を手順書に落とす。**
+**手順書には「回避策だけ先に打つ場合の手順」も併記する。**</div></li></ul></div></div>
+<div class="blk " id="s21"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> Movable Type または Movable Type Premium を自社で設置して運用している
+（ソフトウェア版・AMI版・個人無償版。クラウド版は開発元が対応済み）</td><td class=sm>**影響を受けるのは自ら設置して運用している環境である**（出典2）。
+**クラウド版は全顧客環境でアップデートが完了しており、利用者側の作業は不要と明記されている。**
+**まず自環境がどの提供形態かを確認することが、対応の分岐点になる**（本記録の整理）。</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> サポート終了済みのバージョン（Movable Type 3.3 以降の EOL 版、Premium 1系、
+Premium 2.0〜2.19）で動いているサイトが1つ以上ある、または把握できていない</td><td class=sm>**開発元は EOL 版も影響を受けることを明記し、旧バージョン利用者にも対策を求めている**
+（出典2）。
+**修正版の入手には有効なライセンスか年間メンテナンスが必要であり、
+即日・無償で取れる手は `mt-wizard.cgi` の削除だけである**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 公開しているWebサイトについて、「実際に応答するパスの一覧」と
+「業務で使っているパスの一覧」の差分が取れない</td><td class=sm>**本件の到達点は、設置後は使わないインストールウィザードである**（出典1・2）。
+**回避策が削除で成立することは、そこに存在する必要が無かったことを示す**
+（本記録の整理）。
+**差分が取れない組織では、同じ形の残置物が他にもある可能性を否定できない。**</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 公開面のアクセスログを90日以上保持しており、特定のパスへのリクエストを
+過去分について実際にクエリで引ける</td><td class=sm>**開発元が示した調査方法は、アクセスログで `mt-wizard.cgi` への
+不審なリクエストの有無を確認することである**（出典2）。
+**攻撃の観測開始時期が公表されていないため、保持期間が短いと
+「無かった」と言い切れない**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 「悪用が確認されている・未認証で成立する・公開面にある」の3条件が揃った脆弱性について、
+通常のパッチ適用計画を飛ばす緊急経路が定義されている</td><td class=sm>**本件は開発元が攻撃の観測を明記し、CVSS 3.0 基本値 9.8・未認証・
+利用者の操作不要という条件が揃っている**（出典1・2）。
+**月次のサイクルに載せると、適用までの期間が無防備になる**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 自組織が公開しているサイトについて、使っている CMS と版・サポート状態・
+保守契約の有無・最終更新日が1枚の表で把握できている
+（過去のキャンペーンサイトと、統合・買収で引き継いだサイトを含む）</td><td class=sm>**本件の影響の母数は現行の契約数では測れない**（本記録の評価。
+影響範囲が「3.3 以降のすべて」であることから）。
+**把握できていないサイトは、脆弱性が公表されても対応の対象に入らない。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s22"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月1日 11:00 シックス・アパート株式会社</span> <a href="https://www.sixapart.jp/movabletype/news/2026/12/01-1100.html" target="_blank" rel="noreferrer noopener nofollow">[重要] Movable Type 9.3.2 / 9.0.12 / 8.8.8、Movable Type Premium 9.3.2 / 9.0.12 / 2.20 の提供を開始（セキュリティアップデート）</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**本記録の中核の出典。2026年12月1日に取得し、原文で全文を確認した。**
+**JVN に無い情報がここにしかない**（本記録の整理）——
+①**「深刻な脆弱性であり、当社ではすでに攻撃を観測しています」**、
+②**サポート終了済みの Movable Type 3.3 以降すべてと Premium 1系・2.0〜2.19 も影響を受けること**、
+③**設定値の検証における再帰的なリクエストの問題も同時に修正したこと**、
+④**クラウド版は全顧客環境でアップデート完了・利用者の作業は不要（自動アップデートを
+無効にしている環境も対象）**、
+⑤**攻撃を受けたかの調査方法（アクセスログで `mt-wizard.cgi` への不審なリクエストを確認）**、
+⑥**提供形態別の入手方法（ライセンス未保有・年間メンテナンス切れは購入が必要。
+AMI版は AWS の審査後に AWS Marketplace へ公開）**。
+構成は、冒頭の要約と緊急性の明示、修正内容（全バージョン共通）、
+脆弱性の影響を受ける製品・バージョン（現行とEOL）、
+修正を行なった各バージョンのリリース対象製品、対策方法（回避策）、それぞれの入手方法。
+**署名は「Maki Sawa 11:00」。**）</span></li><li><span class=rid>[3]</span> <span class=sm>2026年11月13日 シックス・アパート株式会社</span> <a href="https://www.sixapart.jp/movabletype/news/2026/11/13-1100.html" target="_blank" rel="noreferrer noopener nofollow">[重要] Movable Type Premium 9.3.1-1 / 9.0.11-1 / 2.19-1 の提供を開始（セキュリティアップデート）</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**本記録が Movable Type ニュースの一覧で確認した、本件の約2週間前の別のセキュリティ
+アップデート**（2026年12月1日に一覧ページで確認。本記録は本文を取得していない）。
+**本件（CVE-2026-125615）とは別の案件であり、本記録は内容を参照していない。**
+**併記する理由は、同製品で短期間に複数のセキュリティアップデートが出ていることが、
+読者の適用計画（「前回入れたから大丈夫」と判断しないこと）に関わるためである**
+（本記録の判断）。
+**一覧には他にも PHP の脆弱性対応（11月20日）・Linux カーネルの脆弱性
+CVE-2026-99288 への対応（11月16日）がクラウド版の告知として並んでいる。**）</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月1日（公開日・最終更新日） JPCERT コーディネーションセンター / 情報処理推進機構（JVN）</span> <a href="https://jvn.jp/jp/JVN73624238/" target="_blank" rel="noreferrer noopener nofollow">JVN#73624238 Movable TypeにおけるOSコマンドインジェクションの脆弱性</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**本記録の中核の出典の1つ。2026年12月1日に取得し、原文で確認した。**
+**区分は「緊急」。** 記載されているのは、影響を受ける製品・バージョン、
+**`mt-wizard.cgi` における OS コマンドインジェクション（CWE-78）**、
+**CVSS 4.0 基本値 9.3 / CVSS 3.0 基本値 9.8 の2つのベクタ**、
+**CVE-2026-125615**、想定される影響（任意のOSコマンドの実行）、対策（アップデート）、
+ワークアラウンド（`mt-wizard.cgi` を削除する）、ベンダのステータス。
+**末尾に「この脆弱性情報は、製品利用者への周知を目的に、開発者がJPCERT/CCに報告し、
+JPCERT/CCが開発者との調整を行いました」と記載があり、
+外部の発見者からの届出ではなく開発元起点の公表であることが分かる**（本記録の整理）。
+**「JPCERT 緊急報告」「JPCERT REPORT」の欄は、本記録の確認時点で内容が入っていない。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s23"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm></span> <span class="b rev">新規作成</span> 新規作成。2026年12月1日の日次ニュース（JVN#73624238・出典1）を起点に、
+**開発元シックス・アパートの告知（出典2）を2026年12月1日に取得し、原文で全文を確認して記録した。**
+**JVN に無い情報——攻撃の観測、EOL版（Movable Type 3.3 以降すべて）への影響、
+再帰的なリクエストの問題の同時修正、クラウド版の全環境アップデート完了、
+調査方法、提供形態別の入手方法と費用——はすべて開発元の告知から取った。**
+**攻撃が観測されている最中の公表であり、続報（JPCERT/CC の注意喚起、
+悪用の詳細、侵害事例）が出る可能性があるため status を updating とした。**</li></ul></div></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-01 13:41 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
