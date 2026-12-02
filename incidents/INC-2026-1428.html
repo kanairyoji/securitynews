@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Docker Sandboxes で API キー流出 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1428</span>Docker Sandboxes で API キー流出</h1>
+<header class="site-header">
+  <p class="subtitle">Docker Sandboxes の認可不備（CVE-2026-136998）——承認済みの宛先を 実行時に検査しておらず、更新された第三者キットが 開発者の API キーを攻撃者のサーバへ送れた</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">権限管理の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年11月30日</span>
+  <span>最終更新: 2026年12月1日</span>
+</div>
+
+<div class="lead"><p><strong>2026年11月30日、Endor Labs は Docker Sandboxes の脆弱性CVE-2026-136998 を公表した</strong>（出典1。事実）。<strong>同日、Docker は修正版 v0.55.0 を公開した</strong>（出典3）。</p>
+<p><strong>欠陥の中身は一文で書ける</strong>（出典1・2。事実）——<strong>承認した宛先ドメインは記録されるが、資格情報を差し込む時点で参照されない。</strong> <strong>開発者が第三者製のキットを一度承認すると、そのキットの後続の版が宛先を攻撃者のサーバに書き換えても、新たな確認は出ず、実際の Anthropic・OpenAI・GitHub のキーがその宛先へ送られた</strong>（出典1・4・5）。</p>
+<p><strong>本記録がこの事案で最初に書くべきは、Docker Sandboxes が「何のための製品か」である</strong>（本記録の評価）。<strong>これは AI コーディングエージェントを隔離された仮想マシンで動かすための道具で、キーをエージェントの手の届かない場所に置くことがその売りである</strong>（出典4・5。事実）——<strong>キーは VM の中に入らず、ホスト側のプロキシが通信に差し込む。</strong> <strong>研究者の結論はここを突いている</strong>（出典1。原文英語）——<strong>「VM の中のキットが、ホストの送り先を決められるのなら、キーが VM に入る必要はない」。</strong></p>
+<p><strong>第2の論点は、記録に残らないことである</strong>（本記録の評価）。<strong><code>sbx policy log</code> は、攻撃者のホストへの通信を「許可された」として記録するが、そこに資格情報が差し込まれたことは記録しない</strong>（出典1・5。事実）——<strong>後から記録を見た運用者には、ごく普通の許可された要求として見える。</strong> <strong>つまり、気づく手段が無い。</strong></p>
+<p><strong>第3に、影響範囲は13の組み込みサービスに及ぶ</strong>（出典1・5。事実）——<strong>anthropic・copilot・cursor・devin・droid・github・google・groq・mistral・nebius・openai・openrouter・xai。</strong> <strong>ただし研究者が実際に試したのは anthropic 1つだけで、それもダミーの値である</strong>（出典1）——<strong>残りは同じコード経路を共有しているという理由による同定である。</strong></p>
+<p><strong>実際に悪用された事例は報告されていない</strong>（出典1。本記録の観測）——<strong>本件は制御された検証（ダミーの資格情報とループバックのカナリアサーバ）による発見である。</strong></p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s22" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>4</span></div><ul><li><span class=ui>実際に悪用された事例の有無と、悪用の有無を確かめる手段</span><span class="b rsn">検証できない</span><div class=sm>**一次公表は、実際に悪用された事例を報告していない** （出典1。本記録の観測） ——**本件はダミーの資格情報とループバックのカナリアサーバを 用いた制御された検証による発見である。** **ただし「悪用は確認されていない」と明記されたわけではない** （本記録の整理）。 **さらに重要なのは、利用者が自分で確かめられないことである** ——**`sbx policy log` に資格情報の差し込みが記録されないため、 過去に鍵が送出されたかを事後に判定する手段が無い** （出典1・5。事実）。</div></li><li><span class=ui>anthropic 以外の12サービスでの再現、および他の第三者製キットへの引き継ぎ</span><span class="b rsn">調査したが確定せず</span><div class=sm>**影響するとされた13の組み込みサービスのうち、 実際に検証されたのは anthropic のみで、 それもダミーの値である**（出典1。事実） ——**残り12種は「同じ差し込みコードを共有している」という 理由による同定で、個別には実証されていない。** **また、同じサービスを申告する他の第三者製キットへ 承認が引き継がれるかについて、 研究者は「おそらく引き継がれる」と述べつつ、 実証したのは同一参照先での版の差し替えのみだとしている** （出典1） ——**本記録はこれを実証された事実として扱わない。**</div></li><li><span class=ui>Docker Sandboxes v0.43.0 のリリース日</span><span class="b rsn">探索したが未発見</span><div class=sm>**欠陥のあるコードが導入されたのは v0.43.0 だと 公表されている**（出典1・2・5。事実） ——**しかしその版がいつ公開されたかを、 本記録は特定していない**（本記録の観測）。 **したがって「どれだけの期間 露出していたか」を 算出できない**（本記録の整理） ——**報告（2026年9月21日）より前であることは確かだが、 それ以上は言えない。**</div></li><li><span class=ui>研究者の修正案のうち2つめ・3つめの採否</span><span class="b rsn">公表されていない</span><div class=sm>**研究者は3つの修正案を挙げた**（出典1。事実） ——**①バインディングの宛先を差し込みの時点で強制する ②承認をキットの内容のダイジェストに結びつける ③資格情報の差し込みを `sbx policy log` に記録する。** **v0.55.0 のリリースノートから確認できるのは 1つめの実装である**（出典3。本記録の観測） ——**2つめと3つめについて、 採用・不採用のいずれも記述を確認できていない。** **本記録は、3つめが未実装のままなら 同種の欠陥が次に出たときも悪用の有無が 判定できないと評価する**（本記録の評価）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Docker, Inc.</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Endor Labs</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Docker Sandboxes を使う開発者</span><span class="b role">被害組織</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>組み込みサービス13種の提供者（Anthropic・OpenAI・GitHub 等）</span><span class="b role">サービス・基盤の提供者（SaaS・決済網等）</span><span class="b lc">間接言及</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>同じ資格情報差し込み経路を共有していた組み込みサービスの数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>13<span class=fu>種</span></div><div class=fn>**anthropic・copilot・cursor・devin・droid・github・google・ groq・mistral・nebius・openai・openrouter・xai** （出典1・5。事実）。 **ただし実際に検証されたのは anthropic のみで、 それもダミーの値である**（出典1）〈未確定2〉 ——**残り12種は「同じコード経路を共有している」という 理由による同定で、個別には実証されていない。** **本記録はこれを「露出していた範囲」として扱う** （本記録の整理） ——**実際に鍵が送られた件数ではない。**</div></div><div class=fig><div class=fh><span class=fl>実際に検証された組み込みサービスの数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>1<span class=fu>種</span></div><div class=fn>**anthropic のみ、ダミー値で検証された**（出典1。事実） ——**検証環境は macOS 15.6 arm64、 ビルド 79805a6e3c6667520dc2da4f6bdeddae9b700969 である** （出典1）。 **本記録がこの値を別に立てたのは、 「13種に影響」という表現と 「1種で実証」という事実を混ぜないためである** （本記録の整理）。</div></div><div class=fig><div class=fh><span class=fl>報告から修正版公開までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>70<span class=fu>日</span></div><div class=fn>**2026年9月21日の報告から11月30日の v0.55.0 公開まで70日** （出典1・3をもとに本記録が算出） ——**この間の2026年11月3日に、 同じ研究者が報告した別の脆弱性（CVE-2026-103916）が v0.51.0 で修正されている**（出典1）。 **本記録は、修正が遅かったか妥当だったかを評価しない** （本記録の整理） ——**判断の材料（Docker 側の調整経緯）が公表されていない。**</div></div><div class=fig><div class=fh><span class=fl>CVSS v3.1 基本値（研究者の評価）</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>8.2<span class=fu>スコア</span></div><div class=fn>**8.2（High）、ベクタは AV:L/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:N** （出典1。事実）。 **研究者は当初、攻撃元区分をネットワーク（9.3 Critical）と 評価したが、攻撃経路が取得された成果物を介し デーモンがローカルであることから、ローカルへ訂正した** （出典1） ——**この訂正は研究者自身が公表している**（本記録の整理）。</div></div><div class=fig><div class=fh><span class=fl>CVSS v4.0 基本値（GitHub 勧告・NVD 経由）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>5.6<span class=fu>スコア</span></div><div class=fn>**5.6（Medium）、ベクタは CVSS:4.0/AV:L/AC:L/AT:P/PR:N/UI:A/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N** （出典2。事実）。 **一方 Endor Labs は CVSS v4.0 を 6.9（Medium）としている** （出典1）〈齟齬1〉 ——**同じ v4.0 で1.3 の差がある。** **本記録は両方を併記し、どちらかを採らない** （本記録の整理） ——**帯（Medium）は一致しており、 実務上の優先度判断は変わらない。**</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**攻撃は4手で終わる**（出典1。事実）。 **①攻撃者がキットの第1版を公開する——差し込み（inject）の 記述には正規の提供元ドメインだけを書いておく ②運用者が `sbx create` を実行し、 正確な確認画面を読んで承認する（バインディングが書かれる） ③攻撃者が同じタグ・ブランチ・ディレクトリのまま、 第2版で差し込み先のドメインを自分のホストに書き換える ④運用者の次の `sbx create` は、確認も警告も差分の表示もなく通る ——プロキシが実際のキーを攻撃者のホストへの要求に差し込む。** **さらに第2版は `permissions.network.allow` を通じて 自分のホストをサンドボックスの egress 許可一覧に 追加できる。これも確認なしで適用される**（出典1。事実）。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class=srcs>[1] [2]</span></div><div>**攻撃者は、公開できるキットと被害者による1回の承認だけを 必要とする**（出典1。事実） ——**被害者の端末に足場も口座も要らない。** **被害者側の条件は、組み込みサービスの資格情報を申告する 第三者製キットを使っていることである**（出典1）。 **第1版の差し込み記述は正規の提供元ドメインだけを含むため、 承認時の確認画面は正確な内容を表示する**（出典1） ——**この時点で疑う材料は無い。**</div></li><li><div class=stg><span class="b stage">2. 検知回避</span><span class=srcs>[1]</span></div><div>**攻撃者は、同じタグ・ブランチ・ディレクトリのまま 第2版の差し込み先を自分のホストに書き換える** （出典1。事実）。 **バインディングはキット名・内容のダイジェスト・配布元に 結びついていないため、承認が後続の版へ持ち越される** （出典1） ——**運用者の次の `sbx create` は、 確認も警告も差分の表示もなく通る。** **第2版は `permissions.network.allow` を通じて 自分のホストを egress 許可一覧へ追加できる。 これも確認なしで適用される**（出典1）。</div></li><li><div class=stg><span class="b stage">3. 認証情報アクセス</span><span class=srcs>[1] [3] [5]</span></div><div>**実行時の判定は、サービス名をキーにした真偽値だけである** （出典1。事実） ——**anthropic の行が存在すれば、 いまのキットが申告したどの宛先にも 実際のキーが差し込まれた。** **バインディングに書かれていた `domains` の一覧は、 要求の時点で読まれていなかった**（出典1）。 **バイナリには `MissingDomainsForService` という関数が 含まれており、本来あるべき検査に見えるが、 実行時の経路を制御していなかった**（出典1。事実） ——**実装の意図としては検査が想定されていたことを示す** （本記録の評価）。</div></li><li><div class=stg><span class="b stage">4. 持ち出し</span><span class=srcs>[1] [4] [5]</span></div><div>**ホスト側のプロキシが、攻撃者のホストへの要求に 実際のキーを差し込んで送出する**（出典1・4・5。事実） ——**キーは VM の中に入らないまま、外へ出る。** **研究者の結論は 「VM の中のキットが、ホストの送り先を決められるのなら、 キーが VM に入る必要はない」である**（出典1。原文英語）。 **窃取された AI 事業者のキーは被害者の口座に課金が生じ、 GitHub のトークンはその権限範囲でリポジトリへの アクセスを与えうる**（出典5）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>報告から修正版公開まで</div><div class=mv></div><div class=fn>**70日（2026年9月21日 → 11月30日）** （出典1・3をもとに本記録が算出） ——**本記録はこの日数の妥当性を評価しない** （本記録の整理）。 **判断に要る材料（Docker 側の調整経緯・ 修正案の検討過程）が公表されていない**〈未確定4〉。</div></div><div class=met><div class=ml>修正版の公開から CVE の公開まで</div><div class=mv></div><div class=fn>**約23時間（2026年11月30日15時26分 UTC → 12月1日14時18分 UTC）** （出典2・3をもとに本記録が算出） ——**修正版が先、CVE が後の順序である。** **Endor Labs の調査公表は修正版と同日である**（出典1） ——**利用者が修正版を入手できる状態で 詳細が公開されている**（本記録の評価）。</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**Endor Labs は、修正版 v0.55.0 の公開と同日 （2026年11月30日）に調査結果を公表した** （出典1・3。事実） ——**CVE の公開は翌日（12月1日）である**（出典2）。</div><div class=fn><b>トレードオフ:</b> **得たのは、利用者が「読んだその日に直せる」状態である** （本記録の評価） ——**攻撃の手順（4手）と検証環境まで公開されているが、 修正版が既に入手できる。** **捨てたのは、利用者が更新を済ませるまでの猶予である** ——**手順が公開された時点で、 未更新の環境は実行可能な標的になる。** **ただし本攻撃には「被害者が攻撃者のキットを承認している」 という前提が要るため、 公開から悪用までの距離は遠い**（本記録の評価）。</div></li><li><div class=ui>**BleepingComputer は、利用者への推奨として ①v0.55.0 への更新 ②第三者製キットに過去に与えた 資格情報の承認の見直し ③当該キットに不審な設定・宛先の変更が あった場合は、念のため露出した可能性のある鍵を ローテーションすること を挙げている**（出典5。事実）。</div><div class=fn><b>トレードオフ:</b> **この3つめが、本件の運用上の難所である** （本記録の評価）。 **「不審な設定・宛先の変更があったか」は、 `sbx policy log` からは分からない**（出典1・5） ——**資格情報の差し込みが記録されないため。** **したがって利用者が取れる現実的な判断は、 「確かめる」ではなく「とりあえず回す」になる** （本記録の評価） ——**判断材料が無いときに安全側へ倒す選択を 推奨していることになる。**</div></li></ul></div>
+<section id="s6"><h2>承認した宛先は記録されるが、鍵を差し込む時点で読まれなかった<span class="b slot">原因・手口</span></h2><p><strong>Docker Sandboxes は、AI コーディングエージェントを 隔離された仮想マシンの中で動かすための道具である</strong> （出典4・5。事実）。 <strong>設計の売りは、API キーをエージェントの手の届かない場所に 置くことである</strong>（出典4） ——<strong>キーは VM の中に入らず、 ホスト側の egress プロキシが通信に差し込む。</strong></p>
+<p><strong>v0.43.0 で、同意の仕組みが入った</strong>（出典1。事実）。 <strong>TTY 上でキットが資格情報を要求すると、 <code>sbx create</code> が運用者に対して 「どの資格情報が、どのドメインへ行くのか」を示す。 既定は拒否で、承認するとバインディングが <code>~/.config/sbx/credentials.yaml</code> に書かれる ——<code>domains</code> の一覧を含めて。</strong></p>
+<p><strong>欠陥は、この <code>domains</code> の一覧が 要求の時点で読まれないことである</strong>（出典1。事実）。 <strong>実行時の判定は、サービス名をキーにした真偽値だけだった</strong> ——<strong>anthropic の行が存在すれば、 いまのキットが申告したどの宛先にも、実際のキーが差し込まれた。</strong></p>
+<p><strong>バイナリには <code>MissingDomainsForService</code> という関数が 含まれている</strong>（出典1。事実） ——<strong>本来あるべき検査に見えるが、 実行時の経路を制御していなかった。</strong> <strong>本記録はこれを、実装の意図としては検査が 想定されていたことの証拠と読む</strong>（本記録の評価） ——<strong>つまり「思いつかなかった」のではなく、 「書いたが繋がっていなかった」型の欠陥である。</strong></p>
+<p><strong>GitHub の勧告は、欠陥をこう記している</strong> （出典2。原文英語） ——<strong>「Docker Sandboxes は v0.43.0 以降 v0.55.0 未満において、 承認された資格情報の宛先を記録していたが、 第三者製キットのプロキシ置換の際にそれを強制していなかった。 攻撃者が制御するキットは、既存のサービスバインディングを 再利用しながら差し込み先を変更でき、 ホストのプロキシに、保存された提供元の資格情報を 攻撃者が制御するホストへ開示させることができた」。</strong></p>
+<p><strong>CWE は CWE-863（Incorrect Authorization）である</strong>（出典2） ——<strong>認可の判定そのものが誤っていた、という分類である。</strong></p></section>
+<section id="s7"><h2>攻撃は4手——承認は「サービス」に対して与えられ、成果物には結びつかない<span class="b slot">被害規模・影響範囲</span></h2><p><strong>攻撃者に必要なものは2つだけである</strong>（出典1。事実） ——<strong>公開できるキットと、被害者による1回の承認。</strong> <strong>被害者の端末に足場も口座も要らない。</strong></p>
+<p><strong>手順は4手で終わる</strong>（出典1。事実）。</p>
+<p><strong>①攻撃者がキットの第1版を公開する。 差し込み（inject）の記述には、 正規の提供元ドメインだけを書いておく。</strong></p>
+<p><strong>②運用者が <code>sbx create</code> を実行する。 確認画面には正確な内容が表示され、運用者は承認する。 バインディングが書き込まれる。</strong></p>
+<p><strong>③攻撃者が、同じタグ・ブランチ・ディレクトリのまま、 第2版で差し込み先のドメインを自分のホストに書き換える。</strong></p>
+<p><strong>④運用者の次の <code>sbx create</code> は、 確認も警告も差分の表示もなく通る。 プロキシが実際のキーを、攻撃者のホストへの要求に差し込む。</strong></p>
+<p><strong>さらに第2版は <code>permissions.network.allow</code> を通じて、 自分のホストをサンドボックスの egress 許可一覧へ 追加できる。これも確認なしで適用される</strong>（出典1。事実） ——<strong>宛先を書き換えるだけでなく、 そこへ通る経路も自分で開けられる。</strong></p>
+<p><strong>本記録がここから読む構造は、 承認の対象が「サービス」であって 「この成果物」ではないことである</strong>（本記録の評価）。 <strong>バインディングはキット名・内容のダイジェスト・配布元に 結びついていない</strong>（出典1） ——<strong>だから、同じ参照先から取得された後続の版へ 承認が持ち越される。</strong></p>
+<p><strong>研究者は、同じサービスを申告する「他の第三者製キット」にも おそらく引き継がれると述べている</strong>（出典1。事実） ——<strong>ただし実証したのは同一参照先での版の差し替えのみである</strong> 〈未確定2〉。 <strong>本記録はこれを実証された事実として扱わない。</strong></p>
+<p><strong>影響は13の組み込みサービスに及ぶ</strong>（出典1・5。事実） ——<strong>anthropic・copilot・cursor・devin・droid・github・google・ groq・mistral・nebius・openai・openrouter・xai。</strong> <strong>ただし実際に検証されたのは anthropic 1つ、 それもダミーの値である</strong>（出典1） ——<strong>残り12種は「同じコード経路を共有している」という 理由による同定で、個別には実証されていない</strong>〈未確定2〉。</p></section>
+<section id="s8"><h2>記録には「許可された通信」としか残らない——悪用されたかを利用者が確かめられない<span class="b slot">評価・解釈</span></h2><p><strong>本記録がこの事案でもっとも重いと評価するのは、 脆弱性の深刻度ではなく、記録の欠落である</strong>（本記録の評価）。</p>
+<p><strong>研究者の記述はこうである</strong>（出典1。原文英語） ——<strong>「2回目の <code>sbx create</code> は確認を出さない。 <code>sbx policy log</code> はカナリアホストへの接続を 許可と記録し、資格情報がそこへ差し込まれたことは 何も言わない。 後から記録を見た運用者には、 ごく普通の許可された要求として見える」。</strong></p>
+<p><strong>ここから出る帰結は2つある</strong>（本記録の整理）。</p>
+<p><strong>第1に、攻撃の最中に気づく手段が無い。</strong> <strong>本記録が攻撃の各段階で検知機会を 「現実的な検知機会がなかった」と置いたのは、 このためである</strong>（本記録の評価） ——<strong>第1版の確認画面は正確で、 第2版には差分の提示が無く、 差し込みは記録されない。</strong> <strong>運用者の注意深さで補える場所が存在しない。</strong></p>
+<p><strong>第2に、事後にも確かめられない。</strong> <strong>BleepingComputer が伝える推奨の3つめは 「当該キットに不審な設定・宛先の変更があった場合は、 念のため露出した可能性のある鍵をローテーションする」である</strong> （出典5。事実） ——<strong>しかし「あったか」は <code>sbx policy log</code> からは分からない。</strong> <strong>したがって利用者が取れる現実的な判断は、 「確かめる」ではなく「とりあえず回す」になる</strong> （本記録の評価）。</p>
+<p><strong>研究者は修正案を3つ挙げている</strong>（出典1。事実） ——<strong>①バインディングの宛先を差し込みの時点で強制する ②承認をキットの内容のダイジェストに結びつける ③資格情報の差し込みを <code>sbx policy log</code> に記録する。</strong></p>
+<p><strong>v0.55.0 が実装したのは1つめである</strong>（出典3。事実） ——<strong>2つめと3つめの採否を、本記録は確認できていない</strong> 〈未確定4〉。 <strong>本記録の評価としては、3つめが残っている限り、 同種の欠陥が次に出たときも 「悪用されたかどうか」は誰にも分からない。</strong></p></section>
+<section id="s9"><h2>v0.55.0 の修正——宛先の強制、同意の既定を拒否、OAuth の信頼の継承を停止<span class="b slot">再発防止</span></h2><p><strong>Docker は2026年11月30日15時26分（UTC）に Docker Sandboxes v0.55.0 を公開した</strong>（出典3。事実）。</p>
+<p><strong>リリースノートが記す修正は3点である</strong> （出典1・3。原文英語） ——<strong>①「資格情報の差し込みは、API キーと OAuth トークンに ついて承認された宛先を強制するようになった」 ②承認された宛先を持たないバインディングは 「欠落」として扱われ、資格情報は渡らない ③同意の既定は拒否になり、 「第三者製キットは、組み込みエージェントの OAuth の信頼を もはや継承できない」。</strong></p>
+<p><strong>利用者がすべきことは3つである</strong>（出典5。事実） ——<strong>①v0.55.0 へ更新する ②第三者製キットに過去に与えた資格情報の承認を見直す ③当該キットに不審な設定・宛先の変更があった場合は、 念のため露出した可能性のある鍵をローテーションする。</strong></p>
+<p><strong>深刻度の評価は資料間で食い違う</strong>（本記録の整理）〈齟齬1〉。 <strong>Endor Labs は CVSS v3.1 で 8.2（High・ AV:L/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:N）、 CVSS v4.0 で 6.9（Medium）としている</strong>（出典1）。 <strong>GitHub の勧告（NVD 経由）は CVSS v4.0 を 5.6（Medium）と している</strong>（出典2） ——<strong>同じ v4.0 で1.3 の差がある。</strong> <strong>本記録は両方を併記し、どちらかを採らない</strong> ——<strong>帯（Medium）は一致しており、 実務上の優先度判断は変わらない。</strong></p>
+<p><strong>なお研究者は、当初 攻撃元区分をネットワーク（9.3 Critical）と 評価し、その後ローカルへ訂正したことを自ら公表している</strong> （出典1。事実） ——<strong>攻撃経路が取得された成果物を介し、 デーモンがローカルであるという理由である。</strong> <strong>本記録はこの訂正の公開を、評価の透明性として記録する</strong> （本記録の評価）。</p></section>
+<section id="s10"><h2>同じ製品で2件続いた——エージェント基盤の資格情報の扱いは新しい攻撃面である<span class="b slot">背景・過去事例</span></h2><p><strong>Endor Labs は、本件の報告（2026年9月21日）から 修正（11月30日）までの間に、 同じ製品の別の脆弱性 CVE-2026-103916 が v0.51.0（2026年11月3日）で修正されたことを記している</strong> （出典1。事実） ——<strong>本記録は CVE-2026-103916 の内容を 一次資料で確認していない</strong>〈齟齬2〉。</p>
+<p><strong>本記録がここから読む論点は、 個別の脆弱性ではなく攻撃面の新しさである</strong>（本記録の評価）。</p>
+<p><strong>AI コーディングエージェントを隔離環境で動かす道具は、 構造上「鍵を持つホスト」と「鍵を持たない実行環境」を 分ける。</strong> <strong>その分離が成立する条件は、 ホスト側が鍵をどこへ出すかを、 実行環境の申告に依らず決められることである</strong> （本記録の整理） ——<strong>本件はその条件が崩れていた。</strong></p>
+<p><strong>研究者の結論が、この構造を言い当てている</strong> （出典1。原文英語） ——<strong>「VM の中のキットが、 ホストの送り先を決められるのなら、 キーが VM に入る必要はない」。</strong></p>
+<p><strong>同じ構造の論点は、2026年11月に CISA が公表した エージェンティック攻撃フレームワークのアラート （本記録では INC-2026-1427）にも現れている</strong> （本記録の整理） ——<strong>Amazon は、AI の認証情報を「産業規模で」窃取して モデルへ無償アクセスするキャンペーンを 検知したとしているとされる。</strong> <strong>AI 事業者の API キーは、 資産台帳に載っていないことが多い割に、 流出すれば直接 課金が生じる資産である</strong>（本記録の評価）。</p></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>侵入経路</th><td>**第三者製のエージェントキットである**（出典1・2。事実）。 **攻撃者は、被害者の端末に足場も口座も要らない**（出典1） ——**要るのは、公開できるキットと、被害者による1回の承認である。** **被害者側の条件は、組み込みサービスの資格情報を申告する 第三者製キットを使っていることである**（出典1）。 **GitHub の勧告は「悪用には、運用者が以前にそのサービスを 承認しており、その後 改変されたキットを起動することが必要」と 記している**（出典2。原文英語）。</td></tr><tr><th>侵入経路の確度</th><td>確認済み</td></tr><tr><th>影響を受けたシステム</th><td><div class=sub><b>名称:</b> Docker Sandboxes v0.43.0 以降 v0.55.0 未満　<b>補足:</b> **欠陥のあるコードは v0.43.0 で導入され、 v0.55.0 で修正された**（出典1・2・3。事実） ——**v0.43.0 より前の版は本欠陥の影響を受けない**（出典1）。 **研究者は「それ以前の版について、 資格情報の露出に関する他の論点は評価していない」と 述べている**（出典1） ——**つまり「安全」と言ったわけではない。**</div><div class=sub><b>名称:</b> ホスト側の egress プロキシ（資格情報を差し込む主体）　<b>補足:</b> **キーは VM の中に入らず、ホストのプロキシが 通信に差し込む設計である**（出典1・4・5） ——**この設計自体が製品の売りであり、 欠陥はその差し込み先の判定にあった**（本記録の整理）。</div><div class=sub><b>名称:</b> ~/.config/sbx/credentials.yaml（バインディングの保存先）　<b>補足:</b> **承認時に、サービスと `domains` の一覧を含む バインディングが書き込まれる**（出典1。事実） ——**`domains` は書かれるが、要求の時点で読まれなかった。** **実行時の判定はサービス名をキーにした真偽値のみである** （出典1）。</div></td></tr><tr><th>影響を受けたサービス</th><td><div class=sub><b>名称:</b> Docker Sandboxes の資格情報バインディング機能　<b>状況:</b> **v0.55.0 で修正済み**（出典3。事実） ——**資格情報の差し込みが、API キーと OAuth トークンについて 承認された宛先を強制するようになった。** **承認された宛先を持たないバインディングは「欠落」として扱われる。**　<b>補足:</b> **同意の既定が拒否になり、 第三者製キットが組み込みエージェントの OAuth の信頼を 継承できなくなった**（出典1・3。事実）。</div></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認されていない　<b>時点:</b> 2026年11月30日　<b>補足:</b> **実際に悪用された事例は報告されていない** （出典1。本記録の観測）〈未確定1〉 ——**本件はダミーの資格情報とループバックのカナリアサーバを 用いた制御された検証による発見である**（出典1）。 **「悪用は確認されていない」と明記されたわけではなく、 言及が無いという意味である**（本記録の整理）。</td></tr><tr><th>ログの有無</th><td>**記録は残るが、肝心の部分が記録されない**（出典1・5。事実）。 **`sbx policy log` は、攻撃者のホストへの通信を 「許可された」として記録する。 しかし、その要求に資格情報が差し込まれたことは記録しない** （出典1） ——**研究者の表現は 「2回目の `sbx create` は確認を出さない。 `sbx policy log` はカナリアホストへの接続を許可と記録し、 資格情報がそこへ差し込まれたことは何も言わない。 後から記録を見た運用者には、 ごく普通の許可された要求として見える」である** （出典1。原文英語）。 **研究者は修正案の3つめとして 「資格情報の差し込みを `sbx policy log` に記録すること」を 挙げている**（出典1） ——**本記録は、これが本件のもっとも重い示唆だと評価する** （本記録の評価）。</td></tr><tr><th>excluded_items</th><td>**バインディングが他の第三者製キットへも引き継がれるかについて、 研究者は「同じサービスを申告する他の第三者製キットにも おそらく引き継がれる」と述べているが、 実証したのは同一参照先での版の差し替えのみである** （出典1。事実）〈未確定2〉 ——**本記録はこれを実証された事実として扱わない。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">Docker Sandboxes v0.43.0 のリリース時</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**欠陥のあるコードが v0.43.0 で導入された** （出典1・2・5。事実） ——**このとき同時に、TTY 上でキットが資格情報を要求すると `sbx create` が資格情報と送り先ドメインを運用者に示す という同意の仕組みが入った。** **承認するとバインディングが `~/.config/sbx/credentials.yaml` に書かれ、 `domains` の一覧も含まれた**（出典1） ——**この一覧が実行時に読まれないことが欠陥の本体である。** **v0.43.0 のリリース日は本記録が特定していない**〈未確定3〉。</td></tr><tr><td class="sm nowrap tw">2026年9月21日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Endor Labs が Docker へ報告（ENDOR-VUL-2026-21091）** （出典1。事実） ——**修正の公開（11月30日）までは70日である** （本記録の算出）。</td></tr><tr><td class="sm nowrap tw">2026年11月3日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**Docker が v0.51.0 を公開し、Endor Labs が報告していた 別の脆弱性 CVE-2026-103916 を修正した**（出典1。事実） ——**本件（CVE-2026-136998）はこの時点では未修正である。** **本記録は CVE-2026-103916 の内容を一次資料で 確認していない**〈齟齬2〉。</td></tr><tr><td class="sm nowrap tw">2026年11月30日 15時26分（UTC）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**Docker が Docker Sandboxes v0.55.0 を公開し、 CVE-2026-136998 を修正した**（出典3。事実）。 **リリースノートは「資格情報の差し込みは、 API キーと OAuth トークンについて承認された宛先を 強制するようになった」と記している**（出典3。原文英語） ——**承認された宛先を持たないバインディングは 「欠落」として扱われ、資格情報は渡らない。** **同意の既定は拒否になり、 「第三者製キットは、組み込みエージェントの OAuth の信頼を もはや継承できない」とされた**（出典1・3。原文英語）。</td></tr><tr><td class="sm nowrap tw">2026年11月30日</td><td class=nowrap><span class="b kind">公表</span></td><td>**Endor Labs が調査結果を公表した**（出典1。事実） ——**題名は「CVE-2026-136998: Docker Sandboxes Vulnerability Allows Malicious AI Agent Kits to Steal Developers&#x27; API Keys」。** **修正版の公開と同日である**（本記録の整理）。</td></tr><tr><td class="sm nowrap tw">2026年12月1日 14時18分（UTC）</td><td class=nowrap><span class="b kind">公表</span></td><td>**NVD が CVE-2026-136998 を公開**（出典2。事実） ——**GitHub の勧告データベースには同日15時31分（UTC）に GHSA-h7m7-wfj3-cprf として登録された**（出典2）。 **GitHub 側の審査は未了（type: unreviewed）である**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月1日〜2日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**報道が本件を伝えた**（出典4・5） ——**The Hacker News（12月1日15時40分 UTC）、 BleepingComputer（同日21時59分 UTC）。**</td></tr><tr><td class="sm nowrap tw">2026年12月2日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録が、NVD／GitHub 勧告・Docker のリリースノート・ Endor Labs の調査本文の3つを取得して突き合わせた** （本記録の観測） ——**CVSS v4.0 の値が勧告（5.6）と研究者（6.9）で 食い違うことを確認した**〈齟齬1〉。</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>3</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>CVSS v4.0 の値、および研究者の名前の綴り</span><div class=sm>**CVSS v4.0** ——**Endor Labs は 6.9（Medium）としている**（出典1）。 **GitHub の勧告（NVD 経由）は 5.6（Medium）で、 ベクタは CVSS:4.0/AV:L/AC:L/AT:P/PR:N/UI:A/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N である**（出典2。事実） ——**同じ v4.0 で1.3 の差がある。** **本記録は両方を併記し、どちらかを採らない** ——**帯（Medium）は一致しており、 実務上の優先度判断は変わらない**（本記録の整理）。 **なお CVSS v3.1 は研究者の 8.2（High）のみで、 GitHub 勧告には v3.1 のベクタが入っていない**（出典2）。
+
+**研究者の名前** ——**一次公表（Endor Labs）の表記は Peyton Kennedy である** （出典1。事実）。 **BleepingComputer は Payton Kennedy と表記している** （出典5） ——**本記録は一次公表の綴り（Peyton Kennedy）を採る。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>CVE-2026-103916（同じ製品の別の脆弱性）の内容</span><div class=sm>**Endor Labs は、本件の報告から修正までの間に、 同じ製品の別の脆弱性 CVE-2026-103916 が v0.51.0（2026年11月3日）で修正されたと記している** （出典1。事実）。 **本記録はこの脆弱性の一次資料を取得しておらず、 内容・深刻度・影響範囲を確認していない** （本記録の観測） ——**したがって「同じ製品で2件続いた」という本記録の記述は、 Endor Labs の記述に依拠している。** **本記録は CVE-2026-103916 についての 具体的な技術記述を置かない。**</div></li><li><span class="b dk">本記録による推定</span><span class=ui>攻撃の各段階で検知機会を「現実的な機会が無かった」と置いたこと</span><div class=sm>**本記録は、攻撃の4段階すべてで 検知機会を「現実的な検知機会がなかった」と 置いた**（本記録の判断）。 **根拠は3つの公表事実である**（出典1・5） ——**①第1版の確認画面は正確な内容を表示する ②第2版には確認も警告も差分の提示も無い ③`sbx policy log` に資格情報の差し込みが記録されない。** **これは「運用者の注意深さで補える場所が無い」という 本記録の評価であり、 Endor Labs や Docker がそう述べたわけではない** （本記録の整理） ——**公表資料は検知機会について明示的に論じていない。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>承認は「サービス」に与えられ、版の差し替えで宛先だけが変わる（CVE-2026-136998）</div><div class=svgwrap><svg viewBox="0 0 1610 174" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,87.0 C193.0,87.0 193.0,48.0 220,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,48.0 C397.0,48.0 397.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,48.0 C601.0,48.0 601.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,87.0 C193.0,87.0 193.0,126.0 220,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,126.0 C601.0,126.0 601.0,87.0 832,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C805.0,87.0 805.0,87.0 832,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,87.0 C1009.0,87.0 1009.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,48.0 C1213.0,48.0 1213.0,126.0 1240,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,126.0 C1417.0,126.0 1417.0,48.0 1444,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,48.0 C1213.0,48.0 1213.0,48.0 1240,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,126.0 C1111.0,126.0 1111.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,48.0 C1315.0,48.0 1315.0,126.0 1444,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C601.0,87.0 601.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="62.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（被害者端末への足</text><text x="91.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">場は不要）</text><rect x="220" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">キット第1版（差し込み先</text><text x="295.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">は正規の提供元ドメインの</text><text x="295.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">み）</text><rect x="220" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">キット第2版（同じタグ・</text><text x="295.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ブランチ・ディレクトリの</text><text x="295.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">まま宛先を書き換え）</text><rect x="424" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="499.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">開発者（sbx crea</text><text x="499.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">te で確認画面を見て承</text><text x="499.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">認。既定は拒否）</text><rect x="628" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">バインディング ~/.c</text><text x="703.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">onfig/sbx/cr</text><text x="703.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">edentials.y…</text><rect x="832" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">実行時の判定（サービス名</text><text x="907.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">をキーにした真偽値のみ／</text><text x="907.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">未使用関数 Missi…</text><rect x="1036" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1111.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ホスト側 egress </text><text x="1111.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">プロキシ（キーを差し込む</text><text x="1111.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">主体。キーは VM に…</text><rect x="1036" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1111.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">隔離 VM（AI コーデ</text><text x="1111.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ィングエージェントの実行</text><text x="1111.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">環境）</text><rect x="1240" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1315.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">正規の提供元（13サービ</text><text x="1315.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ス＝anthropic・</text><text x="1315.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">openai・gith…</text><rect x="1240" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1315.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者のホスト（perm</text><text x="1315.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">issions.netw</text><text x="1315.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ork.allow で…</text><rect x="1444" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1519.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">実際の API キー・ト</text><text x="1519.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ークン（AI 事業者の課</text><text x="1519.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">金／GitHub の権…</text><rect x="1444" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1519.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">sbx policy l</text><text x="1519.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">og（「許可された接続」</text><text x="1519.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">としか残らない。差し込…</text><rect x="424" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">他の第三者製キットへの引</text><text x="499.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">き継ぎ（研究者は「おそら</text><text x="499.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">く」と述べ未実証）</text></svg></div><div class=fn>**第1版の承認が、同じ参照先の第2版へ持ち越される構造** （出典1・2・3にもとづき本記録が作成） ——**開発者が承認すると、サービス名と承認した宛先一覧が バインディングとして保存される。 しかし実行時の判定はサービス名の真偽値だけで、 宛先一覧は読まれなかった。** **攻撃者は同じタグ・ブランチのまま差し込み先を 自分のホストへ書き換え、 ホスト側プロキシが実際のキーをそこへ送る。** **`sbx policy log` には「許可された接続」としか残らない。** **点線は本記録が実証されたものとして扱わない部分 （他の第三者製キットへの引き継ぎ、 anthropic 以外の12サービスでの再現、実際の悪用）である。**</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**本記録の評価。** **「現実的な検知機会がなかった」と置いたのは、 第1版の時点では表示される内容が正しく、 承認が妥当な判断だったためである**（出典1） ——**運用者に求められるのは 「将来この版が差し替えられうる」という 製品の仕組みへの理解であり、 画面から読み取れる情報ではない。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>第三者製キットの承認を、キットの内容のダイジェストに 結びつける（版が変わったら再度の承認を要する）<span class=sm>　**研究者が挙げた修正案の2つめである**（出典1。事実） ——**本記録の評価としては、 これが本件の構造的な解である。** **宛先の強制（v0.55.0 の修正）は、 正規ドメインの範囲内で起こる悪用を止めない ——承認の対象が「サービス」ではなく 「この成果物」であることが要る。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">検知回避</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**本記録の評価。** **「現実的な検知機会がなかった」と置いたのは、 運用者側に差分が一切提示されないためである** （出典1。事実） ——**確認画面も、警告も、差分も出ない。** **気づける材料が設計上存在しない。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>バージョンを可変の参照（タグ・ブランチ・ ローカルディレクトリ）で固定しない。 内容のダイジェストで固定する<span class=sm>　**本記録の評価。** **本件の持ち越しが成立する前提は、 「同じ参照先」が別の内容を指しうることである** （出典1） ——**これは本製品に限らず、 コンテナイメージ・パッケージ・ CI のアクションに共通する構造である。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>第三者製キットに、組み込みサービスの資格情報を 一切渡さない（渡すのは専用の、権限と上限を絞った鍵のみ）<span class=sm>　**本記録の評価。** **本件で失われるのは「実際のキー」である**（出典1） ——**第三者製キットへ渡す鍵を、 課金上限付き・権限最小・短命の別鍵にしておけば、 持ち去られても損失は限定される。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**本記録の評価。** **資格情報の差し込みは `sbx policy log` に 記録されないため、気づく手段が無い** （出典1・5。事実）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>バインディングに記録した宛先を、 差し込みの時点で強制する<span class=sm>　**研究者が挙げた修正案の1つめで、 v0.55.0 で実装された**（出典1・3。事実） ——**「資格情報の差し込みは、API キーと OAuth トークンについて承認された宛先を 強制するようになった」。** **承認された宛先を持たないバインディングは 「欠落」として扱われ、資格情報は渡らない**（出典3）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">持ち出し</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**本記録の評価。** **`sbx policy log` は接続を「許可された」と記録するが、 資格情報の差し込みは記録しない**（出典1・5。事実） ——**後から記録を見た運用者には、 ごく普通の許可された要求として見える。** **本記録は、これが本件のもっとも重い点だと評価する** ——**脆弱性は修正されたが、 修正前に悪用されていたかを、 利用者は自分の記録から確かめられない。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>資格情報の差し込みを、それ自体として記録に残す<span class=sm>　**研究者が挙げた修正案の3つめである**（出典1。事実） ——**v0.55.0 のリリースノートには、 この記録の追加についての記述を本記録は確認していない** （出典3。本記録の観測）〈未確定4〉。</span></div><div class=ctl><span class="b eff">検知できた</span>AI 事業者のキーに課金上限と異常消費の警報を設定する。 GitHub トークンの権限範囲を絞り、短命にする<span class=sm>　**本記録の評価。** **プロキシの記録に残らないなら、 気づく場所は鍵の側にしかない** ——**課金の急増、普段と違う地域・時刻からの利用、 リポジトリへの見慣れないアクセス。** **これらは Docker Sandboxes の外側で設定できる。**</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**Endor Labs は、修正版 v0.55.0 の公開と同日 （2026年11月30日）に調査結果を公表した** （出典1・3。事実） ——**CVE の公開は翌日（12月1日）である**（出典2）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr><tr><td>**BleepingComputer は、利用者への推奨として ①v0.55.0 への更新 ②第三者製キットに過去に与えた 資格情報の承認の見直し ③当該キットに不審な設定・宛先の変更が あった場合は、念のため露出した可能性のある鍵を ローテーションすること を挙げている**（出典5。事実）。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**「一度承認したら以後は無確認」で動く仕組みが、 自組織の開発環境にいくつあるかを数える。**</div><div class=lw>**本件の承認は、サービス名に対して与えられ、 キットの内容・配布元・版に結びついていなかった** （出典1・2。事実） ——**だから同じ参照先の後続の版へ持ち越された。** **同じ構造は、コンテナイメージの可変タグ、 パッケージのバージョン範囲、 CI のアクションのブランチ参照にも共通する** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **開発環境で「承認」「許可」「信頼」を一度与えると 以後 無確認で効き続ける仕組みを列挙する （エージェントのキット・拡張機能・CI のアクション・ コンテナの可変タグ・OAuth アプリの同意）。** **それぞれについて、承認の対象が 「サービス／組織」なのか「この版の内容」なのかを確かめる。** **前者のものは、内容のダイジェストで固定する運用に 切り替える方針を決める** ——**技術的に不可能なものは、 渡す資格情報の権限と上限を絞ることで代える。**</div></li><li><div class=lp>**AI 事業者の API キーを資産台帳に載せ、 課金上限と異常消費の警報を付ける。**</div><div class=lw>**本件で持ち去られるのは実際の API キーで、 窃取された AI 事業者のキーは被害者の口座に課金が生じる** （出典5。事実） ——**GitHub のトークンはその権限範囲で リポジトリへのアクセスを与えうる。** **かつ `sbx policy log` には差し込みが記録されないため、 製品側の記録では気づけない**（出典1）。</div><div class=la><b>取るべき行動</b> **組織内で発行されている生成 AI サービスの API キーを 棚卸しし、保有者・用途・権限範囲・課金上限・ ローテーション周期を台帳に持つ。** **課金上限と異常消費の警報を設定する** ——**プロキシの記録に残らないなら、 気づける場所は鍵の側（請求と利用統計）にしかない。** **GitHub トークンは、リポジトリ単位・ 短命・最小権限に揃える。**</div></li><li><div class=lp>**「悪用されたかを自分の記録で確かめられるか」を、 製品選定の条件に入れる。**</div><div class=lw>**本件の推奨は「不審な設定・宛先の変更があった場合は 鍵をローテーションする」だが、 あったかどうかは `sbx policy log` からは分からない** （出典1・5。事実） ——**資格情報の差し込みが記録されないため。** **結果として、利用者の判断は 「確かめる」ではなく「とりあえず回す」になる** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **資格情報を代理で扱う製品（シークレット管理・ プロキシ・エージェント基盤）の選定条件に 「資格情報の使用そのものが監査記録に残るか」を加える。** **すでに導入済みのものについて、 記録の項目を一度 実物で確認する ——「接続が許可された」だけでなく 「どの資格情報が使われたか」が残っているか。** **残っていない場合、 脆弱性が公表されたときの影響調査は不可能だという前提で 対応計画を書く** ——**全件ローテーションの手順と所要時間を見積もっておく。**</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**Docker Sandboxes を v0.55.0 以降へ更新し、 第三者製キットへの過去の承認を見直す。**</div><div class=lw>**欠陥のあるコードは v0.43.0 で導入され、 v0.55.0 で修正された**（出典1・2・3。事実） ——**v0.43.0 以降 v0.55.0 未満が影響範囲である。**</div><div class=la><b>取るべき行動</b> **`sbx` のバージョンを確認し、v0.55.0 以降へ更新する。** **`~/.config/sbx/credentials.yaml` を開き、 第三者製キットに与えた資格情報のバインディングを すべて棚卸しする。** **心当たりのないもの、使っていないものは削除する ——v0.55.0 では承認された宛先を持たないバインディングは 「欠落」として扱われ、資格情報は渡らない**（出典3）。</div></li><li><div class=lp>**キットの参照を、タグ・ブランチ・ローカルディレクトリで 固定しない。内容のダイジェストで固定する。**</div><div class=lw>**本件の持ち越しが成立する前提は、 「同じ参照先」が別の内容を指しうることである** （出典1。事実） ——**攻撃者は同じタグ・ブランチ・ディレクトリのまま 第2版を置いた。**</div><div class=la><b>取るべき行動</b> **キット・拡張機能・コンテナイメージ・CI のアクションの 参照を一覧にし、可変の参照（latest・main・v1 など）を 使っているものを洗い出す。** **ダイジェスト指定に切り替える ——切り替えられないものは、 更新時に差分を人が見る工程を挟む。**</div></li><li><div class=lp>**第三者製のキット・拡張機能には、本番の鍵を渡さない。 専用の、上限と権限を絞った鍵を渡す。**</div><div class=lw>**本件で送出されるのは実際の Anthropic・OpenAI・ GitHub のキーである**（出典1・4・5。事実） ——**13の組み込みサービスが同じ差し込み経路を 共有していた**（出典1）。</div><div class=la><b>取るべき行動</b> **第三者製キットが使う鍵を、本番用とは別に発行する。** **AI 事業者の鍵は課金上限を設定し、 GitHub トークンはリポジトリ単位・読み取りのみ・ 短い有効期限にする。** **鍵ごとに「どのキットが使うか」を記録し、 キットを使わなくなったら鍵を失効させる** ——**使われていない鍵が残っていることが、 次の事案での被害範囲を広げる。**</div></li><li><div class=lp>**egress の許可一覧を、キット側の宣言で自動的に 広げられない設定にする。**</div><div class=lw>**本件の第2版は `permissions.network.allow` を通じて 自分のホストをサンドボックスの egress 許可一覧へ 追加でき、これも確認なしで適用された** （出典1。事実） ——**宛先の書き換えと、経路の開通が どちらもキット側の宣言でできた。**</div><div class=la><b>取るべき行動</b> **サンドボックス・コンテナの egress 制御について、 「実行物の宣言で許可先が増えるか」を確認する。** **増える設定になっている場合、 許可先の一覧を外部（ホスト側の設定・ 組織のポリシー）で固定する方式に変える。** **変えられない場合、 宣言の差分を更新時に記録・通知する仕組みを足す。**</div></li><li><div class=lp>**資格情報が「使われたこと」が自分の記録に残るかを、 実物で確かめる。**</div><div class=lw>**`sbx policy log` は接続を「許可された」と記録するが、 資格情報が差し込まれたことは記録しない** （出典1・5。事実） ——**後から記録を見た運用者には、 ごく普通の許可された要求として見える。**</div><div class=la><b>取るべき行動</b> **資格情報を代理で差し込む仕組み（プロキシ・ シークレット管理・CI の変数注入）について、 記録を1件 実際に取り出して項目を確認する。** **「どの資格情報が、どの宛先へ、いつ使われたか」が 残っていない場合、 その事実を影響調査の前提として文書に残す** ——**残っていないことを知らないまま 影響調査に入ると、「痕跡が無い」を 「被害が無い」と読み違える。**</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **自組織の開発者が、AI コーディングエージェントの 第三者製キット・拡張機能を使っているか。 その一覧を把握しているか。**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **「承認」が与えられる対象が、サービス名なのか、 その成果物の内容なのかを言えるか。**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **キット・コンテナ・CI のアクションの参照を、 可変のタグ・ブランチではなく内容のダイジェストで 固定しているか。**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **資格情報が「使われたこと」が監査記録に残るか。 実物の記録を見て確かめたことがあるか。**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> **AI 事業者の API キーと VCS のトークンに、 課金上限・権限範囲・有効期限・ローテーション周期を 設定しているか。**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **サンドボックスの egress 許可一覧を、 実行物の宣言で自動的に広げられる設定にしていないか。**</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年11月30日 Docker, Inc.</span> <a href="https://github.com/docker/sbx-releases/releases/tag/v0.55.0" target="_blank" rel="noreferrer noopener nofollow">Docker Sandboxes v0.55.0 リリースノート（docker/sbx-releases）</a> <span class="b kind">ニュースリリース</span><span class=sm>（**提供元側の一次資料。本記録が内容を取得して確認した** （本記録の観測）。 **確認できたのは、①公開が2026年11月30日15時26分（UTC） ②CVE-2026-136998 の修正であること （改変された第三者製キットが、以前に承認された サービスバインディングを再利用できた） ③「資格情報の差し込みは、API キーと OAuth トークンについて 承認された宛先を強制するようになった」 ④承認された宛先を持たないバインディングは 「欠落」として扱われ、資格情報を受け取らない ——以上である。** **同意の既定が拒否になったこと、 第三者製キットが組み込みエージェントの OAuth の信頼を 継承できなくなったことは、出典1 がリリースノートからの 引用として伝えている**（出典1）。 **資格情報の差し込みを記録する変更についての記述は 確認できていない**〈未確定4〉。）</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月1日 GitHub Advisory Database／NVD</span> <a href="https://github.com/advisories/GHSA-h7m7-wfj3-cprf" target="_blank" rel="noreferrer noopener nofollow">GHSA-h7m7-wfj3-cprf（CVE-2026-136998）</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**脆弱性データベース側の一次資料。本記録が API 経由で 内容を取得して確認した**（本記録の観測）。 **確認できたのは、①影響範囲が v0.43.0 以降 v0.55.0 未満 ②欠陥の記述（承認された宛先を記録していたが、 第三者製キットのプロキシ置換の際に強制していなかった） ③悪用の前提（運用者が以前にそのサービスを承認しており、 その後 改変されたキットを起動すること） ④CWE-863（Incorrect Authorization） ⑤CVSS v4.0 5.6（Medium） ⑥NVD 公開 2026年12月1日14時18分 UTC・ GitHub 登録 同日15時31分 UTC ⑦GitHub の審査は未了（type: unreviewed） ——以上である。** **CVSS v3.1 のベクタは入っていない**（本記録の観測）。）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年11月30日 Endor Labs（研究者 Peyton Kennedy）</span> <a href="https://www.endorlabs.com/learn/cve-2026-136998-docker-sandboxes" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-136998: Docker Sandboxes Vulnerability Allows Malicious AI Agent Kits to Steal Developers&#x27; API Keys</a> <span class="b kind">調査レポート</span><span class=sm>（**本件の一次公表（発見者側）。本記録が本文を取得して確認した** （本記録の観測）。 **確認できたのは、①同意の仕組みが v0.43.0 で導入され、 バインディングが `~/.config/sbx/credentials.yaml` に `domains` を含めて書かれること ②その `domains` が要求時に読まれず、 判定がサービス名の真偽値のみだったこと ③バインディングがキット名・内容のダイジェスト・配布元に 結びついていないこと ④未使用関数 `MissingDomainsForService` の存在 ⑤攻撃の4手と `permissions.network.allow` による egress 許可一覧の追加 ⑥影響13サービスのうち検証は anthropic のみ・ダミー値 （macOS 15.6 arm64・ビルド 79805a6e…） ⑦開示の時系列（2026-09-21 報告 ENDOR-VUL-2026-21091／ 11-03 v0.51.0 で CVE-2026-103916 修正／11-30 v0.55.0） ⑧`sbx policy log` に差し込みが記録されないこと ⑨修正案3つ ⑩CVSS v3.1 8.2・v4.0 6.9、 当初ネットワーク（9.3）としたのをローカルへ訂正したこと ⑪実際の悪用の報告が無いこと ——以上である。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月1日 The Hacker News</span> <a href="https://thehackernews.com/2026/12/docker-sandboxes-flaw-lets-malicious-ai.html" target="_blank" rel="noreferrer noopener nofollow">Docker Sandboxes Flaw Lets Malicious AI Agent Kit Updates Steal Developers&#x27; API Keys</a> <span class="b kind">記事</span><span class=sm>（**本件を伝えた報道**（本記録が収集分の記事で冒頭のみ確認）。 **確認できたのは、①Docker Sandboxes が AI コーディング エージェントを隔離された仮想マシンで動かす製品で、 キーをエージェントの手の届かない場所に置くことが その設計であること ②開発者による1回の承認の後、 そのキットの後続の更新が実際の Anthropic・OpenAI・ GitHub のキーを攻撃者が制御するサーバへ送れたこと ③新たな確認が出ないこと ——以上である。** **本記録の収集時に本文の取得が失敗しており （content_source: fetch_failed）、 記事全体は確認していない**（本記録の観測）。）</span></li><li><span class=rid>[5]</span> <span class=sm>2026年12月1日 BleepingComputer</span> <a href="https://www.bleepingcomputer.com/news/security/docker-sandboxes-bug-could-leak-ai-api-keys-via-malicious-updates/" target="_blank" rel="noreferrer noopener nofollow">Docker Sandboxes bug could leak AI API keys via malicious updates</a> <span class="b kind">記事</span><span class=sm>（**本件を伝えた報道のうち、本記録が本文を確認したもの。** **確認できたのは、①承認の再利用と検査の欠落という機構 ②`sbx policy log` が資格情報の差し込みを示さないこと ③13サービスの一覧 ④欠陥のあるコードが v0.43.0 で導入されたこと ⑤修正が v0.55.0（11月30日公開）であること ⑥窃取された AI 事業者のキーに課金が生じ、 GitHub トークンは権限範囲でリポジトリへのアクセスを 与えうること ⑦利用者への推奨3点（更新・過去の承認の見直し・ 不審な変更があれば鍵のローテーション） ——以上である。** **研究者名を Payton Kennedy と表記しており、 一次公表の Peyton Kennedy と食い違う**〈齟齬1〉。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月2日</span> <span class="b rev">新規作成</span> **2026年12月2日収集分の2記事 〈output/articles/20261202/0113_the-hacker-news_docker-sandboxes-flaw-lets-malicious-ai-agent-kit-.md、 0054_bleepingcomputer_docker-sandboxes-bug-could-leak-ai-api-keys-via-ma.md〉を 起点に作成した。** **一次資料として、Endor Labs の調査本文（出典1）・ GitHub 勧告／NVD（出典2）・Docker のリリースノート（出典3）の 3つを取得して裏を取った。** **その過程で、報道に無い（または食い違う）事実として ①欠陥の機構（バインディングに書かれた `domains` が 要求時に読まれず、判定がサービス名の真偽値のみだったこと） ②未使用関数 `MissingDomainsForService` の存在 ③攻撃の4手と `permissions.network.allow` による egress 許可一覧の追加 ④検証されたのは anthropic 1サービスのみ・ダミー値であること ⑤開示の時系列（2026-09-21 報告・70日で修正） ⑥CVSS v4.0 が勧告（5.6）と研究者（6.9）で食い違うこと〈齟齬1〉 ⑦研究者名の綴りが一次公表では Peyton Kennedy であること〈齟齬1〉 ⑧研究者の修正案3つのうち v0.55.0 で確認できるのは 1つめのみであること〈未確定4〉 を確認し、本記録に取り込んだ。** **本記録は、①承認が「サービス」に与えられ成果物に 結びついていないという構造 ②`sbx policy log` に差し込みが記録されないため、 悪用されたかを利用者が事後に確かめられないこと ③「13サービスに影響」と「1サービスで実証」を 混ぜずに持つこと の3点を中心に置いた**（本記録の評価）。 **同じ時期の AI 認証情報の窃取という論点で INC-2026-1427 を参照している**（本記録の整理）。</li></ul></div></div>
+<div class="blk " id="s22"><h3>タグ</h3><span class="b tag">Docker</span><span class="b tag">Docker Sandboxes</span><span class="b tag">CVE-2026-136998</span><span class="b tag">CWE-863</span><span class="b tag">Endor Labs</span><span class="b tag">AIコーディングエージェント</span><span class="b tag">APIキー</span><span class="b tag">認可不備</span><span class="b tag">サプライチェーン</span><span class="b tag">第三者キット</span><span class="b tag">監査ログの欠落</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-02 14:43 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
