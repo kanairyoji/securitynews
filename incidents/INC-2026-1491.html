@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>ServiceNowで低権限ロールがセッション奪取 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1491</span>ServiceNowで低権限ロールがセッション奪取</h1>
+<header class="site-header">
+  <p class="subtitle">**ServiceNow AI Platform で、システム管理者ロールを持たない利用者が 他の利用者のセッションを奪える手法が公表された**—— データセキュリティ企業 Varonis が2026年11月30日に公開した調査結果で、 インシデントテンプレートを編集できるロールと生成AI機能 Now Assist を管理するロールの 2経路が示された。ServiceNow は関連する脆弱性 CVE-2026-125288 を2026年11月19日に修正済みとし 悪用の証拠は確認していないとしたが、低権限ロールが他人のセッションで動くコードを 仕込める仕組み自体は意図した挙動として現行の全リリースに残る。</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">権限管理の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年11月30日（Varonis の公開。現地時間）</span>
+  <span>最終更新: 2026年12月5日（本記録の作成時点）</span>
+</div>
+
+<div class="lead"><p><strong>2026年11月30日（現地時間）、データセキュリティ企業 Varonis が、ServiceNow AI Platform において管理者ロールもパスワードも持たない利用者が他の利用者のセッションを奪える手法を公開した</strong>（出典2・出典3）〈重要〉—— <strong>経路は2つで、①インシデントテンプレートを編集できる template_editor と itil の組み合わせ、②生成AI機能 Now Assist を管理する sn_nowassist_admin である。</strong> <strong>いずれもシステム管理者ロールではない。</strong> <strong>共有テンプレートのテキスト項目に「javascript:」で始まる値を仕込むと、そのコードはテンプレートを編集した利用者ではなく適用した利用者のセッションで動き、Varonis の検証では Cookie とセキュリティトークンを読み取って同じ項目に書き戻した（出典2）。</strong> <strong>被害者が管理者であれば、攻撃者は管理者としてインスタンスを操作でき、ログには被害者の操作として残る。</strong> <strong>ServiceNow は2026年11月19日のアドバイザリで、Varonis が使ったサンドボックス回避に対応する CVE-2026-125288 を深刻度「高」として修正済みとし、悪用の証拠は確認していないとした（出典1・出典3・出典4）。</strong> <strong>ただし修正後も、テンプレートがコードを実行して適用者の情報を読み取れる仕組みはリリースやパッチの適用状況にかかわらず残り、ServiceNow はこれを意図した挙動としている（出典2・出典3）。</strong> <strong>本記録は、ServiceNow のアドバイザリ本文を確認できていない（出典1。顧客ポータルのログインが必要）。</strong></p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="経過">経過</a></li><li><a href="#s12" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s13" title="波及の構造">波及の構造</a></li><li><a href="#s14" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s15" title="対応の評価">対応の評価</a></li><li><a href="#s16" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s17" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s18" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s19" title="出典">出典</a></li><li><a href="#s20" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s21" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>7</span></div><ul><li><span class=ui>ServiceNow のアドバイザリ本文（深刻度・影響リリース・パッチ番号の一次記載）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>CVE-2026-125288 の CVSS 値の一次資料での裏付け</span><span class="b rsn">検証できない</span></li><li><span class=ui>Now Assist クイックアクション経路の修正の有無</span><span class="b rsn">公表されていない</span></li><li><span class=ui>実環境での悪用の有無（ServiceNow は証拠を確認していないとした）</span><span class="b rsn">調査したが確定せず</span></li><li><span class=ui>セルフホスト環境でのパッチ適用率</span><span class="b rsn">公表されていない</span></li><li><span class=ui>Varonis と ServiceNow の間の調整された公開の経緯（報告日・やり取りの内容）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>template_editor・itil・sn_nowassist_admin が実際にどれだけ広く配られているかの統計</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>ServiceNow</span><span class="b role">サービス・基盤の提供者（SaaS・決済網等）</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**問題の対象となったプラットフォーム「ServiceNow AI Platform」の提供者である**（出典1・出典2）〈重要〉——
+**Varonis は、同プラットフォームがサーバの構築やID同期にも使われており、
+高権限を奪われることは多くの場合、組織のインフラ全体の管理者権限を奪われることに等しいと指摘した（出典2・出典3）。**</p><p class=org-p><span class=org-l>影響</span>**ServiceNow は関連する脆弱性を修正し、悪用の証拠は確認していないとした**（出典3が伝えるアドバイザリの内容）〈重要〉——
+**一方で、低権限ロールが他人のセッションでコードを動かせる仕組みそのものは
+仕様として残すと位置付けている（出典2・出典3）。**</p></div></div><div class=org><div class=org-h><span class=org-n>Varonis Systems</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**調査を実施し公開した当事者である**（出典2）〈重要〉——
+**検証は Varonis 自身のテスト環境で行われ、実際の被害組織の報告ではない。**</p></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVE-2026-125288 の CVSS 基本値</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>8.4<span class=fu>点</span></div><div class=fn>**第三者の脆弱性集約サービスに掲載された値である**（出典4）〈重要〉——
+**本記録は ServiceNow のアドバイザリ本文（出典1）も NVD の記載も確認できていないため、
+一次資料での裏付けは取れていない。**
+**出典3が伝えた ServiceNow の評価は「高」であり、値の水準としては整合する。**</div></div><div class=fig><div class=fh><span class=fl>Varonis が示した悪用経路の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>2<span class=fu>経路</span></div><div class=fn>**①template_editor ＋ itil によるインシデントテンプレート経路、
+②sn_nowassist_admin による Now Assist クイックアクション経路の2つである**（出典2・出典3）〈重要〉——
+**ServiceNow が修正対象としたのはテンプレートの評価に関する問題で、
+クイックアクション経路の修正の有無は両社とも明らかにしていない（出典3）。**</div></div><div class=fig><div class=fh><span class=fl>アドバイザリ公開から Varonis の公開までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>11<span class=fu>日</span></div><div class=fn>**本記録が T1（2026年11月19日）と T2（2026年11月30日）の差から算出した**〈重要〉——
+**修正が先に出てから手口の詳細が公開された順序である。**
+**本記録の評価では、パッチ適用プログラムに参加していない
+セルフホスト環境の顧客にとっては、この11日が適用の猶予だった。**</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**成立の条件は「スクリプトを書ける低権限ロール」と「それを他人が適用すること」の2つだけである**
+（出典2・出典3。整理は本記録）〈重要〉——
+**攻撃者は管理者ロールもパスワードも必要とせず、
+既存の設定項目にスクリプトを一度埋め込んでおけば、
+被害者が通常の操作でそれを実行した時点で攻撃が成立する。**
+**本記録の評価では、これは「脆弱性の悪用」というより
+「正規機能の権限設計の帰結」として読むべき事案である。**
+**CVE-2026-125288 の修正はサンドボックスの強度を上げたが、
+コードが適用者のセッションで動く構造は変わっていない。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 実行</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**共有インシデントテンプレートのテキスト項目に「javascript:」で始まる値を設定し、
+テンプレートの適用時にコードとして評価させる**（出典2・出典3）〈重要〉——
+**テンプレートは定型チケットの入力項目にあらかじめ値を設定する仕組みで、
+チームやインスタンス全体で共有される。**
+**javascript: 値の評価は、担当者名や日時を自動入力するための正規の機能である。**
+**もう一方の経路では、sn_nowassist_admin が
+「Generate AI Summary」のような名前のクイックアクションを作り、
+インシデント画面のボタンに割り当てる（出典2・出典3）。**</div><div class=fn>根拠: **Varonis の検証結果（出典2）および それを伝えた日本語報道（出典3）。** **ServiceNow のアドバイザリ（出典1）は、 テンプレートの編集権限を持つ認証済み利用者が他の利用者のセッションで コードを実行できる問題を認めている（出典3が伝えた内容）。**</div></li><li><div class=stg><span class="b stage">2. 認証情報アクセス</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**適用した利用者のリクエストから Cookie とセキュリティトークンを読み取り、
+同じテンプレート項目に書き戻す**（出典2・出典3）〈重要〉——
+**攻撃者はヘルプデスクの権限でそのインシデントを開けば値を入手できる。**
+**クイックアクション経路では、利用者がボタンをクリックすると
+画面に兆候が表れないままセッション情報が収集されるとされる（出典3）。**</div><div class=fn>根拠: **Varonis の検証では、仕込んだスクリプトがサンドボックスを回避して Cookie とセキュリティトークンを取得した（出典2）。** **この回避手法に対応する脆弱性が CVE-2026-125288 である（出典2・出典3）。**</div></li><li><div class=stg><span class="b stage">3. 権限昇格</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**取得した Cookie とトークンでセッションを再現し、被害者の権限でインスタンスを操作する**
+（出典2・出典3）〈重要〉——
+**被害者が管理者であれば攻撃者は管理者として操作でき、
+ログには被害者の操作として記録される。**</div><div class=fn>根拠: **Varonis の検証結果（出典2）および出典3。** **実際の環境での悪用については、ServiceNow が 「悪用の証拠は確認していない」としている（出典3が伝えた内容）。**</div></li><li><div class=stg><span class="b stage">4. 永続化</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**ビジネスルール（レコードの変更時に実行されるサーバ側スクリプト）を追加し、
+管理者がログインするたびに認証情報を収集し続ける**（出典2・出典3）〈重要〉——
+**当初のトークンが失効しても収集が続く形になる。**</div><div class=fn>根拠: **Varonis が示した永続化の手順である（出典2・出典3）。** **ただしこれは管理者権限を得た後の段階であり、 低権限ロールのみで成立する部分ではない。**</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>修正の告知から手口の公開まで</div><div class=mv>11日（2026年11月19日のアドバイザリ → 2026年11月30日の Varonis 公開）</div><div class=fn>**本記録が算出した**（出典1・出典2の日付から）〈重要〉——
+**修正が先に出ている順序であり、調整された公開と読める。**
+**ただし本記録は両者の調整の有無を確認できていない。**</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**ServiceNow は、サンドボックス回避を脆弱性として修正・公表する一方、
+テンプレートがコードを実行する挙動は仕様として公表の対象にしなかった**
+（出典2・出典3）〈重要〉——
+**クイックアクション経路について、修正の有無は ServiceNow・Varonis の
+どちらも明らかにしていない（出典3）。**</div><div class=fn><b>トレードオフ:</b> **本記録の整理である。** **一方で、仕様上の挙動を脆弱性として扱えば、
+正規機能に依存している既存の運用が広く壊れる。**
+**ServiceNow の立場では、機能を保ちながら強度だけ上げる選択に合理性がある。**
+**その代わり、顧客側の権限設計の負担が増える。**</div></li><li><div class=ui>**Varonis は検証結果を公開するにあたり、
+ServiceNow の見解（意図した挙動である旨）を併記した**（出典2）。</div><div class=fn><b>トレードオフ:</b> **本記録の整理である。** **一方で、修正済みの CVE と未修正の仕様が
+同じ文脈で語られるため、読者が「パッチを当てても無意味」と
+受け取る余地も残る。** **実際には、パッチの適用は必要である。**</div></li></ul></div>
+<section id="s6"><h2>攻撃に要るのは管理者権限ではなく「他人が適用するものを編集できる権限」だった<span class="b slot">原因・手口</span><span class=srcs>出典 [2] [3]</span></h2><p><strong>本件の中心は、ヘルプデスク相当のロールが管理者のセッションで動くコードを置けるという点にある</strong>（出典2・出典3）〈重要〉—— <strong>インシデントテンプレートは、定型的なチケットの入力項目にあらかじめ値を設定しておく仕組みで、チームやインスタンス全体で共有される。</strong> <strong>項目には「javascript:」で始まる値を設定でき、その値はテンプレートの適用時にコードとして評価される。</strong> <strong>担当者名や日時を自動で入力するための正規の機能である。</strong></p>
+<p><strong>重要なのは、このコードがテンプレートを編集した利用者ではなく、適用した利用者のセッションで動くことである</strong>（出典2・出典3）〈重要〉—— <strong>Varonis の検証では、共有テンプレートのテキスト項目に仕込んだスクリプトがサンドボックスを回避し、適用した利用者のリクエストから Cookie とセキュリティトークンを読み取って、同じ項目に書き戻した。</strong> <strong>攻撃者はヘルプデスクの権限でそのインシデントを開けば値を入手できる。</strong></p>
+<p><strong>もう一方の経路は Now Assist の「クイックアクション」である</strong>（出典2・出典3）—— <strong>クイックアクションはサーバ側スクリプトとひも付いた名前付きの処理で、画面のボタンなどから呼び出される。</strong> <strong>sn_nowassist_admin ロールを持つ利用者は、認証情報を収集するスクリプトを組み込んだクイックアクションを作成し、インシデント画面のボタンに割り当てられる。</strong> <strong>出典3は「Generate AI Summary」という名前のボタンを例に挙げており、利用者がクリックすると画面に兆候が表れないままセッション情報が収集されるという。</strong></p>
+<p><strong>本記録の評価では、この構造は「生成AIの脆弱性」ではない。</strong> <strong>AI 機能の管理ロールが、従来のスクリプト実行権限と同じ重さを持つようになったのに、付与の管理が追いついていない、という形である。</strong></p></section>
+<section id="s7"><h2>ServiceNow は CVE-2026-125288 を修正したが、変わったのはスクリプトの評価方法だけだ<span class="b slot">再発防止</span><span class=srcs>出典 [1] [2] [3]</span></h2><p><strong>ServiceNow は2026年11月19日に「November 2026 CVE Advisory Notification」を公開した</strong>（出典1・出典3）〈重要〉—— <strong>出典3によれば、CVE-2026-125288 はコードインジェクションの脆弱性で、テンプレートの編集権限を持つ認証済みの利用者が他の利用者のセッションでコードを実行できる。</strong> <strong>深刻度は「高」と評価された。</strong></p>
+<p><strong>影響範囲は限定的に説明されている</strong>（出典3が伝えた ServiceNow の説明）—— <strong>この脆弱性は ServiceNow AI Platform のリリース「Australia」で生じたもので、他のリリースは影響を受けない。</strong> <strong>修正は Australia の「Patch 5」「Patch 5a」「Patch 5b W44」に含まれ、これらを適用済みのインスタンスでは対応は不要とされた。</strong> <strong>同社のパッチ適用プログラムに参加する顧客は更新を受け取っており、セルフホスト環境の顧客には速やかな適用が推奨されている。</strong> <strong>悪用の証拠は確認していないとしている。</strong></p>
+<p><strong>ただし、この修正で変わったのはスクリプトの評価方法である</strong>（出典2・出典3）〈重要〉—— <strong>修正済みのインスタンスでは、テンプレート項目のスクリプトがサンドボックスの制約下で評価される。</strong> <strong>テンプレートがコードを実行し、適用した利用者の情報を広く読み取れる仕組みは、リリースやパッチの適用状況にかかわらず残っている。</strong> <strong>ServiceNow はこの挙動を意図したものと位置付けており、Varonis への当初の回答では、値を動的に設定する式が使えなければテンプレートは静的な値しか扱えず機能が成り立たないと説明したという。</strong></p>
+<p><strong>なお、ServiceNow がアドバイザリで修正対象としたのはテンプレートの評価に関する問題であり、クイックアクションの経路について修正の有無は両社とも明らかにしていない（出典3）。</strong></p></section>
+<section id="s8"><h2>残る仕様を前提にすると、やるべきことは「権限の棚卸し」と「トークンを読むコードの監視」に絞られる<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [2] [3]</span></h2><p><strong>Varonis は管理者に向けて7項目の対策を挙げた</strong>（出典2。出典3も主要項目を伝えている）〈重要〉—— <strong>①テンプレートとクイックアクションのスクリプトを特権コードとして扱い、ビジネスルールと同じ水準でレビューする。</strong> <strong>②共有テンプレートとクイックアクションを作成・編集できる利用者を限定する（これらのロールは System Administrator より広く配られている）。</strong> <strong>③x-usertoken・cookie・Authorization といった認証ヘッダを読むスクリプトを、承認済みの許可リスト外では警報にする。</strong> <strong>④バックグラウンドスクリプトコンソールを使えるアカウントを少数の名前付きアカウントに限定し、実行をログに残して警報にする。</strong> <strong>⑤JavaScript の組み込みメソッドを実行時に書き換えるスクリプトを監視する。</strong> <strong>⑥IP アドレスや端末のフィンガープリントの変化など、トークンの再利用を示すセッションの異常を監視する。</strong> <strong>⑦特権利用者のアクセスを信頼済みのサブネットに限定する（IP アクセス制御）。</strong></p>
+<p><strong>本記録の評価では、この7項目は2つの性格に分かれる。</strong> <strong>②④⑦は「できる人を減らす」対策で、仕様が残る前提での根本策に近い。</strong> <strong>①③⑤⑥は「やられたら気づく」対策で、ログが被害者名義になるこの事案では③と⑥が実質的な最後の砦になる。</strong> <strong>副作用も性格が分かれる。</strong> <strong>前者は現場の自律性を削り、後者は許可リストと監視定義の恒常的な維持を要求する。</strong></p></section>
+<section id="s9"><h2>「管理者レベルの侵害に管理者アカウントは必要ない」——権限の棚卸しの基準が変わる<span class="b slot">評価・解釈</span><span class=srcs>出典 [2] [3]</span></h2><p><strong>Varonis は、管理者レベルの侵害に管理者アカウントは必要ないと結論付けた</strong>（出典2・出典3）〈重要〉—— <strong>テンプレート項目やクイックアクションに実行可能なスクリプトを書き込めるロールは、実際には管理者権限と同じ結果をもたらし得るため、管理者権限と同じ水準で精査する必要があるという。</strong></p>
+<p><strong>本記録はこの結論を支持する。</strong> <strong>そのうえで、日本の読者にとっての論点を1つ加える。</strong> <strong>ServiceNow は ITSM の基盤として、ヘルプデスクの業務委託と相性がよい。</strong> <strong>itil と template_editor は、まさに委託先の担当者に配られやすいロールである。</strong> <strong>本記録の評価では、本件の実務上の意味は「委託先に配った軽いロールが、委託元の管理者権限と等価だったかもしれない」という点にある。</strong> <strong>権限の一覧を、ロール名ではなく「スクリプトを書けるか」で引き直す必要がある。</strong></p>
+<p><strong>もう1つは、生成AI機能の管理ロールの位置付けである。</strong> <strong>sn_nowassist_admin は AI 機能の設定担当に配られるロールだが、本件ではサーバ側スクリプトを画面のボタンに結び付けられる権限として働いた（出典2・出典3）。</strong> <strong>本記録の判断では、AI 機能の「設定」ロールを、従来の開発ロールと同じ審査に載せるかどうかが、この手口が実際の被害になるかどうかの分かれ目になる。</strong></p></section>
+<section id="s10"><h2>実環境での悪用も、クイックアクション経路の修正も、確認できていない<span class="b slot">未確定事項</span><span class=srcs>出典 [1] [2] [3] [4]</span></h2><p><strong>本記録が確認できなかったことを列挙する</strong>〈重要〉—— <strong>第一に、ServiceNow のアドバイザリ本文である（出典1）。</strong> <strong>顧客ポータルのログインが必要で、深刻度・影響リリース・パッチ番号はいずれも出典3が伝えた内容として記録している。</strong> <strong>第二に、CVE-2026-125288 の CVSS 値である。</strong> <strong>第三者の集約サービスが 8.4 と掲載しているが（出典4）、一次資料での裏付けは取れていない。</strong></p>
+<p><strong>第三に、実環境での悪用の有無である。</strong> <strong>ServiceNow は悪用の証拠を確認していないとしているが（出典3）、これは「無かった」ことの証明ではない。</strong> <strong>本記録の評価では、ログが被害者名義で残る手口であるため、事後に悪用を見つけるには、認証ヘッダを読むスクリプトの痕跡を過去にさかのぼって探す必要がある。</strong></p>
+<p><strong>第四に、クイックアクション経路の修正の有無である（出典3）。</strong> <strong>この経路は sn_nowassist_admin という別のロールを前提にするため、テンプレート側の修正を当てても残っている可能性がある。</strong> <strong>本記録はこの点を未解決として扱う。</strong></p></section>
+<div class="blk " id="s11"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年11月19日（ServiceNow のアドバイザリ公開日）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**ServiceNow が「November 2026 CVE Advisory Notification」を公開し、
+CVE-2026-125288 を含む脆弱性を告知した**（出典1・出典3・出典4）〈重要〉——
+**出典3によれば、CVE-2026-125288 はコードインジェクションの脆弱性で、
+テンプレートの編集権限を持つ認証済みの利用者が他の利用者のセッションでコードを実行できる。
+深刻度は「高」と評価された。**</td></tr><tr><td class="sm nowrap tw">2026年11月30日（現地時間。Varonis の公開）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**Varonis が調査結果を公開し、2つの悪用経路と検証結果を示した**（出典2・出典3）〈重要〉——
+**テンプレート経路では、共有テンプレートのテキスト項目に仕込んだスクリプトが
+サンドボックスを回避し、適用した利用者のリクエストから Cookie とセキュリティトークンを
+読み取って同じ項目に書き戻した。**</td></tr><tr><td class="sm nowrap tw">2026年12月4日 22:00 UTC（日本語報道）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**ITmedia エンタープライズ セキュリティが日本語で報じ、
+修正後も残る「仕様」の部分を明示した**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年12月5日（本記録の作成時点）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録が ServiceNow のアドバイザリ本文の確認を試みたが、
+顧客ポータルのログインが必要で本文を取得できなかった**（出典1）〈重要〉——
+**深刻度・影響リリース・パッチ番号は、いずれも出典3が伝えた内容として記録している。**
+**Varonis のブログ本文（出典2）は取得でき、2つの経路・取得される値・
+ServiceNow の見解・推奨対策7項目を確認した。**</td></tr></tbody></table></div></div>
+<div id="s12"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">裏取りできていない</span><span class=ui>ServiceNow のアドバイザリ本文を本記録が確認できていない</span><div class=sm>**出典1のアドバイザリは顧客ポータルのログインを要求し、
+本記録が取得できたのは表題のみである**〈重要〉——
+**したがって「深刻度は高」「影響は Australia リリースのみ」
+「Patch 5・5a・5b W44 で修正」「悪用の証拠は確認していない」の各点は、
+すべて出典3が伝えた内容として記録している。**
+**一次資料での逐語確認は行えていない。**</div></li><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>CVE-2026-125288 の CVSS 値の出所</span><div class=sm>**CVSS 8.4 は第三者の脆弱性集約サービスの掲載値である**（出典4）〈重要〉——
+**本記録は NVD の記載も ServiceNow のアドバイザリ本文も確認できていない。**
+**値を引用する場合は出所を添える必要がある。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>Varonis のブログに公開日の記載が見当たらない</span><div class=sm>**本記録が取得した出典2の本文には、公開日が明示されていなかった**〈重要〉——
+**2026年11月30日（現地時間）という日付は出典3の記載による。**
+**本記録はこの日付を出典3に依拠した値として扱う。**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>クイックアクション経路について両社とも修正の有無を述べていない</span><div class=sm>**出典3は、ServiceNow がアドバイザリで修正対象としたのは
+テンプレートの評価に関する問題であり、クイックアクションの経路については
+ServiceNow・Varonis のどちらも修正の有無を明らかにしていないと記している**〈重要〉——
+**本記録の評価では、経路が別のロールを前提にするため、
+テンプレート側のパッチ適用で解消したとは言えない。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s13"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>管理者権限は要らない——テンプレートに置いたコードが、適用した管理者のセッションで動く</div><div class=svgwrap><svg viewBox="0 0 182 770" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,48.0 C91.0,48.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,48.0 C91.0,48.0 91.0,204.0 16,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,360.0 C91.0,360.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,360.0 C91.0,360.0 91.0,204.0 16,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C91.0,126.0 91.0,438.0 16,438.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,204.0 C91.0,204.0 91.0,438.0 16,438.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,438.0 C91.0,438.0 91.0,48.0 16,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,48.0 C91.0,48.0 91.0,509.0 16,509.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,509.0 C91.0,509.0 91.0,282.0 16,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,48.0 C91.0,48.0 91.0,580.0 16,580.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,658.0 C91.0,658.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,729.0 C91.0,729.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">低権限ロールの利用者（t</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">emplate_edit</text><text x="91.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">or ＋ itil /…</text><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">共有インシデントテンプレ</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ート（項目に javas</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">cript: 値を設定…</text><rect x="16" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Now Assist ク</text><text x="91.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">イックアクション（サーバ</text><text x="91.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">側スクリプトを画面のボ…</text><rect x="16" y="250.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ServiceNow A</text><text x="91.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">I Platform（リ</text><text x="91.0" y="300.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">リース Austral…</text><rect x="16" y="328.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">被害者（管理者を含む利用</text><text x="91.0" y="364.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">者。テンプレートを適用す</text><text x="91.0" y="378.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">る／ボタンを押す）</text><rect x="16" y="406.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="428.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Cookie とセキュリ</text><text x="91.0" y="442.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ティトークン（x-use</text><text x="91.0" y="456.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">rtoken）</text><rect x="16" y="484.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="506.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">再現された管理者セッショ</text><text x="91.0" y="520.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ン（ログは被害者名義）</text><rect x="16" y="548.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="570.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">追加されたビジネスルール</text><text x="91.0" y="584.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（ログインごとに収集を継</text><text x="91.0" y="598.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">続）</text><rect x="16" y="626.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="648.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ServiceNow（C</text><text x="91.0" y="662.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">VE-2026-1252</text><text x="91.0" y="676.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">88 を修正。仕様は意…</text><rect x="16" y="704.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="726.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Varonis（検証と公</text><text x="91.0" y="740.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">開。対策7項目を提示）</text></svg></div><div class=fn>Varonis の検証結果（出典2）および日本語報道（出典3）に基づく。 ServiceNow が修正したのは「サンドボックス回避」の部分で（出典1・出典3）、 コードが適用者のセッションで評価される構造は残る（出典2・出典3）。</div></div></div>
+<div class="blk " id="s14"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**検証環境での実証であり、実際の検知の成否は報告されていない**〈重要〉——
+**本記録の評価では、ここは検知できる地点である。**
+**テンプレートとクイックアクションの作成・更新はレコードの変更として
+プラットフォーム内に残るため、ビジネスルールと同じ水準で
+変更をレビュー・警報の対象にできる。**
+**出典2の推奨の1つがこれに当たる。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>共有テンプレートとクイックアクションを作成・編集できるロールを限定し、付与先を棚卸しする<span class=sm>　**本記録の評価である**〈重要〉——
+**出典2も同じ対策を挙げている。**
+**副作用として、ヘルプデスクが自分でテンプレートを整備できなくなり、
+定型チケットの改善が管理部門の待ち行列に入る。**
+**本記録の判断では、テンプレートがコードを実行できる仕様が残る限り
+この重さを負う側に寄せるべきである。**</span></div><div class=ctl><span class="b eff">検知できた</span>テンプレート・クイックアクションのスクリプトを、ビジネスルールと同じレビュー対象にする<span class=sm>　**本記録の評価である。** **出典2の推奨の1つ。**
+**副作用として、レビューの対象レコードが増え、変更の反映が遅くなる。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**出典2は、認証ヘッダを読むスクリプトを警報の対象にすることを推奨している**〈重要〉——
+**x-usertoken・cookie・Authorization といった値を読むコードが
+承認済みの許可リスト外に現れたら止める、という形である。**
+**本記録の評価では、これは仕様が残る前提での現実的な検知点である。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>認証ヘッダ（x-usertoken・cookie・Authorization）を読むスクリプトを許可リスト方式で警報にする<span class=sm>　**出典2の推奨であり、本記録もこれを支持する**〈重要〉——
+**副作用として、正規の統合処理が許可リストの維持対象になり、
+運用の手間が恒常的に増える。**</span></div><div class=ctl><span class="b eff">検知できた</span>バックグラウンドスクリプトコンソールを使えるアカウントを限定し、実行をログに残す<span class=sm>　**出典2の推奨である。** **副作用として、障害時の調査が遅くなる。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**セッションの再現は、使われる場所が変わるため検知の手掛かりが残る**〈重要〉——
+**出典2は、IP アドレスや端末のフィンガープリントの変化を
+セッションの異常として見ることを推奨している。**
+**本記録の評価では、ログが被害者名義になる以上、
+「誰が」ではなく「どこから」を見る側に重心を移すしかない。**</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>特権利用者のアクセスを信頼済みのサブネットに限定する（IP アクセス制御）<span class=sm>　**出典2の推奨である**〈重要〉——
+**本記録の評価では、トークンを盗まれても使える場所を狭められる点で
+この事案の構造に直接効く。**
+**副作用として、管理者の在宅・出張時の運用が止まる。**</span></div><div class=ctl><span class="b eff">検知できた</span>セッションの IP・端末フィンガープリントの変化を異常として警報にする<span class=sm>　**出典2の推奨である。** **副作用として、モバイル回線の切り替えなどで誤検知が出る。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">永続化</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ビジネスルールの追加はレコードの変更として残る**〈重要〉——
+**本記録の評価では、ここは最も検知しやすい段階である。**
+**管理者権限での設定変更が平常時に少ない環境なら、
+ビジネスルールの新規作成そのものを警報にできる。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>ビジネスルールの新規作成・変更を、承認を伴う変更管理の対象にする<span class=sm>　**本記録の評価である**〈重要〉——
+**副作用として、開発・改善の速度が落ちる。**
+**本記録の判断では、ID 同期やサーバ構築まで担うインスタンスであれば
+この重さは妥当である。**</span></div><div class=ctl><span class="b eff">検知できた</span>JavaScript の組み込みメソッドを実行時に書き換えるスクリプトを監視する<span class=sm>　**出典2・出典3が挙げた対策である。** **副作用として、監視対象の定義と維持に専門知識が要る。**</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s15"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**ServiceNow は、サンドボックス回避を脆弱性として修正・公表する一方、
+テンプレートがコードを実行する挙動は仕様として公表の対象にしなかった**
+（出典2・出典3）〈重要〉——
+**クイックアクション経路について、修正の有無は ServiceNow・Varonis の
+どちらも明らかにしていない（出典3）。**</td><td class=nowrap><span class="b assess">不十分</span></td><td class=sm></td></tr><tr><td>**Varonis は検証結果を公開するにあたり、
+ServiceNow の見解（意図した挙動である旨）を併記した**（出典2）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s16"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>権限の棚卸しをロール名でなく「スクリプトを書けるか」で引き直す。管理者ロールの一覧だけでは本件は見えない。</div><div class=lw>**本件で使われた template_editor・itil・sn_nowassist_admin は
+いずれもシステム管理者ロールではない**（出典2・出典3）〈重要〉——
+**出典2は、これらが System Administrator より広く配られていると指摘している。**
+**管理者アカウントの数を管理指標にしている組織では、
+この3ロールは指標に現れない。**</div><div class=la><b>取るべき行動</b> **主要な SaaS・業務基盤について、「サーバ側またはクライアント側で
+コードを実行できる設定項目を編集できるロール」の一覧を作らせ、
+保有者数を管理者アカウント数と並べて報告させる。**
+**ServiceNow であれば、テンプレート・クイックアクション・
+ビジネスルール・バックグラウンドスクリプトの4点である。**</div></li><li><div class=lp>委託先に配ったヘルプデスクのロールが、委託元の管理者権限と等価になりうる前提で契約と監査を見直す。</div><div class=lw>**itil は一般的なヘルプデスク担当者が持つロールである**（出典3）〈重要〉——
+**本記録の評価では、ITSM 基盤の運用を委託している組織では
+このロールが社外の担当者に渡っている可能性が高い。**
+**本件の手口が成立すれば、委託先の担当者が
+委託元の管理者セッションを取得できることになる。**</div><div class=la><b>取るべき行動</b> **ヘルプデスク業務の委託契約について、付与しているロールの一覧と
+テンプレート編集権限の有無を確認し、
+編集を要する作業は委託元の承認を伴う手順に移す。**
+**併せて、委託先アカウントのアクセス元を信頼済みのネットワークに限定する。**</div></li><li><div class=lp>「修正済み」というベンダーの回答を、リスクが消えた証拠として受け取らない。何が仕様として残るかを必ず確認する。</div><div class=lw>**本件では CVE-2026-125288 が修正されたが、
+低権限ロールが他人のセッションでコードを動かせる構造は
+意図した挙動として残っている**（出典2・出典3）〈重要〉——
+**パッチの適用状況を管理指標にしている組織は、
+適用完了をもって対応済みと判断しかねない。**</div><div class=la><b>取るべき行動</b> **重要な SaaS のアドバイザリを受け取ったときに、
+「パッチ適用後に残る前提条件は何か」をベンダーへの定型質問にする。**
+**回答が得られない場合は、第三者の調査報告と突き合わせて
+残存リスクを自組織で記録する。**</div></li><li><div class=lp>生成AI機能の管理ロールを、設定担当者向けの軽い権限として扱わない。</div><div class=lw>**sn_nowassist_admin は Now Assist を管理するロールだが、
+本件ではサーバ側スクリプトを画面のボタンに結び付けられる権限として働いた**
+（出典2・出典3）〈重要〉——
+**本記録の評価では、AI 機能の導入が
+「新しい実行経路を新しい担当者に配る」結果になっている。**</div><div class=la><b>取るべき行動</b> **生成AI機能を導入している業務基盤について、
+AI 機能の管理ロールが持つ実行権限を洗い出し、
+開発ロールと同じ審査・承認の対象に含めるかを判断する。**</div></li></ul></div></div>
+<div id="s17"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>テンプレートやクイックアクションのスクリプトを、ビジネスルールと同じ特権コードとして扱う。</div><div class=lw>**テンプレート項目の javascript: 値は、
+適用した利用者のセッションで評価される**（出典2・出典3）〈重要〉——
+**編集者ではなく適用者の権限で動くため、
+設定データの変更に見えて実際にはコードの配布である。**</div><div class=la><b>取るべき行動</b> **テンプレート・クイックアクションの作成と更新を変更管理の対象に含め、
+スクリプトを含む変更はレビュー承認なしに本番へ反映できない運用にする。**</div></li><li><div class=lp>認証ヘッダを読むコードを許可リスト方式で検出する。ログが被害者名義になるため、ここが実質的な検知点になる。</div><div class=lw>**セッションを再現された後の操作は、ログに被害者の操作として記録される**
+（出典2・出典3）〈重要〉——
+**本記録の評価では、事後の追跡で攻撃者を特定するのは難しく、
+トークンを読む段階で止めるしかない。**</div><div class=la><b>取るべき行動</b> **x-usertoken・cookie・Authorization を参照するスクリプトを棚卸しして
+許可リストを作り、リスト外の出現を警報にする。**
+**併せて、JavaScript の組み込みメソッドを実行時に書き換えるコードを監視対象に加える。**</div></li><li><div class=lp>セッションを「誰が」ではなく「どこから・どの端末で」使われているかで見る。</div><div class=lw>**Cookie とセキュリティトークンがそろえばセッションは再現できる**（出典2・出典3）〈重要〉——
+**出典2は、IP アドレスや端末のフィンガープリントの変化を
+トークン再利用の兆候として挙げている。**</div><div class=la><b>取るべき行動</b> **特権ロールのセッションについて、IP・端末フィンガープリントの変化を検出し、
+変化時に再認証を求める設定を入れる。**
+**併せて、特権利用者のアクセス元を信頼済みのサブネットに限定する。**</div></li><li><div class=lp>Australia リリースのパッチ適用状況を、セルフホスト環境を含めて確認する。</div><div class=lw>**ServiceNow は、この脆弱性が Australia リリースで生じたもので、
+修正は Patch 5・5a・5b W44 に含まれるとしている**（出典3が伝えた内容）〈重要〉——
+**パッチ適用プログラムに参加する顧客は更新を受け取っているが、
+セルフホスト環境の顧客は自分で当てる必要がある。**</div><div class=la><b>取るべき行動</b> **自組織のインスタンスのリリース名とパッチ番号を確認し、
+Australia で Patch 5 未満なら適用する。**
+**適用後も残る仕様については、権限の棚卸しを別の作業として立てる。**</div></li></ul></div></div>
+<div class="blk " id="s18"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> ServiceNow AI Platform を利用しており、リリースが Australia である</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> template_editor・itil を社内外のヘルプデスク担当者に配っている</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> sn_nowassist_admin を付与している（Now Assist を利用している）</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 同一インスタンスでテンプレートがチームやインスタンス全体に共有されている</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> ServiceNow をサーバの構築・ID 同期などプラットフォーム連携に使っている</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 特権セッションの IP・端末の変化を監視しておらず、アクセス元の制限もない</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s19"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年11月19日 ServiceNow</span> <a href="https://support.servicenow.com/kb?id=kb_article_view&amp;sysparm_article=KB3235180" target="_blank" rel="noreferrer noopener nofollow">[Security Advisory] November 2026 CVE Advisory Notification</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**ServiceNow の一次公表である**〈重要〉——
+**本記録が取得できたのは表題のみで、本文は顧客ポータルのログインを要する。**
+**深刻度「高」・影響リリース Australia・Patch 5 / 5a / 5b W44 での修正・
+悪用の証拠は未確認、という各点は出典3が伝えた内容として記録している。**）</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年11月30日（現地時間。公開日はブログ本文に明示されておらず、出典3の記載による） Varonis Threat Labs</span> <a href="https://www.varonis.com/blog/servicenow-low-privilege-session-hijacking" target="_blank" rel="noreferrer noopener nofollow">ServiceNow Low-Privilege Session Hijacking</a> <span class="b kind">調査レポート</span><span class=sm>（**手口の一次的な記述である**〈重要〉——
+**2つの悪用経路、取得される値（セッション Cookie とセキュリティトークン）、
+ビジネスルールによる永続化、ServiceNow の見解、推奨対策7項目を本記録が確認した。**
+**原文英語。本記録の引用は日本語訳である。**）</span></li></ol></div><div class=rg><div class=rgt>技術的背景・先行事例</div><ol><li><span class=rid>[4]</span> <span class=sm>Feedly（脆弱性集約サービス）</span> <a href="https://feedly.com/cve/CVE-2026-125288" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-125288</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**第三者の集約サービスの掲載である**〈重要〉——
+**CVSS 8.4・CWE-94（コードインジェクション）・公開日2026年11月19日・
+ServiceNow のアドバイザリ KB3235180 という記載を本記録が確認した。**
+**一次資料ではないため、値を引用する際は出所を添える。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月4日 22:00 UTC ITmedia エンタープライズ セキュリティ</span> <a href="https://www.itmedia.co.jp/enterprise/articles/2612/04/news016.html" target="_blank" rel="noreferrer noopener nofollow">ServiceNowのヘルプデスク権限で管理者セッションを奪取　修正後も残る“仕様”とは</a> <span class="b kind">記事</span><span class=sm>（**日本語報道である（会員限定記事）**〈重要〉——
+**ServiceNow のアドバイザリの内容（深刻度・影響リリース・パッチ番号・悪用の有無）と
+Varonis の公開日は、本記録がこの出典に依拠している。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s20"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月5日</span> <span class="b rev">新規作成</span> **2026年12月5日収集分の記事1本
+〈output/articles/20261205/0088_itmedia_servicenow.md〉を起点に作成した**〈重要〉——
+**裏取りとして Varonis のブログ本文（出典2）を取得し、2つの経路・取得される値・
+ServiceNow の見解・推奨対策7項目を確認した。**
+**ServiceNow のアドバイザリ（出典1）は表題のみ取得でき、本文は確認できていない。**</li></ul></div></div>
+<div class="blk " id="s21"><h3>タグ</h3><span class="b tag">ServiceNow</span><span class="b tag">Varonis</span><span class="b tag">CVE-2026-125288</span><span class="b tag">IT・通信</span><span class="b tag">セッション奪取</span><span class="b tag">権限管理</span><span class="b tag">最小権限</span><span class="b tag">SaaS</span><span class="b tag">ITSM</span><span class="b tag">Now Assist</span><span class="b tag">生成AI</span><span class="b tag">コードインジェクション</span><span class="b tag">仕様として残るリスク</span><span class="b tag">ヘルプデスク</span><span class="b tag">委託先の権限</span><span class="b tag">未確定情報</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-05 18:00 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
