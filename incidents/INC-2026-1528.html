@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Apache Submarine に修正されない認証不備 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1528</span>Apache Submarine に修正されない認証不備</h1>
+<header class="site-header">
+  <p class="subtitle">**Apache Software Foundation（ASF）は2026年11月27日、
+機械学習プラットフォーム Apache Submarine の
+認証不備の脆弱性 CVE-2026-129817 を公表した**
+（出典1・2・3）〈重要〉——
+**API の認可ルールを回避できる問題で、
+影響するのは Apache Submarine の全バージョンである**
+（出典2・3）〈重要〉。
+**勧告は「このプロジェクトは退役（retired）しているため、
+この問題を修正したバージョンを公開する予定はない」と明記しており、
+修正版は提供されない**（出典2・3）〈重要〉——
+**推奨される対応は「代替を見つけること」または
+「インスタンスへのアクセスを信頼できる利用者に限定すること」の
+2つだけである**（出典2・3。訳は本記録）。
+**CVE レコードの説明文は冒頭に
+「** UNSUPPORTED WHEN ASSIGNED **」（割り当て時点で非サポート）と
+付され、末尾にも
+「この脆弱性は、保守者がすでにサポートしていない製品にのみ影響する」と
+注記されている**（出典2。訳は本記録）〈重要〉。
+**CVSS v3.1 の基本値は 9.8（Critical）で、
+ベクトルは AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H、
+CWE は CWE-287（Improper Authentication）である**
+（出典2）〈重要〉——
+**ネットワークから到達でき、特権も利用者の操作も不要で、
+機密性・完全性・可用性のすべてに高い影響があるという評価である。**
+**影響を受けるパッケージは Maven の
+`org.apache.submarine:server-core` で、
+範囲は全バージョン（`[0,*]`）とされている**（出典2）。
+**発見者は Gjoko Krstic、
+oss-security メーリングリストへの公表は
+ASF の Arnout Engelen が11月27日13:32（UTC）に行った**
+（出典2・3）〈重要〉。
+**悪用の有無は勧告に記載がない**（出典1・3）〈未確定1〉。</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">ガバナンス・組織文化（ガイドライン理解不足・丸投げ等）</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月7日（The Hacker News の記事を本記録が収集。CVE の公表は2026年11月27日）</span>
+  <span>最終更新: 2026年12月7日</span>
+</div>
+
+<div class="lead"><p><strong>対処の選択肢が最初から2つに絞られているところが、 この脆弱性の特徴である</strong>（出典2・3。整理は本記録）〈重要〉。 <strong>勧告が示す推奨は 「代替を見つける」か 「インスタンスへのアクセスを信頼できる利用者に限定する」の 2つだけで、修正版の提供は明確に否定されている</strong> （出典2・3。訳は本記録）〈重要〉—— <strong>「このプロジェクトは退役しているため、 この問題を修正したバージョンを公開する予定はない」。</strong> <strong>影響範囲は全バージョンであり、 上げられる版も下げられる版も無い</strong>（出典2・3）〈重要〉。 <strong>本記録が実務の論点として挙げるのは、 CVSS 9.8 という評点の読み方である</strong>（本記録の評価）〈重要〉—— <strong>9.8 の内訳は AV:N（ネットワークから到達可能）・ AC:L（条件が容易）・PR:N（特権不要）・UI:N（利用者の操作不要）で、 これは「到達できれば誰でも通る」という評価である</strong> （出典2）。 <strong>逆に言えば、到達できなければこの評点の前提は成り立たない—— 勧告の2つ目の推奨（アクセスの限定）は、 そこを突いた助言である</strong>（本記録の評価）〈重要〉。 <strong>悪用の有無は勧告に記載がない</strong>（出典1・3）〈未確定1〉。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（3件）">公表・報道からわかったこと（3件）</a></li><li><a href="#s9" title="事案の詳細">事案の詳細</a></li><li><a href="#s10" title="経過">経過</a></li><li><a href="#s11" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s12" title="波及の構造">波及の構造</a></li><li><a href="#s13" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s14" title="対応の評価">対応の評価</a></li><li><a href="#s15" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s16" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s17" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s18" title="出典">出典</a></li><li><a href="#s19" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s20" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>9</span></div><ul><li><span class=ui>悪用の有無（勧告・CVE レコードのいずれも触れていない）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>認可の回避が成立する具体的な条件・エンドポイント・要求の形</span><span class="b rsn">意図的に非開示</span></li><li><span class=ui>Apache Submarine を運用している組織の数・業種・地域</span><span class="b rsn">公表されていない</span></li><li><span class=ui>外部から到達できる位置にあるインスタンスの数</span><span class="b rsn">探索したが未発見</span></li><li><span class=ui>概念実証コードの存在・公開の有無</span><span class="b rsn">公表されていない</span></li><li><span class=ui>Apache Submarine が退役した正確な時期（Apache Attic への移管日）</span><span class="b rsn">検証できない</span></li><li><span class=ui>勧告が出る前に ASF から利用者へ個別に通知されたかどうか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>CISA KEV への収載の有無（本記録は確認していない）</span><span class="b rsn">探索したが未発見</span></li><li><span class=ui>推奨される移行先（勧告は「代替を見つける」としか書いていない）</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Apache Software Foundation（ASF）</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Apache Submarine（退役したプロジェクト）</span><span class="b role">悪用された資産の保有者</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Gjoko Krstic（発見者）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVSS v3.1 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9.8<span class=fu>点</span></div><div class=fn>**NVD に掲載された評点である**（出典2）〈重要〉—— **ベクトルは AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H。** **内訳の意味**（本記録の整理）〈重要〉—— **AV:N（ネットワークから到達可能）、 AC:L（悪用の条件が容易）、 PR:N（特権不要）、UI:N（利用者の操作不要）、 S:U（影響は当該コンポーネント内に留まる）、 C:H/I:H/A:H（機密性・完全性・可用性のすべてに高い影響）。** **値の性質は、金額でも期間でもないため 「事象の件数」の欄を借りて記録した—— これは評点であって件数ではない**（本記録の明示）〈重要〉—— **集計に足してはならない。** **本記録はこの値を優先順位にそのまま使わない** （本記録の方針）〈重要〉—— **AV:N という前提は、インスタンスが ネットワークから到達できる位置にある場合に成り立つ。** **なお一部の脆弱性情報サイトは 「採点は分析待ち」と表示しており、 評点の掲載状況はサイトによって異なる**〈齟齬3〉。</div></div><div class=fig><div class=fh><span class=fl>影響を受ける Apache Submarine のバージョン範囲</span><span class="b conf">最少</span><span class="b org">公表値</span></div><div class=fv>0<span class=fu>版（下限）</span></div><div class=fn>**勧告および CVE レコードは「全バージョン（all versions）」と しており、影響範囲に上限が無い**（出典2・3）〈重要〉—— **CVE レコードの記載は Maven パッケージ `org.apache.submarine:server-core` の `[0,*]`（バージョン 0 から上限なし）である**（出典2）。 **本記録は値に下限の 0 を置き、確度を min（少なくとも）とした** （本記録の整理）〈重要〉—— **これは「版の数」を表す値ではなく、 「下限が 0 で上限が無い」ことを示すための記録である。** **実務上の意味は、上げられる版も下げられる版も無いということである** 〈重要〉。</div></div><div class=fig><div class=fh><span class=fl>勧告の公表から本記録が収集した報道までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>10<span class=fu>日</span></div><div class=fn>**本記録が算出した**（出典1・3 の日時から）〈重要〉—— **2026年11月27日の oss-security 投稿から 12月7日の The Hacker News の記事までで10日である。** **本記録がこの値を記録するのは、 退役プロジェクトの脆弱性が広く伝わるまでの遅れを示すためである** （本記録の評価）〈重要〉—— **保守されている製品であれば ベンダーの告知・配布経路・自動更新が同時に動くが、 退役したプロジェクトには知らせる経路が無い。** **この10日は報道までの遅れであって、 利用者が気づくまでの遅れではない**（本記録の明示）〈重要〉—— **後者は測れない**〈未確定3〉。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**公表されているのは、脆弱性の種別（認証不備）と 影響（API の認可ルールを回避できる）だけである** （出典2・3。整理は本記録）〈重要〉—— **悪用の具体的な手順、成立する条件、 回避後に何ができるかの範囲はいずれも公表されていない** 〈未確定2〉。 **本件は特定の侵害事例ではなく脆弱性の公表であるため、 以下は「悪用されるとしたらどの段階に当たるか」の 整理であって、観測された攻撃ではない** （本記録の明示）〈重要〉。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**ネットワーク越しに Apache Submarine の API へ到達し、 認可ルールを回避して本来許されない操作を行える** （出典2・3。整理は本記録）〈重要〉—— **これは勧告が示す影響であり、 観測された攻撃の記述ではない**（本記録の明示）。 **成立する条件・要求の形は公表されていない**〈未確定2〉。</div><div class=fn>根拠: **CVE レコードの説明文**（出典2。原文英語）—— **「This issue affects Apache Submarine: all versions. Authorization rules on the API can be bypassed.」** **訳は「本問題は Apache Submarine の全バージョンに影響する。 API 上の認可ルールを回避できる」**（訳は本記録）。 **CVSS のベクトル AV:N/AC:L/PR:N/UI:N が 「ネットワークから、容易に、特権なく、 利用者の操作なしに」という条件を示している** （出典2。整理は本記録）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>勧告の投稿から CVE レコードの公表まで</div><div class=mv>約1時間14分（2026年11月27日 13:32:52 UTC → 14:46:58 UTC）</div><div class=fn>**本記録が算出した**（出典2・3 の日時から）〈重要〉—— **oss-security への投稿、CVE レコードの公表、 NVD への掲載（15:17 UTC）が いずれも同日の2時間以内に揃っている。** **本記録の評価では、これは望ましい形である** （本記録の評価）〈重要〉—— **修正版が無い脆弱性では、 利用者が取れる手は「知ること」から始まる。** **メーリングリスト・CVE・NVD の3つが同時に出れば、 どの経路を見ている利用者にも届く。**</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**ASF は、脆弱性の種別・影響範囲・ 修正版を出さない方針・推奨される対応を公表した一方、 認可の回避が成立する具体的な条件・経路は公表しなかった** （出典2・3。整理は本記録）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **捨てたのは、利用者が自ら悪用の有無を確かめる手がかりである** （本記録の評価）〈重要〉—— **回避の条件が分からなければ、 自組織のアクセスログを見ても 何を探せばよいか分からない。** **本件には検知の指標（IoC）も概念実証も示されていない** 〈未確定5〉。 **得たものは、修正の無い状態で手順が広まることの抑制である** （本記録の推定）。</div></li><li><div class=ui>**ASF は、退役したプロジェクトについて 発見された脆弱性を CVE として採番し、 公開の場（oss-security・CVE・NVD）で公表した** （出典2・3）〈重要〉—— **退役を理由に公表を省くという選択を取らなかった。**</div><div class=fn><b>トレードオフ:</b> **捨てたのは、退役したプロジェクトに関する 作業負担の回避である**（本記録の評価）〈重要〉—— **ボランティアの非営利団体が、 修正を出さないプロジェクトについて 採番・勧告・説明の作業を行っている。** **得たものは、利用者が状況を知れることである**〈重要〉—— **公表されなければ、 Apache Submarine を運用している組織は 認可の回避が可能であることを知らないまま 運用を続けることになる。**</div></li></ul></div>
+<section id="s6"><h2>API の認可ルールを回避できる。影響は全バージョンで、修正版は出ない<span class="b slot">原因・手口</span><span class=srcs>出典 [1] [2] [3]</span></h2><p><strong>勧告と CVE レコードが示す内容はこうである</strong>（出典2・3。整理は本記録）〈重要〉。</p>
+<table>
+<thead>
+<tr>
+<th>項目</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>識別子</strong></td>
+<td><strong>CVE-2026-129817</strong>（出典2）</td>
+</tr>
+<tr>
+<td><strong>種別</strong></td>
+<td><strong>Improper Authentication（認証不備）／CWE-287</strong>（出典2）</td>
+</tr>
+<tr>
+<td><strong>影響</strong></td>
+<td><strong>API の認可ルールを回避できる</strong>（出典2・3）</td>
+</tr>
+<tr>
+<td><strong>影響バージョン</strong></td>
+<td><strong>Apache Submarine の全バージョン</strong>（出典2・3）</td>
+</tr>
+<tr>
+<td><strong>パッケージ</strong></td>
+<td><strong>Maven <code>org.apache.submarine:server-core</code>、範囲 <code>[0,*]</code></strong>（出典2）</td>
+</tr>
+<tr>
+<td><strong>CVSS v3.1</strong></td>
+<td><strong>9.8（Critical）／AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</strong>（出典2）</td>
+</tr>
+<tr>
+<td><strong>修正版</strong></td>
+<td><strong>提供されない（プロジェクトが退役しているため）</strong>（出典2・3）</td>
+</tr>
+<tr>
+<td><strong>発見者</strong></td>
+<td><strong>Gjoko Krstic</strong>（出典2・3）</td>
+</tr>
+</tbody>
+</table>
+<p><strong>CVE レコードの説明文の原文はこうである</strong>（出典2。原文英語）〈重要〉。</p>
+<blockquote>
+<p>** UNSUPPORTED WHEN ASSIGNED ** Improper Authentication vulnerability in Apache Submarine. This issue affects Apache Submarine: all versions. Authorization rules on the API can be bypassed. As this project is retired, we do not plan to release a version that fixes this issue. Users are recommended to find an alternative or restrict access to the instance to trusted users. NOTE: This vulnerability only affects products that are no longer supported by the maintainer.</p>
+</blockquote>
+<p><strong>訳はこうである</strong>（訳は本記録）〈重要〉—— <strong>「</strong> 割り当て時点で非サポート ** Apache Submarine における認証不備の脆弱性。本問題は Apache Submarine の全バージョンに影響する。API 上の認可ルールを回避できる。このプロジェクトは退役しているため、本問題を修正したバージョンを公開する予定はない。利用者には、代替を見つけるか、インスタンスへのアクセスを信頼できる利用者に限定することを推奨する。注: 本脆弱性は、保守者がすでにサポートしていない製品にのみ影響する。」**</p>
+<p><strong>公表されていないものを明示しておく</strong>（本記録の整理）〈重要〉—— <strong>①回避の具体的な条件・経路（どのエンドポイントで、どういう要求を送ると認可が通るのか）は記載されていない</strong>〈未確定2〉。<strong>②概念実証コードの存在・公開の有無も記載されていない</strong>〈未確定5〉。<strong>③悪用の有無についても勧告は触れていない</strong>（出典1・3）〈未確定1〉。</p></section>
+<section id="s7"><h2>推奨は「代替へ移る」か「到達できる者を絞る」の2つだけ<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [2] [3]</span></h2><p><strong>勧告が示す推奨はこの2つである</strong>（出典2・3。訳は本記録）〈重要〉—— <strong>「利用者には、代替を見つけるか、インスタンスへのアクセスを信頼できる利用者に限定することを推奨する」。</strong></p>
+<p><strong>本記録はこれを実務の手順に開く</strong>（本記録の評価）〈重要〉—— <strong>以下は勧告の内容ではなく本記録の整理である。</strong></p>
+<table>
+<thead>
+<tr>
+<th>手</th>
+<th>内容</th>
+<th>効き方</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>①該当の判定</strong></td>
+<td><strong><code>org.apache.submarine:server-core</code> を依存に持つものを、ビルドの依存グラフとコンテナイメージの双方で探す</strong></td>
+<td><strong>以降のすべての前提</strong></td>
+</tr>
+<tr>
+<td><strong>②露出の確認</strong></td>
+<td><strong>インスタンスが外部から到達できる位置にあるかを、社外のネットワークから実際に試して確かめる</strong></td>
+<td><strong>CVSS 9.8 の前提（AV:N）が成り立つかの判定</strong></td>
+</tr>
+<tr>
+<td><strong>③到達の限定</strong></td>
+<td><strong>到達できるものを、認証付きのリバースプロキシ・VPN・アクセス元 IP の制限の内側へ移す</strong></td>
+<td><strong>勧告の推奨2 に相当</strong></td>
+</tr>
+<tr>
+<td><strong>④移行の計画</strong></td>
+<td><strong>保守されている代替の機械学習基盤へ移す。期限を決める</strong></td>
+<td><strong>勧告の推奨1 に相当。恒久策</strong></td>
+</tr>
+<tr>
+<td><strong>⑤記録</strong></td>
+<td><strong>移行が終わるまで「修正の無い既知の重大な脆弱性を抱えたまま運用している」とリスク台帳に残す</strong></td>
+<td><strong>判断を経営の側に置く</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>本記録が強調するのは②である</strong>（本記録の評価）〈重要〉—— <strong>CVSS 9.8 の内訳は AV:N（ネットワークから到達可能）・AC:L（容易）・PR:N（特権不要）・UI:N（操作不要）であり、「到達できれば誰でも通る」という評価である</strong>（出典2）。<strong>到達できなければ、この評点の前提が成り立たない——勧告の推奨2 はそこを突いている。</strong></p>
+<p><strong>ただし③には限界がある</strong>（本記録の留保）〈重要〉—— <strong>「信頼できる利用者に限定する」は、内部の利用者からの悪用を防がない。</strong> <strong>API の認可ルールが回避できるということは、到達できた者は本来の権限を越えられるということである</strong>（出典2・3）〈重要〉—— <strong>多数の利用者が使う社内の機械学習基盤であれば、到達を社内に限っても権限分離は成り立たない。</strong> <strong>この場合、③は時間稼ぎであって解決ではない。</strong></p>
+<p><strong>④については、移行先の選定基準を本記録は示さない</strong>（本記録の明示）〈重要〉—— <strong>勧告も「代替を見つける」としか書いていない</strong>（出典2・3）。</p></section>
+<section id="s8"><h2>「修正版が出ない脆弱性」には、パッチ管理の運用が効かない<span class="b slot">評価・解釈</span><span class=srcs>出典 [2] [3]</span></h2><p><strong>以下は本記録の評価であり、公表された事実ではない</strong>（本記録の明示）〈重要〉。</p>
+<p><strong>本件の形を、運用の側から整理する</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>多くの組織の脆弱性対応は、「①脆弱性情報を受け取る → ②該当を判定する → ③修正を適用する」という流れで組まれている。</strong> <strong>本件では③が存在しない</strong>（出典2・3）〈重要〉—— <strong>「このプロジェクトは退役しているため、本問題を修正したバージョンを公開する予定はない」。</strong></p>
+<p><strong>さらに①にも穴がある</strong>（本記録の評価）〈重要〉—— <strong>保守されている製品の脆弱性は、ベンダーの告知・配布経路・自動更新・依存関係の走査ツールのいずれかで伝わる。</strong> <strong>退役したプロジェクトには、ベンダーの告知と配布経路が無い。</strong> <strong>本件の勧告は oss-security メーリングリストとCVE データベースにしか出ていない</strong>（出典2・3）〈重要〉—— <strong>これを見ていなければ、知る経路が無い。</strong></p>
+<p><strong>本記録が実務の論点として挙げるのは3点である</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>①保守の有無を資産台帳の属性として持つか。</strong> <strong>「バージョン」だけを持っていると、退役は台帳に現れない——版は変わらないまま、保守だけが終わる。</strong> <strong>本件の退役の時期について、2024年7月に Apache Attic へ移管されたと伝える報道があるが</strong>〈齟齬1〉、<strong>本記録はこれを確認していない。</strong> <strong>仮にそうであれば、退役から脆弱性公表までに2年以上が経っていることになる——その間、台帳に「保守されていない」と書かれていたかが分かれ目になる。</strong></p>
+<p><strong>②CVSS の評点をそのまま優先順位に使わない。</strong> <strong>本件の 9.8 は AV:N（ネットワークから到達可能）を前提にしている</strong>（出典2）〈重要〉—— <strong>社内の閉じたネットワークにあるインスタンスではこの前提が成り立たない。</strong> <strong>一方、露出しているインスタンスでは9.8 は正確な評価である。</strong> <strong>同じ CVE が、環境によって最優先と後回しの両方になる。</strong></p>
+<p><strong>③「到達の限定」が権限分離の代わりにならない場合を見分ける。</strong> <strong>本件は認可の回避であるから、到達できた者は本来の権限を越えられる</strong>（出典2・3）〈重要〉—— <strong>利用者が多い社内基盤では、到達を社内に限っても意味が薄い。</strong> <strong>利用者が数人の実験環境であれば、到達の限定はそれなりに効く。</strong> <strong>この違いは CVSS には現れない。</strong></p></section>
+<div class="blk " id="s9"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>ログの有無</th><td>**ログに関する記載は無い**（出典2・3。確認は本記録）〈重要〉—— **本件は脆弱性の公表であり、特定の侵害事例ではないため、 調査対象となるログが存在しない。** **ただし本記録が利用者側の観点として挙げる点が1つある** （本記録の評価）〈重要〉—— **認可の回避が成立した場合、 「権限の無い要求が成功した」という形で アクセスログに残る可能性がある。** **API の要求元・エンドポイント・応答の状態コードを 記録していなければ、 悪用があったかを後から判定できない。** **回避の具体的な条件が公表されていないため**〈未確定2〉、 **何を探せばよいかの手がかりも無い**（本記録の整理）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s10"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年11月27日 13:32:52 UTC（ASF が oss-security メーリングリストへ勧告を投稿）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**ASF の Arnout Engelen が oss-security メーリングリストへ 勧告を投稿した**（出典3）〈重要〉—— **件名は「CVE-2026-129817: Apache Submarine: API authentication can be bypassed」、 重大度は Critical と記されている**（出典3）。 **種別は Improper Authentication、 影響は Apache Submarine の全バージョン、 API の認可ルールを回避できるとされている**（出典3）。 **プロジェクトは退役しており修正版を提供する予定はなく、 推奨は代替製品への移行またはインスタンスへのアクセスを 信頼できる利用者に限定することである**（出典3）。 **発見者は Gjoko Krstic とされている**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年11月27日 14:46:58 UTC（CVE レコードの公表）</td><td class=nowrap><span class="b kind">公表</span></td><td>**CVE-2026-129817 のレコードが公表された**（出典2）〈重要〉—— **CVE レコードの JSON に記載された時刻である。** **説明文は 「** UNSUPPORTED WHEN ASSIGNED ** Improper Authentication vulnerability in Apache Submarine.」で始まり、 「This issue affects Apache Submarine: all versions. Authorization rules on the API can be bypassed.」 「As this project is retired, we do not plan to release a version that fixes this issue.」 「Users are recommended to find an alternative or restrict access to the instance to trusted users.」 「NOTE: This vulnerability only affects products that are no longer supported by the maintainer.」と続く** （出典2。原文英語）〈重要〉。</td></tr><tr><td class="sm nowrap tw">2026年11月27日 15:17 UTC（NVD への掲載）</td><td class=nowrap><span class="b kind">公表</span></td><td>**NVD に掲載された**（出典2）〈重要〉—— **CVSS v3.1 基本値 9.8（Critical）、 ベクトル AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H、 CWE-287（Improper Authentication）。** **影響を受けるパッケージは Maven の `org.apache.submarine:server-core`、 範囲は全バージョン（`[0,*]`）とされている**（出典2）。 **なお一部の脆弱性情報サイトは 「重大度の採点は分析待ち」と表示しており、 評点の掲載状況はサイトによって異なる**〈齟齬3〉。</td></tr><tr><td class="sm nowrap tw">2026年12月7日 14:42 JST（UTC 05:42。The Hacker News が報じる）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**The Hacker News が本脆弱性を報じた**（出典1）〈重要〉—— **「Apache は、機械学習の end-to-end プラットフォームである Submarine における、API のアクセス制限を 迂回できる重大な未修正の欠陥の詳細を公表した」** （出典1。訳は本記録）。 **CVSS 9.8、認証不備の事例、 API の認可ルールが回避されうることを伝えている**（出典1）。 **本記録が起点とした記事であり、 収集時に本文の取得が途中で失敗している** （`content_source: fetch_failed`）〈重要〉—— **本記録は CVE レコードと勧告で内容を補った。**</td></tr><tr><td class="sm nowrap tw">2026年12月7日（本記録の作成）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録が一次資料の裏取りを行った**（本記録の明示）〈重要〉—— **①CVE レコードの内容（説明文の原文・CVSS・ベクトル・CWE・ 影響パッケージ・公表日時・参照リンク・発見者）を OpenCVE の表示で取得して確認した。** **②oss-security の該当投稿 （`http://www.openwall.com/lists/oss-security/2026/11/27/9`）を 取得し、件名・差出人・日時・重大度・本文の要点を確認した。** **③`https://lists.apache.org/thread/submarine-security` は 存在せず、Pony Mail の空のページが返った （確認は本記録・2026年12月7日）**〈齟齬4〉—— **勧告の正しいスレッド URL は `https://lists.apache.org/thread.html/y4n0wx1lt849s9nrq6ylc4vf5hn38dgq` であり、 これは CVE レコードの参照リンクから判明した。**</td></tr></tbody></table></div></div>
+<div id="s11"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">裏取りできていない</span><span class=ui>Apache Submarine が退役した時期を本記録は確認していない</span><div class=sm>勧告および CVE レコードは「このプロジェクトは退役している （As this project is retired）」とするだけで、 退役の時期を示していない（出典2・3）。 検索で確認した報道の中には 「プロジェクトが2024年7月に Apache Attic へ移管されたため、 Apache Software Foundation はパッチを公開しない」と 伝えるものがあったが、本記録はこの日付を Apache Attic 側の記録で確認していない （本記録の明示・2026年12月7日）。 本記録はこの日付を timeline に置かず、 unknowns に残した。 なお、仮に2024年7月であれば、 退役から脆弱性公表までに2年以上が経っていたことになり、 「退役を把握していたか」が利用者側の分かれ目になる。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>発見者と公表者を混同する報道がある</span><div class=sm>CVE レコードは発見者（finder）を Gjoko Krstic としている（出典2）。 oss-security への投稿を行ったのは Apache Software Foundation の Arnout Engelen である（出典3）。 検索で確認した報道の中には 「Arnout Engelen が CVE-2026-129817 を報告した」と 書くものがあり、発見者と公表者が混同されている。 本記録は CVE レコードの記載に従い、 Gjoko Krstic を発見者（discoverer）として orgs に置いた（本記録の整理）。 Engelen は ASF 側の公表者であり、 orgs には ASF として記録した。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>CVSS 9.8 の掲載状況が脆弱性情報サイトによって異なる</span><div class=sm>本記録が確認した CVE レコードの表示（出典2）には CVSS v3.1 の基本値 9.8（Critical）と ベクトル AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H が 記載されており、NVD の掲載日時も 2026年11月27日 15:17 UTC として示されている。 一方、検索で確認した別の脆弱性情報サイト（strix.ai）は 「CVE-2026-129817 の重大度の採点は分析待ち」と 表示していた。 また報道は一致して 9.8 を伝えているが、 ある記事はこれを「報道が伝える値であり CVE レコードで確認されたものではない」とも書いていた。 本記録は CVE レコードの表示（出典2）を確認した上で 9.8 を採ったが、サイトによって掲載状況が異なることを 記録しておく（本記録の明示）。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>勧告のスレッド URL の推測が外れ、正しい URL は CVE レコードから得た</span><div class=sm>本記録は最初に `https://lists.apache.org/thread/submarine-security` を取得したが、 これは存在せず Pony Mail の空のページが返った （確認は本記録・2026年12月7日）。 勧告の正しいスレッド URL は `https://lists.apache.org/thread.html/y4n0wx1lt849s9nrq6ylc4vf5hn38dgq` であり、 これは CVE レコードの参照リンク（出典2）から判明した。 本記録は代わりに openwall の oss-security アーカイブ （`http://www.openwall.com/lists/oss-security/2026/11/27/9`）を 取得して勧告の内容を確認した（出典3）。 なお出典3 の取得時、応答は 「原文全文はそのまま転載できない」として要点のみを返したため、 本記録が引用した勧告の文言は CVE レコードの説明文（出典2）に 依拠している（本記録の明示）。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>起点とした報道記事の本文を本記録は完全に取得していない</span><div class=sm>本記録が起点とした The Hacker News の記事（出典1）は、 収集時に本文の取得が途中で失敗している （記事ファイルの `content_source` が `fetch_failed`）。 本記録に残っているのは冒頭の数文のみで、 記事全体の内容は確認していない。 そのため本記録は、記事が伝える内容 （Apache Submarine が end-to-end の機械学習プラットフォームであること、 CVE-2026-129817 が CVSS 9.8 であること、 認証不備の事例であること、 API の認可ルールが回避されうること）を 冒頭部分から取り、 それ以外の事実はすべて CVE レコード（出典2）と oss-security の勧告（出典3）で裏取りした （本記録の明示）。 記事が伝える追加の情報（悪用の有無への言及など）が あった可能性は否定できない。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s12"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>ネットワークから API へ到達でき、認可を越えられる。修正版は出ない</div><div class=svgwrap><svg viewBox="0 0 182 784" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,48.0 C91.0,48.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C91.0,126.0 91.0,204.0 16,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,204.0 C91.0,204.0 91.0,282.0 16,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,360.0 C91.0,360.0 91.0,282.0 16,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,282.0 C91.0,282.0 91.0,438.0 16,438.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,282.0 C91.0,282.0 91.0,516.0 16,516.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,48.0 C91.0,48.0 91.0,438.0 16,438.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,594.0 C91.0,594.0 91.0,665.0 16,665.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,594.0 C91.0,594.0 91.0,736.0 16,736.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,736.0 C91.0,736.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,736.0 C91.0,736.0 91.0,282.0 16,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ネットワーク上の攻撃者（</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">特権不要・利用者の操作不</text><text x="91.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">要。CVSS の PR…</text><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Apache Subma</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">rine の API（ネ</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ットワークから到達可能…</text><rect x="16" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">API の認可ルール（C</text><text x="91.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">VE-2026-1298</text><text x="91.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">17 で回避できる。C…</text><rect x="16" y="250.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Apache Subma</text><text x="91.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">rine（機械学習プラッ</text><text x="91.0" y="300.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">トフォーム。影響は全バ…</text><rect x="16" y="328.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Maven パッケージ </text><text x="91.0" y="364.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">org.apache.s</text><text x="91.0" y="378.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ubmarine:se…</text><rect x="16" y="406.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="428.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">基盤上の資産（モデル・デ</text><text x="91.0" y="442.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ータ・ジョブ。到達範囲は</text><text x="91.0" y="456.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公表されていない）</text><rect x="16" y="484.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="506.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">基盤を共用する利用者（権</text><text x="91.0" y="520.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">限を分けている場合、回避</text><text x="91.0" y="534.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">は分離を越える）</text><rect x="16" y="562.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="584.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Apache Softw</text><text x="91.0" y="598.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">are Foundati</text><text x="91.0" y="612.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">on（2026年11月…</text><rect x="16" y="640.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="662.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正版（提供されない。プ</text><text x="91.0" y="676.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ロジェクトは退役）</text><rect x="16" y="704.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="726.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">推奨される2つの対応（代</text><text x="91.0" y="740.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">替への移行／アクセスを信</text><text x="91.0" y="754.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">頼できる利用者に限定）</text></svg></div><div class=fn>CVE レコード（出典2）と oss-security の勧告（出典3）から、 本記録が整理した図である。 **本記録はこの2つを取得して内容を確認した （2026年12月7日）。** **実線は勧告・CVE レコードに記載がある関係、 点線は記載が無い関係（悪用の実例・回避の具体的な経路）である** 〈未確定1〉〈未確定2〉〈重要〉—— **本件は特定の侵害事例ではなく脆弱性の公表であるため、 この図は「悪用されるとしたらどう届くか」の整理であって 観測された攻撃経路ではない**（本記録の明示）。</div></div></div>
+<div class="blk " id="s13"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典2・3。確認は本記録） 〈未確定2〉〈重要〉—— **本件は脆弱性の公表であり、 悪用の痕跡や検知の指標（IoC）は示されていない。** **本記録の評価では、認可の回避は 「権限の無い要求が成功した」という形で API のアクセスログに残りうる**（本記録の評価）〈重要〉—— **ただし回避の具体的な条件が公表されていないため、 何を探すべきかの手がかりが無い。** **したがって自組織で「悪用されていないか」を 確かめる方法も示されていない。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>Apache Submarine のインスタンスを、 ネットワークから到達できない位置へ移す （VPN・認証付きリバースプロキシ・アクセス元 IP の制限の内側）。<span class=sm>　**勧告が示す推奨2 に相当する**（出典2・3）〈重要〉—— **「インスタンスへのアクセスを 信頼できる利用者に限定することを推奨する」。** **本記録の評価では、これは CVSS 9.8 の前提 （AV:N＝ネットワークから到達可能）を崩す手である** （出典2）〈重要〉。 **限界がある**〈重要〉—— **本件は認可の回避であるから、 到達できた者は本来の権限を越えられる。** **利用者が多い社内基盤では、 到達を社内に限っても権限分離は成り立たない—— その場合これは時間稼ぎであって解決ではない** （本記録の評価）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>保守されている代替の機械学習基盤へ移行する。<span class=sm>　**勧告が示す推奨1 に相当する**（出典2・3）〈重要〉—— **「代替を見つけることを推奨する」。** **これが唯一の恒久策である—— 修正版は提供されないため、 全バージョンが影響を受ける状態が永続する** （出典2・3）〈重要〉。 **副作用——移行には時間と費用がかかり、 機械学習基盤の場合は 学習の設定・成果物・運用手順の移し替えを伴う** （本記録の留保）。 **勧告は移行先を示していない**〈未確定9〉。</span></div><div class=ctl><span class="b eff">復旧を早められた</span>資産台帳に「保守されているか」を属性として持ち、 退役したプロジェクトを運用から外す期限を決める。<span class=sm>　**本記録の評価である**〈重要〉—— **本件のような脆弱性は、 公表された時点では対処の選択肢が2つしかない** （出典2・3）。 **公表より前に「保守されていない」と 台帳に書かれていれば、移行の判断を 脆弱性の公表と切り離して行える** （本記録の評価）〈重要〉—— **これは脆弱性を防ぐ対策ではなく、 「対処できない脆弱性」に遭う確率を下げる対策である。**</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s14"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**ASF は、脆弱性の種別・影響範囲・ 修正版を出さない方針・推奨される対応を公表した一方、 認可の回避が成立する具体的な条件・経路は公表しなかった** （出典2・3。整理は本記録）〈重要〉。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>**本記録の評価である**（本記録の明示）〈重要〉—— **部分的に機能したとしたのは、 対処に必要なものは揃っているが、 確認に必要なものが無いからである。** **①揃っているもの——影響範囲（全バージョン）、 修正版が出ないという明言、 取るべき2つの対応**（出典2・3）〈重要〉—— **特に「修正版は出ない」を明記したことは重要である。** **これが曖昧だと、利用者は待つという選択を取りうる。** **②揃っていないもの——悪用の有無**〈未確定1〉、 **回避の条件**〈未確定2〉、 **検知の指標**〈未確定5〉。 **したがって利用者は「移行するか隔離するか」は決められるが、 「すでに悪用されていないか」は確かめられない。** **留保——悪用の手順を公開しない判断には 合理性がある。** **本記録はこの評価を、 非開示を責めるものではなく 「確認の手段が無い」という事実の記録として置く。**</td></tr><tr><td>**ASF は、退役したプロジェクトについて 発見された脆弱性を CVE として採番し、 公開の場（oss-security・CVE・NVD）で公表した** （出典2・3）〈重要〉—— **退役を理由に公表を省くという選択を取らなかった。**</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録の評価である**（本記録の明示）〈重要〉—— **機能したとしたのは、 修正を提供できない立場であっても 公表という形で利用者に判断材料を渡しているからである** （出典2・3）〈重要〉。 **さらに2点を評価する**〈重要〉—— **①「修正版は出ない」を曖昧にしなかったこと。** **「検討中」「将来のリリースで」という書き方であれば、 利用者は待つ選択を取りうる。** **②oss-security・CVE・NVD の3つに 2時間以内で揃えたこと**（出典2・3）—— **退役したプロジェクトには配布経路も ベンダーの告知も無いため、 公開のデータベースが唯一の伝達経路になる。** **留保——この公表がどれだけの利用者に届いたかは 測れない**〈未確定3〉〈未確定4〉。</td></tr></tbody></table></div></div>
+<div id="s15"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>資産台帳に「バージョン」だけでなく「保守されているか」を持つ。 版は変わらないまま、保守だけが終わる。</div><div class=lw>**本件は、脆弱性が公表された時点で 対処の選択肢が2つしかない形になっている** （出典2・3）〈重要〉—— **「代替を見つける」か「アクセスを限定する」。** **修正版は提供されない。** **本記録の評価では、この状況を避けられる唯一の時点は 脆弱性の公表より前である—— プロジェクトが退役した時点で移行を始めていれば、 公表の日に慌てることはない。** **退役の時期について、2024年7月に Apache Attic へ 移管されたと伝える報道があるが**〈齟齬1〉、 **本記録はこれを確認していない。** **仮にそうであれば、退役から公表までに 2年以上が経っていたことになる。**</div><div class=la><b>取るべき行動</b> **ソフトウェア資産台帳に 「上流の保守状態」を属性として追加する**〈重要〉—— **①保守中／保守終了予定あり／保守終了、 ②保守終了が判明した日、 ③運用から外す期限。** **オープンソースについては、 Apache Attic・アーカイブされた GitHub リポジトリ・ 最終リリースからの経過年数を 四半期に1回確認する担当を決める。** **「保守終了」と記録した時点で、 移行の予算と期限を経営の議題に上げる—— 脆弱性の公表を待たない。**</div></li><li><div class=lp>CVSS の評点をそのまま優先順位に使わない。 9.8 の前提が自組織で成り立っているかを確かめる。</div><div class=lw>**本件の CVSS 9.8 の内訳は AV:N（ネットワークから到達可能）・AC:L（容易）・ PR:N（特権不要）・UI:N（利用者の操作不要）である** （出典2）〈重要〉—— **「到達できれば誰でも通る」という評価である。** **本記録の評価では、 社内の閉じたネットワークにあるインスタンスでは AV:N という前提が成り立たない—— 同じ CVE が、環境によって最優先と後回しの 両方になりうる。** **逆に、露出しているインスタンスでは 9.8 は正確な評価である。**</div><div class=la><b>取るべき行動</b> **脆弱性の優先順位付けの手順に、 評点の前提を自組織で検証する段を入れる**〈重要〉—— **①AV:N の脆弱性については、 該当する資産が外部から到達できるかを実際に試して確かめる、 ②PR:N／UI:N の脆弱性については、 前段に認証を置いているかを確認する、 ③検証の結果を評点とは別の欄に記録する。** **これを行わないと、 露出していない 9.8 に時間を使って 露出している 7.5 を後回しにすることになる。**</div></li><li><div class=lp>「アクセスの限定」が権限分離の代わりになるかを、 脆弱性の種類で見分ける。認可の回避には効きが薄い。</div><div class=lw>**本件は認可の回避である**（出典2・3）〈重要〉—— **「API 上の認可ルールを回避できる」。** **本記録の評価では、これは 「到達できた者が本来の権限を越えられる」という意味である—— したがって到達を社内に限っても、 利用者が多い基盤では権限分離が成り立たない。** **勧告の推奨2（信頼できる利用者に限定する）は** （出典2・3）、 **利用者が数人の実験環境であれば効くが、 全社の機械学習基盤であれば時間稼ぎにしかならない。** **この違いは CVSS には現れない。**</div><div class=la><b>取るべき行動</b> **「隔離で済ませる」判断をする前に、 ①その基盤に到達できる利用者の数、 ②利用者の間で分けている権限の内容 （他人のモデル・データ・ジョブを見られてよいか）、 を確認する**〈重要〉—— **②で分けている権限があり、 かつ脆弱性が認可の回避であれば、 隔離は恒久策にならない。** **その場合は移行の期限を短く設定し、 移行までの間は利用者を絞る。**</div></li><li><div class=lp>退役したソフトウェアの脆弱性は、通知の経路が細い。 見るべき情報源を決めて担当を置く。</div><div class=lw>**本件の勧告は oss-security メーリングリストと CVE／NVD にしか出ていない**（出典2・3）〈重要〉—— **退役したプロジェクトには ベンダーの告知・配布経路・自動更新が無い。** **本記録が収集した報道は12月7日で、 勧告の10日後である**（出典1・3）〈重要〉—— **これは報道までの遅れであり、 利用者が気づくまでの遅れはさらに長い可能性がある** 〈未確定3〉。 **本記録の評価では、 「依存関係の走査ツールに出るから大丈夫」という 前提も確かではない—— 退役したパッケージが 各ツールの対象に含まれているかは別の問題である。**</div><div class=la><b>取るべき行動</b> **①自組織が使っているオープンソースのうち 上流が退役・アーカイブされたものを一覧にする、 ②それらについて、脆弱性情報の入手経路を 明示的に決める（CVE／NVD の定期確認、 oss-security の購読、該当パッケージ名での検索の自動化）、 ③依存関係の走査ツールが そのパッケージを対象に含んでいるかを確認する**〈重要〉—— **③で含まれていないものは、 ①②の手動の経路しか無いということである。**</div></li></ul></div></div>
+<div id="s16"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>`org.apache.submarine:server-core` を依存に持つものを、 ビルドの依存グラフとコンテナイメージの両方で探す。</div><div class=lw>**CVE レコードは影響を受けるパッケージを Maven の `org.apache.submarine:server-core`、 範囲を全バージョン（`[0,*]`）としている** （出典2）〈重要〉—— **版で絞れないため、 「このパッケージがあるか」だけが判定の基準になる。** **本記録の評価では、直接の依存として 書かれていない場合が問題になる—— 推移的な依存として引き込まれている場合や、 既存のコンテナイメージに同梱されている場合は ソースコードの検索では見つからない。**</div><div class=la><b>取るべき行動</b> **①ビルドツールの依存グラフを出力して `org.apache.submarine` を検索する （Maven なら `dependency:tree`、 Gradle なら `dependencies`）、 ②稼働中のコンテナイメージの中の JAR を一覧にして 同じ名前を検索する、 ③SBOM を生成している場合は その中も検索する**〈重要〉—— **3つすべてで見つからなければ、 該当しないと記録する。** **1つしか確認していない状態で 「該当なし」と結論しない。**</div></li><li><div class=lp>露出の確認は、設定を読むのではなく外から試す。 AV:N が成り立つかはそれでしか分からない。</div><div class=lw>**CVSS 9.8 の前提は AV:N（ネットワークから到達可能）である** （出典2）〈重要〉—— **本記録の評価では、 「設定上は内部向け」と「実際に外から届かない」は 別のことである—— ロードバランサの設定、クラウドのセキュリティグループ、 別経路のプロキシのいずれかで 意図せず露出していることがある。** **勧告の推奨2（アクセスの限定）は**（出典2・3）、 **露出していない状態を作ることを求めている。**</div><div class=la><b>取るべき行動</b> **①社外のネットワーク（自宅回線・クラウドの別アカウント・ オフィス外の回線）から、該当インスタンスの URL とポートへ実際にアクセスを試す、 ②届く場合は、認証を経ずに API の応答が 返ってくるかを確認する、 ③結果を日付とともに記録する**〈重要〉—— **「設定を確認した」ではなく 「外から試して届かなかった」を記録する。** **構成を変更したら再度試す。**</div></li><li><div class=lp>認可の回避が悪用された痕跡を探すなら、 「権限の無い要求が成功した」をログで見られる状態にする。</div><div class=lw>**本件には検知の指標（IoC）も、 回避が成立する具体的な条件も公表されていない** （出典2・3）〈未確定2〉〈未確定5〉〈重要〉—— **したがって「このパターンを探せ」という手がかりが無い。** **本記録の評価では、 それでも探せる形が1つある—— 認可の回避は結果として 「本来許されない要求が成功した」という形で現れる。** **要求元・エンドポイント・応答の状態コードを 記録していれば、後から突き合わせられる。**</div><div class=la><b>取るべき行動</b> **①API のアクセスログに、 要求元（IP・利用者）・エンドポイント・ 応答の状態コード・応答のサイズを記録する、 ②利用者と到達してよいエンドポイントの対応表を作り、 表の外にある成功応答（2xx）を抽出する、 ③保存期間を、インスタンスの稼働開始まで遡れる長さか、 少なくとも数か月にする**〈重要〉—— **①が無ければ②も③も成り立たない。** **移行までの間、これが唯一の確認手段になる。**</div></li><li><div class=lp>移行の期限を決めるまでの「暫定運用」に、 終わりの条件を書く。暫定は放置に変わる。</div><div class=lw>**本件では修正版が提供されないため、 「アクセスを限定して運用を続ける」が 恒久策になりやすい**（出典2・3）〈重要〉—— **勧告は「代替を見つける」を最初に挙げているが** （出典2・3）、 **期限は示していない。** **本記録の評価では、 隔離は実装が軽く効果も見えるため、 移行の動機を弱める—— そして影響は全バージョンで永続する。**</div><div class=la><b>取るべき行動</b> **暫定の隔離を行う場合、 ①その隔離が成り立つ前提（利用者の数・ ネットワーク構成・権限の分け方）を書き出す、 ②前提が崩れたら隔離は無効になることを明記する、 ③移行の完了期限と、期限を延ばす場合の 承認者を決める**〈重要〉—— **①を書いておくと、 構成変更のときに隔離の見直しが必要だと分かる。** **書いていなければ、構成だけが変わって 隔離は効かなくなる。**</div></li></ul></div></div>
+<div class="blk " id="s17"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> Apache Submarine を運用している、 または `org.apache.submarine:server-core` を 直接・推移的な依存として引き込んでいる。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> 使っているオープンソースのうち、上流が退役・アーカイブされた ものを一覧として持っていない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 機械学習基盤・社内の分析基盤の API が、 ネットワークから到達できる位置にある （認証付きプロキシや VPN の内側ではない）。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> 機械学習基盤を多数の利用者が共用し、 利用者の間で権限を分けている（他人のモデル・データ・ ジョブを見られないようにしている）。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> API のアクセスログに要求元・エンドポイント・ 応答の状態コードを記録していない、 または保存期間が数か月に満たない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> ソフトウェア資産台帳に「上流の保守状態」を 属性として持っていない（バージョンのみを管理している）。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s18"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年11月27日 13:32:52 UTC Apache Software Foundation（oss-security メーリングリスト。openwall のアーカイブ）</span> <a href="http://www.openwall.com/lists/oss-security/2026/11/27/9" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-129817: Apache Submarine: API authentication can be bypassed</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（(英語。**本件の勧告。本記録が WebFetch で取得して確認した** （2026年12月7日）〈重要〉。 **①件名——「CVE-2026-129817: Apache Submarine: API authentication can be bypassed」。** **②差出人——Arnout Engelen（Apache Software Foundation 関係者）。** **③日時——2026年11月27日（金）13:32:52 +0000。** **④重大度——Critical。** **⑤本文の要点——種別は Improper Authentication、 影響は Apache Submarine の全バージョン、 API の認可ルールを回避できる、 プロジェクトは退役しており修正版を提供する予定はない、 推奨は代替製品への移行またはインスタンスへのアクセスを 信頼できる利用者に限定すること、 発見者は Gjoko Krstic、 注記として本脆弱性はメンテナがすでにサポートしていない 製品にのみ影響する。** **取得時の応答は「原文全文はそのまま転載できない」として 要点のみを返したため、 本記録が引用した勧告の文言は CVE レコードの説明文（出典2）に依拠している** （本記録の明示）〈齟齬4〉。 **なお本記録は最初に `https://lists.apache.org/thread/submarine-security` を 試したが存在せず、Pony Mail の空のページが返った。 正しいスレッド URL は `https://lists.apache.org/thread.html/y4n0wx1lt849s9nrq6ylc4vf5hn38dgq` で、 これは出典2 の参照リンクから判明した。**)）</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年11月27日 14:46:58 UTC（CVE レコード）／15:17 UTC（NVD） CVE Program／NVD（本記録は OpenCVE の表示で確認）</span> <a href="https://app.opencve.io/cve/CVE-2026-129817" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-129817 — Improper Authentication vulnerability in Apache Submarine</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（(英語。**本件の一次資料。本記録が WebFetch で取得して確認した** （2026年12月7日）〈重要〉。 **①説明文の原文—— 「** UNSUPPORTED WHEN ASSIGNED ** Improper Authentication vulnerability in Apache Submarine.」 「This issue affects Apache Submarine: all versions. Authorization rules on the API can be bypassed.」 「As this project is retired, we do not plan to release a version that fixes this issue.」 「Users are recommended to find an alternative or restrict access to the instance to trusted users.」 「NOTE: This vulnerability only affects products that are no longer supported by the maintainer.」** **②CVSS v3.1 9.8（Critical）／ AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H。** **③CWE-287（Improper Authentication）。** **④影響パッケージ——Maven `org.apache.submarine:server-core`、範囲 `[0,*]`。** **⑤公表日時——CVE レコード 2026年11月27日 14:46:58 UTC、 NVD 同日 15:17 UTC。** **⑥参照リンク—— `https://lists.apache.org/thread.html/y4n0wx1lt849s9nrq6ylc4vf5hn38dgq`（vendor-advisory）、 `http://www.openwall.com/lists/oss-security/2026/11/27/9`。** **⑦発見者（finder）——Gjoko Krstic。** **url は本記録が実際に取得した OpenCVE の表示を示した—— CVE Program・NVD の原典ページそのものは 本記録は取得していない**（本記録の明示）。)）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月7日 05:42 UTC（JST 14:42） The Hacker News</span> <a href="https://thehackernews.com/2026/12/apache-warns-of-critical-98-rated.html" target="_blank" rel="noreferrer noopener nofollow">Apache Warns of Critical 9.8-Rated Submarine Vulnerability With No Patch Planned</a> <span class="b kind">記事</span><span class=sm>（(英語。**本記録の起点記事**〈重要〉—— **〈output/articles/20261207/0113_the-hacker-news_apache-warns-of-critical-98-rated-submarine-vulner.md〉として収集。** **収集時に本文の取得が途中で失敗しており （`content_source: fetch_failed`）、 本記録に残っているのは冒頭の数文のみである** 〈齟齬5〉〈重要〉。 **取得できた範囲の内容—— 「Apache は、end-to-end の機械学習プラットフォームである Submarine における、API のアクセス制限を迂回できる 重大な未修正の欠陥の詳細を公表した。 この脆弱性は CVE-2026-129817 として追跡され、 CVSS スコア 9.8 を持つ。 認証不備の事例と説明されている。 高いレベルでは、この問題は API 上の認可ルールを 回避できるようにする」**（訳は本記録）。 **記事全体の内容は確認していないため、 本記録のそれ以外の事実はすべて CVE レコード（出典2）と勧告（出典3）で裏取りした。**)）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s19"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月7日</span> <span class="b rev">新規作成</span> **2026年12月7日収集分の記事 〈output/articles/20261207/0113_the-hacker-news_apache-warns-of-critical-98-rated-submarine-vulner.md（出典1）〉を 起点に作成した。**
+**一次資料の裏取りの結果**（本記録の整理）〈重要〉。 **①CVE レコードの内容を OpenCVE の表示で取得して確認した （出典2）。説明文の原文、CVSS v3.1 の基本値とベクトル、 CWE-287、影響パッケージ（`org.apache.submarine:server-core`・ 範囲 `[0,*]`）、公表日時（CVE 11月27日 14:46:58 UTC／ NVD 同日 15:17 UTC）、参照リンク2件、 発見者（Gjoko Krstic）を得た。** **②oss-security の該当投稿を openwall のアーカイブから 取得して確認した（出典3）。件名、差出人（Arnout Engelen）、 日時（11月27日 13:32:52 +0000）、重大度（Critical）、 本文の要点を得た。** **本件は本DB の中核方針である一次公表での裏取りが 果たせた記録である——①②の2つが本件の一次資料であり、 いずれも本記録が本文を取得して確認した。**
+**裏取りの過程で起きたこと**（本記録の明示）〈重要〉。 **①最初に `https://lists.apache.org/thread/submarine-security` を 試したが存在せず、Pony Mail の空のページが返った（齟齬4）。 正しいスレッド URL は CVE レコードの参照リンクから判明した。** **②起点記事（出典1）は収集時に本文の取得が途中で失敗しており （`content_source: fetch_failed`）、 本記録に残っているのは冒頭の数文のみである（齟齬5）。 そのため本記録の事実はほぼすべて出典2・3 に依拠している。** **③出典3 の取得時、応答は原文の全文転載を避けて 要点のみを返したため、 本記録が引用した勧告の文言は CVE レコードの説明文（出典2）に依拠している。**
+**裏取りで判明した食い違い**（本記録の整理）〈重要〉。 **①退役の時期——勧告も CVE レコードも示していない。 検索では「2024年7月に Apache Attic へ移管」と伝える報道を 見たが、本記録は Apache Attic 側の記録で確認していないため unknowns に残した（齟齬1）。** **②発見者と公表者の混同——CVE レコードは発見者を Gjoko Krstic とし、oss-security への投稿者は Arnout Engelen である。 報道の中には Engelen を報告者と書くものがあった（齟齬2）。** **③CVSS の掲載状況——本記録が確認した CVE レコードには 9.8 が記載されているが、別の脆弱性情報サイトは 「採点は分析待ち」と表示していた（齟齬3）。**
+**本記録が採った判断**（本記録の明示）〈重要〉。 **①原因は「設計・実装上の不備」と 「ガバナンス・組織文化」の2つとした。 後者を立てたのは、修正版が出ない理由が プロジェクトの退役にあり、 利用者側から見た本質が 「保守されていないものを運用に組み込んでいること」だからである。** **②「脆弱性の放置」は採らなかった—— 放置の軸は修正があるのに当てていない状態を指すが、 本件には修正が存在しない。** **③CVSS 9.8 を優先順位にそのまま使わない方針を figures の note と lessons に明記した—— AV:N という前提が自組織で成り立つかの検証が要る。**</li></ul></div></div>
+<div class="blk " id="s20"><h3>タグ</h3><span class="b tag">Apache Submarine</span><span class="b tag">CVE-2026-129817</span><span class="b tag">ASF（Apache財団）</span><span class="b tag">認証不備</span><span class="b tag">CWE-287</span><span class="b tag">認可の回避</span><span class="b tag">修正版なし</span><span class="b tag">退役プロジェクト</span><span class="b tag">Apache Attic</span><span class="b tag">機械学習プラットフォーム</span><span class="b tag">OSS保守終了</span><span class="b tag">CVSS9.8</span><span class="b tag">資産台帳</span><span class="b tag">oss-security</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-07 18:06 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
