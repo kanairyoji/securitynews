@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>HTTP.sys の iis2bleed で鍵が漏れる — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1571</span>HTTP.sys の iis2bleed で鍵が漏れる</h1>
+<header class="site-header">
+  <p class="subtitle">**Windows の HTTP.sys に、未認証の攻撃者がサーバーのメモリを
+読み出せる領域外読み取りの脆弱性 CVE-2026-145705（通称 iis2bleed）がある**
+（出典1・2）〈重要〉——
+**Microsoft の区分は CWE-125（領域外読み取り）、
+CVSS 3.1 基本値は 7.5、深刻度の評価は「重要（Important）」である**（出典1・3）。
+**発見した研究者らは、この読み出しで IIS の `web.config` を回収でき、
+その中の `machineKey` を使って ViewState を偽造すれば
+ログインなしでコマンドを実行できることを実験室で示した**（出典2）〈重要〉——
+**「情報漏えい・7.5」として配られた脆弱性が、
+未認証のリモートコード実行に化ける**（出典2・4）。
+**原因は、HTTP/2 と HTTP/3 の応答を組み立てる処理が、
+満たせない範囲（Range）を除いて数を減らす関数の「前に」
+範囲の数を読み込み、組み立てのループが古い数を使うことである**
+（出典2）〈重要〉——
+**HTTP/1.1 は数を調整の後に読むため影響を受けない**（出典2）。
+**報告は2026年11月21日、修正と CVE の公開および一般公表は
+2026年12月8日である**（出典1・2）〈重要〉——
+**修正前の暫定策は HTTP/2 と HTTP/3 を無効にすることだけであり、
+研究者らは「過不足なく止められるのはこれだけ」としている**（出典2）。</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">日本に波及した海外事案</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月8日（Microsoft の修正公開と、研究者らの一般公表。本記録の収集は12月9日）</span>
+  <span>最終更新: 2026年12月9日</span>
+</div>
+
+<div class="lead"><p><strong>Windows の HTTP.sys に、未認証の攻撃者がネットワーク越しに サーバーのメモリを読み出せる脆弱性 CVE-2026-145705（通称 iis2bleed）がある</strong> （出典1・2）〈重要〉。 <strong>Microsoft の説明は「Windows HTTP.sys における領域外読み取りにより、 認証されていない攻撃者がネットワーク越しに情報を漏えいさせられる」で、 区分は CWE-125、CVSS 3.1 基本値は 7.5、 深刻度の評価は「重要（Important）」である</strong>（出典1・3。訳は本記録）。 <strong>原因は、HTTP/2 と HTTP/3 の応答を組み立てる処理が 範囲（Range）の数を先に読み込み、 その後で「満たせない範囲を除いて数を減らす」関数が走るのに、 組み立てのループが古い数を使い続けることである</strong>（出典2）〈重要〉—— <strong>余った範囲が、キャッシュされたファイルの領域を越えて 隣のメモリまで伸びた応答を作る。 IIS では、そのメモリは <code>w3wp.exe</code> のものである</strong>（出典2）—— <strong>HTTP/1.1 は数を調整の後に読むため影響を受けない</strong>（出典2）。 <strong>研究者らは、この読み出しを <code>web.config</code> の回収につなげた</strong>（出典2）〈重要〉—— <strong>まず 8.3 形式の短い名前（例: <code>WEB~1.CON</code>）で <code>web.config</code> を ファイルキャッシュに載せ、領域外読み取りで回収する。 中にある <code>machineKey</code> は ViewState を保護する鍵であり、 ASP.NET は ViewState を逆直列化する。 鍵があれば、コマンドを実行する ViewState を偽造できる。 「コマンドはアプリケーションプールの身元で、ログインなしで実行される」</strong> （出典2。訳は本記録）。 <strong>実験室では DNN 10.4.1 に対して <code>whoami</code> が <code>iis apppool\dnn</code> として実行された</strong>（出典2）〈重要〉—— <strong>鍵はフォーム認証のチケットも保護している</strong>（出典2）。 <strong>報告は2026年11月21日、修正と CVE の公開および一般公表は 2026年12月8日である</strong>（出典1・2）。 <strong>実証コードは未公開で、「録画で示した攻撃コードは後日公開する」と されている</strong>（出典2）〈重要〉—— <strong>在野での悪用を示す公表は確認できない</strong>（出典2・3。確認は本記録）〈未確定3〉。 <strong>SANS Internet Storm Center は12月の月例更新の講評で、 「この iis2bleed は IIS から <code>web.config</code> のような秘密を得るのに 自明なほど容易に悪用できるようだ。これを最初に当てる （今週のうちに）」としている</strong>（出典3。訳は本記録）〈重要〉。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（4件）">公表・報道からわかったこと（4件）</a></li><li><a href="#s10" title="事案の詳細">事案の詳細</a></li><li><a href="#s11" title="経過">経過</a></li><li><a href="#s12" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s13" title="波及の構造">波及の構造</a></li><li><a href="#s14" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s15" title="対応の評価">対応の評価</a></li><li><a href="#s16" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s17" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s18" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s19" title="出典">出典</a></li><li><a href="#s20" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s21" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>10</span></div><ul><li><span class=ui>在野での悪用の有無（CVE 記録・研究者らの公表のいずれも悪用の確認を報じていない）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>日本国内の該当台数と影響の有無</span><span class="b rsn">公表されていない</span></li><li><span class=ui>悪用の試みが観測されているか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>発見の日付（報告日は2026年11月21日と示されているが、発見日は示されていない）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>実証コードの公開時期（「後日」とのみ）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>研究者らが調べていないビルド（公表は「挙げていない版は未調査であり、安全と判定したものではない」としている）</span><span class="b rsn">調査したが確定せず</span></li><li><span class=ui>Microsoft の CVE 記録が列挙する影響製品12件の全容（本記録が確認したのは6件）</span><span class="b rsn">検証できない</span></li><li><span class=ui>The Hacker News の記事本文（本記録は取得できていない）</span><span class="b rsn">検証できない</span></li><li><span class=ui>カーネルのクラッシュが CVSS の可用性に反映されていない理由</span><span class="b rsn">公表されていない</span></li><li><span class=ui>8.3 名が既定で生成される構成の割合（該当範囲の広さ）</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Microsoft（Windows / HTTP.sys / IIS の提供元）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>HWG Sababa（イタリアのセキュリティ事業者。発見者の所属）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Equixly（セキュリティ事業者。攻撃コード開発の共同実施）</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>SANS Internet Storm Center</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVE-2026-145705 の CVSS 3.1 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>7.5<span class=fu>点</span></div><div class=fn>**採番機関である Microsoft 自身が付した値である**（出典1）〈重要〉—— **ベクタは `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N/E:U/RL:O/RC:C`。 `C:H`（機密性に高い影響）だが `I:N`・`A:N`（完全性・可用性への影響なし）であり、 情報漏えいのみを評価した値である**（出典1）〈重要〉—— **研究者らも「メモリ漏えいについて Microsoft が採点した値」と 注記している**（出典2）—— **カーネルのクラッシュ（バグチェック `0x3B`、 断片キャッシュの経路では `0x12E`）も影響として挙げられているが、 `A:N` には反映されていない**（出典2。整理は本記録）。</div></div><div class=fig><div class=fh><span class=fl>Microsoft への報告から修正公開までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>17<span class=fu>日</span></div><div class=fn>**本記録が算出した**（出典1・2 の日付から）〈重要〉—— **2026年11月21日の報告から12月8日の修正公開まで17日。 11月の月例更新（11月10日）に間に合う時期ではなかったため、 次の月例に乗った形である**（本記録の推定）〈重要〉—— **この17日間は、研究者側が公表を控えていた期間でもある** （出典2。整理は本記録）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**公表されているのは、脆弱性の構造と実験室で確認された到達点である** （出典1・2。整理は本記録）〈重要〉〈未確定3〉—— **以下の連鎖は、Microsoft の CVE 記録（出典1）と 研究者らの公表（出典2）から本記録が組み立てたものであり、 実環境での攻撃の記録ではない。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**攻撃者が、満たせない範囲を含む Range ヘッダを持つ HTTP/2 または HTTP/3 の要求を送る。 応答の組み立てが古い範囲の数を使うため、 キャッシュされたファイルの末尾を越えて 隣のメモリまで伸びた応答が返る**（出典1・2）〈重要〉—— **IIS では、そのメモリは `w3wp.exe` のものである**（出典2）。</div><div class=fn>根拠: **Microsoft の説明**（出典1。訳は本記録）—— **「Windows HTTP.sys における領域外読み取りにより、 認証されていない攻撃者がネットワーク越しに 情報を漏えいさせられる」**（出典1）—— **研究者らの説明**（出典2。訳は本記録）—— **「http.sys の古くなった範囲の数のために、 未認証の HTTP/2 または HTTP/3 の要求が、 キャッシュされたファイルの末尾を越えて読み出せる」**（出典2）。</div></li><li><div class=stg><span class="b stage">2. 内部探索</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**攻撃者が 8.3 形式の短い名前（例: `WEB~1.CON`）で `web.config` を要求し、ファイルキャッシュに載せる**（出典2）〈重要〉—— **この段が成立するには、短い名前が存在し、 かつすべての要求を ASP.NET に通していないサイトである必要がある**（出典2）。</div><div class=fn>根拠: **研究者らの説明**（出典2。訳は本記録）—— **「攻撃者はまず 8.3 形式の短い名前（たとえば `WEB~1.CON`）を 使って `web.config` をファイルキャッシュに引き込み、 そのうえで領域外読み取りでそれを回収する —— `machineKey` を含めて」**（出典2）—— **「`web.config` を読むには 8.3 の短い名前と、 すべての要求を ASP.NET に通さないサイトが要る」**（出典2）。</div></li><li><div class=stg><span class="b stage">3. 認証情報アクセス</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**領域外読み取りで `web.config` を回収し、 中の `machineKey` を取り出す**（出典2）〈重要〉—— **同じ鍵は ViewState とフォーム認証のチケットを保護している**（出典2）。</div><div class=fn>根拠: **研究者らの説明**（出典2。訳は本記録）—— **「漏れた鍵は ViewState を保護しており、 ASP.NET はそれを逆直列化する」「鍵は フォーム認証のチケットも保護している」**（出典2）。</div></li><li><div class=stg><span class="b stage">4. 実行</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**回収した `machineKey` でコマンドを実行する ViewState を偽造する。 「コマンドはアプリケーションプールの身元で、 ログインなしで実行される」**（出典2。訳は本記録）〈重要〉—— **実験室では DNN 10.4.1 に対して `whoami` が `iis apppool\dnn` として実行された**（出典2）。</div><div class=fn>根拠: **研究者らの説明と実演**（出典2。訳は本記録）—— **「`machineKey` があれば、攻撃者はサーバー上で コマンドを実行する」「コマンドはアプリケーションプールの身元で、 ログインなしで実行される」**（出典2）—— **実演の録画は公開されているが、 攻撃コード自体は未公開（「後日公開する」）である**（出典2）。</div></li><li><div class=stg><span class="b stage">5. 影響（暗号化・破壊・改ざん）</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**到達点は2つある**（出典1・2。整理は本記録）〈重要〉—— **①秘密の漏えい —— `web.config`、`machineKey`、 接続文字列、キャッシュに載った他のファイルの断片。** **②条件が揃った環境では、 アプリケーションプールの権限での未認証のコード実行。** **あわせて、カーネルのクラッシュ （バグチェック `0x3B`、断片キャッシュの経路では `0x12E`）も 影響として挙げられている**（出典2）。</div><div class=fn>根拠: **The Hacker News の見出しと冒頭**（出典4）—— **「IIS2Bleed: 研究者が 7.5 評価の Windows の欠陥を IIS サーバー上の未認証 RCE に変えた」 「HWG Sababa と Equixly の研究者は、 この漏れが ASP.NET アプリケーションの暗号鍵を 露出させ、攻撃者がログインせずに コマンドを実行できるようにすることを 実験室で実証した」**（出典4。訳は本記録）—— **本記録は同記事の本文を取得できていない（齟齬3に記録）**〈未確定8〉。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>Microsoft への報告から修正公開まで</div><div class=mv>17日（2026年11月21日の報告 → 12月8日の修正公開・CVE 公開・一般公表）</div><div class=fn>**本記録が算出した**（出典1・2 の日付から）〈重要〉—— **11月の月例更新（11月10日）には間に合わない時期であり、 次の月例に乗った形である**（本記録の推定）—— **研究者らは、修正が出るまで公表を控え、 修正公開と同じ日に出した**（出典2。整理は本記録）〈重要〉。</div></div><div class=met><div class=ml>侵入から検知まで</div><div class=mv>該当しない（在野での悪用が確認されていない）</div><div class=fn>**算出できない**（出典2・3。確認は本記録）〈重要〉〈未確定3〉—— **実環境での悪用が報告されていないため、 侵入から検知までという軸がそもそも立たない。**</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**研究者らは、修正公開と同じ日（2026年12月8日）に公表した** （出典1・2）〈重要〉—— **報告（11月21日）から17日間は公表を控えた。**</div><div class=fn><b>トレードオフ:</b> **本記録の整理である。** **同日に出せば空白期間は作られないが、 公開の日から攻撃側も動ける。** **本件は条件が狭く（8.3 名・ASP.NET の経路・ `machineKey` の明示）、 条件を外す緩和策が同時に示されているため、 公開の利益のほうが大きいと判断できる。**</div></li><li><div class=ui>**研究者らは、原因・到達点・影響するビルド・緩和策・ 検知の印・実演の録画を公開し、 実証コードは留保した（「後日公開する」）**（出典2）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **本記録の整理である。** **実証コードを出せば、防御側は検知規則の検証ができる。** **出さなければ、検知の印が机上のままになる組織もある。** **本件は印を具体に書くこと（8.3 名への 404 → 206 の並び）で その差を埋めている。**</div></li></ul></div>
+<section id="s6"><h2>古い数を使い続けるループが、ファイルの端を越えて隣のメモリを返す<span class="b slot">原因・手口</span></h2><p><strong>研究者らの説明は1文に収まっている</strong>（出典2。訳は本記録）〈重要〉—— <strong>「http.sys の古くなった範囲（Range）の数のために、未認証の HTTP/2 または HTTP/3 の要求が、キャッシュされたファイルの末尾を越えて読み出せる。」</strong></p>
+<p><strong>仕組みは順序の問題である</strong>（出典2。整理は本記録）〈重要〉。</p>
+<ol>
+<li><strong>HTTP/2・HTTP/3 の応答を組み立てる処理が、範囲の数を読み込む。</strong></li>
+<li><strong>その後で、満たせない範囲を取り除いて数を減らす関数が走る。</strong></li>
+<li><strong>ところが組み立てのループは、1 で読んだ古い数を使い続ける。</strong></li>
+<li><strong>結果、余った範囲の分だけ、応答の部分がキャッシュされたファイルの領域を越えて隣のメモリまで伸びる。</strong></li>
+</ol>
+<p><strong>HTTP/1.1 が影響を受けないのは、数を調整の後に読むからである</strong>（出典2）〈重要〉—— <strong>同じ機能の、読み込む位置の違いだけで分かれている。</strong></p>
+<p><strong>漏れるメモリの中身は、IIS では <code>w3wp.exe</code> のものである</strong>（出典2）〈重要〉—— <strong>つまりワーカープロセスが抱えている値 ——設定、接続文字列、キャッシュされたファイルの断片が射程に入る。</strong></p>
+<p><strong>影響にはカーネルのクラッシュも含まれる</strong>（出典2）—— <strong>バグチェック <code>0x3B</code>、断片キャッシュの経路では <code>0x12E</code>。HTTP/3 の応答も同じ関数が組み立てる</strong>（出典2）〈重要〉—— <strong>読めるだけでなく、落とせる。にもかかわらず Microsoft の CVSS ベクタは<code>A:N</code>（可用性への影響なし）である</strong>（本記録の観測）〈重要〉。</p></section>
+<section id="s7"><h2>7.5の情報漏えいが、鍵を1本持ち出して未認証のコード実行になる<span class="b slot">原因・手口</span></h2><p><strong>研究者らが示した道筋は4段である</strong>（出典2。訳・整理は本記録）〈重要〉。</p>
+<table>
+<thead>
+<tr>
+<th>段</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><strong>8.3 形式の短い名前（例: <code>WEB~1.CON</code>）で <code>web.config</code> を要求し、ファイルキャッシュに載せる</strong></td>
+</tr>
+<tr>
+<td>2</td>
+<td><strong>領域外読み取りで、キャッシュされた <code>web.config</code> を回収する（<code>machineKey</code> を含む）</strong></td>
+</tr>
+<tr>
+<td>3</td>
+<td><strong><code>machineKey</code> は ViewState を保護する鍵。ASP.NET は ViewState を逆直列化する</strong></td>
+</tr>
+<tr>
+<td>4</td>
+<td><strong>コマンドを実行する ViewState を偽造する。「コマンドはアプリケーションプールの身元で、ログインなしで実行される」</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>実験室の結果は具体である</strong>（出典2）〈重要〉—— <strong>DNN 10.4.1 に対して <code>whoami</code> が<code>iis apppool\dnn</code> として実行された。</strong> <strong>同じ鍵はフォーム認証のチケットも保護している</strong>（出典2）—— <strong>鍵が出れば、任意の利用者としてのセッションも作れる。</strong></p>
+<p><strong>ただし条件は狭い</strong>（出典2。整理は本記録）〈重要〉。</p>
+<table>
+<thead>
+<tr>
+<th>条件</th>
+<th>何に効くか</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>web.config</code> に 8.3 形式の短い名前がある</td>
+<td><strong>2 の回収に必要</strong>（短い名前が無ければ要求で載せられない）</td>
+</tr>
+<tr>
+<td>すべての要求を ASP.NET に通していないサイトである</td>
+<td>同上（ASP.NET が先に処理すると <code>web.config</code> は返らない）</td>
+</tr>
+<tr>
+<td><code>web.config</code> に <code>machineKey</code> が明示されている</td>
+<td><strong>4 のコード実行に必要</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>本記録の評価では、ここが本件の読みどころである</strong>〈重要〉—— <strong>①「情報漏えい・7.5・重要」という配り方は、1段目だけを見た評価である。</strong> <strong>②条件が揃った環境では、同じ脆弱性が未認証のリモートコード実行になる。</strong> <strong>③条件のうち2つ（8.3 の短い名前、<code>machineKey</code> の明示）は運用側が変えられる —— つまり「パッチが当たるまでに自分の該当を下げられる」種類の条件である。</strong></p>
+<p><strong>研究者らは、2025年2月に Microsoft が「公開されていた machine key を攻撃者が使っていた」と報告したことにも触れている</strong>（出典2）〈重要〉—— <strong>これは本件とは別の事案だが、<code>machineKey</code> が実際に攻撃に使われてきた値であることを示す</strong>（本記録の整理）。</p></section>
+<section id="s8"><h2>当てるまでの手は「HTTP/2 と HTTP/3 を切る」だけ——ほかは入口を狭めるだけ<span class="b slot">対策・注意喚起</span></h2><p><strong>研究者らは緩和策を3つ挙げ、効き方を区別している</strong>（出典2。訳・整理は本記録）〈重要〉。</p>
+<table>
+<thead>
+<tr>
+<th>緩和策</th>
+<th>何が止まるか</th>
+<th>何が止まらないか</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>HTTP/2 と HTTP/3 を無効にする</strong>（http.sys のレジストリ値・マシン単位）</td>
+<td><strong>領域外読み取りとクラッシュの両方</strong>（「過不足なく止められるのはこれだけ」）</td>
+<td>—</td>
+</tr>
+<tr>
+<td>要求のフィルタリングで URL 中の <code>~</code> を拒否する</td>
+<td><code>web.config</code> への短い名前の経路</td>
+<td><strong>領域外読み取りそのもの。本来の名前で漏れるファイルも対象外</strong></td>
+</tr>
+<tr>
+<td><code>fsutil 8dot3name strip</code> でサイトのフォルダから 8.3 名を削除する</td>
+<td>同上</td>
+<td><strong>領域外読み取りそのもの</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>本記録の評価では、この区別が実務の分かれ目である</strong>〈重要〉—— <strong>①<code>~</code> の拒否と 8.3 名の削除は「鍵のある場所へ行く道」を塞ぐが、メモリの読み出しは残る。つまり <code>web.config</code> 以外の値（たとえばキャッシュに載った他のファイルの断片）は依然として漏れうる。</strong> <strong>②HTTP/2・HTTP/3 の無効化はマシン単位の変更であり、性能と対応クライアントに影響する ——同じサーバー上の他のサイトにも及ぶ。</strong></p>
+<p><strong>修正後にやることも明示されている</strong>（出典2）〈重要〉—— <strong>「漏えいした可能性のある <code>machineKey</code> を交換する」。</strong> <strong>曝露していた場合の手順は —— <code>machineKey</code> の交換、接続文字列のパスワードなど秘密の変更、不審なワーカープロセスとウェブシェルの確認。そして「交換の前に漏れを閉じる」</strong>（出典2。訳は本記録）〈重要〉—— <strong>順序が明記されているのは、漏れたままで鍵を替えても新しい鍵が漏れるからである</strong>（本記録の整理）。</p>
+<p><strong>検知の手がかりも具体である</strong>（出典2。訳は本記録）〈重要〉—— <strong>「IIS のログで、<code>WEB~1.CON</code> のような 8.3 名に対する 404 のあと、同じクライアントへの 206 の応答が続く」。</strong> <strong>短い名前への 404 だけでは証拠にならない ——ふつうの 8.3 名の列挙スキャナも同じものを出す。見分けの印はそのあとに続く 206 である</strong>（出典2）。<strong>TLS を終端するプロキシでは、「余分な部分の終わりが始まりより小さい複数部分（multipart）の 206」を探す</strong>（出典2）〈重要〉。</p></section>
+<section id="s9"><h2>深刻度の数字で優先順位を決めると、この脆弱性は後回しになる<span class="b slot">評価・解釈</span></h2><p><strong>同じ日に公開された2つの脆弱性を並べると、構図が見える</strong>（出典1・3。整理は本記録）〈重要〉。</p>
+<table>
+<thead>
+<tr>
+<th>脆弱性</th>
+<th>Microsoft の評価</th>
+<th>CVSS</th>
+<th>研究者らが示した到達点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CVE-2026-142748（NemesIIS）</td>
+<td><strong>緊急（Critical）</strong></td>
+<td><strong>9.8</strong></td>
+<td>未認証のリモートコード実行</td>
+</tr>
+<tr>
+<td><strong>CVE-2026-145705（iis2bleed）</strong></td>
+<td><strong>重要（Important）</strong></td>
+<td><strong>7.5</strong></td>
+<td><strong>未認証のリモートコード実行（条件付き）</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>番号だけで並べれば、iis2bleed は後回しになる</strong>（本記録の評価）〈重要〉—— <strong>12月の月例更新は1,329件あり（出典3）、その中で「重要・7.5・情報漏えい」は埋もれる種類の分類である。</strong></p>
+<p><strong>しかし SANS Internet Storm Center の講評は逆の順序を示した</strong>（出典3。訳は本記録）〈重要〉—— <strong>「この iis2bleed は IIS から <code>web.config</code> のような秘密を得るのに自明なほど容易に悪用できるようだ。これを最初に当てる（今週のうちに）」。</strong></p>
+<p><strong>本記録の評価では、この食い違いは「CVSS が測っているもの」の限界である</strong>〈重要〉—— <strong>①CVSS の基本値は、その脆弱性1つで何が起きるかを測る。鍵が漏れた後に何ができるかは「後続システムへの影響」の軸に入りうるが、Microsoft のベクタは <code>S:U</code>（範囲は変わらない）であり、<code>I:N</code>・<code>A:N</code> である。</strong> <strong>②実際に起きるのは連鎖である ——メモリの読み出し → <code>web.config</code> → <code>machineKey</code> → ViewState の偽造 → アプリケーションプールの権限での実行。</strong> <strong>③連鎖の各段に別の脆弱性があるわけではないので、番号は1つしか付かない。結果として、数字は到達点を映さない。</strong></p>
+<p><strong>実務の含意は1つである</strong>（本記録の評価）〈重要〉—— <strong>月例更新の優先順位を CVSS と深刻度の評価だけで決めている運用では、本件は「今月の重要なもの107件のうちの1つ」として扱われる。外部に面した IIS を持っている組織では、深刻度の評価にかかわらず「HTTP.sys」「<code>web.config</code>」「<code>machineKey</code>」という語が出た時点で優先順位を上げる判断が要る。</strong></p>
+<p><strong>なお、実証コードは未公開である</strong>（出典2）〈重要〉—— <strong>「まだ。録画で示した攻撃コードは後日公開する」とされている。研究者らは実演の録画を出しつつ、コードは留保した</strong>（出典2。整理は本記録）—— <strong>本記録の評価では、公開されれば条件を満たす環境では悪用までの距離が大きく縮む。「当てるまでの猶予は、実証コードが出るまで」と読むのが安全である。</strong></p></section>
+<div class="blk " id="s10"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>悪用の有無</th><td><b>状況:</b> 確認されていない　<b>時点:</b> 2026-12-09　<b>ログの有無:</b> **検知の手がかりは IIS のアクセスログと TLS を終端するプロキシに残りうる**（出典2。整理は本記録）〈重要〉—— **研究者らが示した印は2つ —— ①IIS のログで、`WEB~1.CON` のような 8.3 名に対する 404 のあとに 同じクライアントへの 206 の応答が続くこと。 ②TLS を終端するプロキシで、 余分な部分の終わりが始まりより小さい 複数部分（multipart）の 206 が見えること**（出典2）。 **短い名前への 404 だけでは証拠にならない —— ふつうの 8.3 名の列挙スキャナも同じものを出す**（出典2）〈重要〉。 **ただし IIS のログは既定では 応答のバイト数や Range ヘッダを十分に残さない構成もあり、 遡れる期間も組織によって異なる**（本記録の留保）。　<b>補足:</b> **2026年12月9日時点で、在野での悪用を示す公表は確認できない** （出典2・3。確認は本記録）〈重要〉〈未確定3〉—— **CVE 記録のベクタ末尾は `E:U`（悪用が未実証）**（出典1）—— **研究者らは、2025年2月に Microsoft が 「公開されていた machine key を攻撃者が使っていた」と 報告したことに触れているが、 これは本件とは別の事案である**（出典2。整理は本記録）〈重要〉。</td></tr><tr><th>iocs</th><td><div class=sub>IIS のログで、`WEB~1.CON` のような 8.3 形式の短い名前に対する 404 のあと、同じクライアントへの 206 の応答が続く</div><div class=sub>複数部分（multipart）の 206 応答のうち、 余分な部分の終わりが始まりより小さいもの</div><div class=sub>Range ヘッダに、満たせない範囲を含む HTTP/2 または HTTP/3 の要求</div><div class=sub>バグチェック `0x3B`（断片キャッシュの経路では `0x12E`）による カーネルのクラッシュ</div><span class="b rsn">stated</span><div class=fn>**指標は研究者らの公表から取った**（出典2）〈重要〉—— **攻撃者のインフラに関する指標（IP・ドメイン・ハッシュ）は 存在しない —— 在野での悪用が確認されていないためである** （本記録の整理）〈未確定3〉。 **ここに挙げた形は「悪性を検証した指標」ではなく、 悪用の試みと成立時に現れる要求・応答・挙動の形である** （本記録の明示）〈重要〉。</div></td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **2026年12月8日の月例更新を適用する**（出典1・2）〈重要〉—— **修正の例は KB5134635（Windows Server 2025・ ビルド 26100.34029）、 KB5133464（Windows Server 2022・ビルド 20348.6016）**（出典2）—— **Windows 10／11 については CVE 記録が 修正後の版を示している （例: Windows 11 24H2 は `10.0.26100.10248`）**（出典1）。　<b>副作用:</b> **再起動が要る**（本記録の留保）〈重要〉—— **OS の構成要素（HTTP.sys）の更新であるため、 ウェブの提供が一時的に止まる。 複数台構成では順次適用で回避できるが、 単独構成では停止調整が必要になる。**</div><div class=sub><b>数え方:</b> **当てるまでは、http.sys の HTTP/2 と HTTP/3 を無効にする** （出典2）〈重要〉—— **研究者らは「領域外読み取りとクラッシュを止められるのは HTTP/2 と HTTP/3 を切ることだけ」としており、 レジストリ値を示している**（出典2）。　<b>副作用:</b> **マシン単位の変更であり、性能に影響する**（出典2。留保は本記録）〈重要〉—— **同じサーバー上のすべてのサイトに及ぶ。 HTTP/2 の多重化が効いていた環境では 応答時間と同時接続の挙動が変わる。 HTTP/3 のみを使うクライアントがあれば到達できなくなる。**</div><div class=sub><b>数え方:</b> **要求のフィルタリングで URL 中の `~` を拒否し、 `fsutil 8dot3name strip` でサイトのフォルダから 8.3 形式の短い名前を削除する**（出典2）〈重要〉。　<b>副作用:</b> **領域外読み取りそのものは残る**（出典2）〈重要〉—— **研究者らは、これらが 「`web.config` への短い名前の経路を閉じるが、 領域外読み取りは閉じない。 本来の名前で漏れるファイルも対象外」と明記している**（出典2。訳は本記録）—— **また、8.3 名に依存している古いアプリや バッチ処理があると動作が壊れる**（本記録の留保）。</div><div class=sub><b>数え方:</b> **`web.config` に `machineKey` を明示している構成を洗い出し、 修正の適用後に鍵を交換する**（出典2）〈重要〉—— **曝露していた場合は、 接続文字列のパスワードなど他の秘密も変更し、 不審なワーカープロセスとウェブシェルを確認する**（出典2）。　<b>副作用:</b> **鍵の交換は利用者のセッションを切る**（本記録の留保）〈重要〉—— **`machineKey` は ViewState とフォーム認証のチケットを 保護しているため、交換すると進行中のセッションが無効になる。 複数台で鍵を共有している構成では、全台で同時に替える必要がある。** **順序を守ること —— 研究者らは 「交換の前に漏れを閉じる」としている**（出典2）〈重要〉。</div><div class=sub><b>数え方:</b> **IIS のログで、8.3 名への 404 のあとに 同じクライアントへの 206 が続く組み合わせを検索する** （出典2）〈重要〉—— **TLS を終端するプロキシでは、 余分な部分の終わりが始まりより小さい 複数部分の 206 を探す**（出典2）。　<b>副作用:</b> **誤検知と見逃しの両方がある**（本記録の留保）〈重要〉—— **8.3 名への 404 はふつうの列挙スキャナでも出るため、 それだけでは判断できない（出典2）。 また、応答の中身を見る検査は TLS を終端している地点でしか行えない。**</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s11"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年11月21日（Microsoft への報告）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**研究者らが Microsoft へ報告した**（出典2）〈重要〉—— **公表ページの経過の記述による。 発見の日付は公表されていない**（出典2。確認は本記録）〈未確定4〉。</td></tr><tr><td class="sm nowrap tw">2026年12月8日 17:52 UTC（Microsoft が CVE-2026-145705 を公開。同日の月例更新で修正）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**Microsoft が CVE-2026-145705 を公開し、月例更新で修正を配布した** （出典1・2）〈重要〉—— **区分は CWE-125、CVSS 3.1 基本値 7.5（High）、 ベクタは `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N/E:U/RL:O/RC:C`**（出典1）。 **修正の例として KB5134635（Windows Server 2025・ビルド 26100.34029）、 KB5133464（Windows Server 2022・ビルド 20348.6016）が挙げられている**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日（研究者らによる一般公表）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**研究者らが専用ページ（iis2bleed.com）で公表した**（出典2）〈重要〉—— **原因、`web.config` の回収から ViewState 偽造による コード実行までの道筋、影響するビルド、検知と緩和、 実験室での実演の録画を公開した。** **実証コードは未公開で、「後日公開する」としている**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日（SANS Internet Storm Center の月例更新の講評）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**SANS Internet Storm Center が、12月の月例更新 （1,329件）の講評で本件を最初に当てるべき脆弱性として挙げた** （出典3）〈重要〉—— **同じ更新では CVE-2026-142748（NemesIIS）も修正されている**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年12月9日 07:04 UTC（The Hacker News の報道）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**The Hacker News が「7.5 の評価の Windows の欠陥を 研究者が IIS サーバー上の未認証 RCE に変えた」と報じた**（出典4）〈重要〉—— **本記録は同記事の本文を取得できておらず、 参照しているのは見出しと冒頭の段落のみである（齟齬3に記録）**〈未確定8〉。</td></tr></tbody></table></div></div>
+<div id="s12"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>深刻度の評価（重要・7.5）と、研究者らが示した到達点（未認証のコード実行）に差がある</span><div class=sm>Microsoft は本件を情報漏えいとして区分し（CWE-125）、 CVSS 3.1 基本値 7.5、ベクタは `C:H`／`I:N`／`A:N`／`S:U`、深刻度の評価は「重要」である（出典1・3）。 一方、研究者らは同じ脆弱性から `web.config` の回収と `machineKey` の取得を経て 未認証のコード実行まで到達することを実験室で示している（出典2）。 さらに影響としてカーネルのクラッシュ （バグチェック `0x3B`、断片キャッシュの経路では `0x12E`）も 挙げられているが、ベクタの `A:N` には反映されていない。 本記録はどちらの評価も否定しない —— CVSS の基本値は脆弱性1つで何が起きるかを測るため、 鍵が漏れた後の連鎖は構造的に数字に出ない。 ただし運用上は、数字で優先順位を決めると 本件が後回しになるという事実を記録する。</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>影響するビルドの示し方が、CVE 記録と研究者らの公表で異なる</span><div class=sm>Microsoft の CVE 記録（出典1）は影響製品を12件列挙し、 修正後のビルド番号で範囲を示している （本記録が確認できたのは6件 —— Windows 10 1809・21H2・22H2、Windows 11 24H2・25H2・26H1）。 研究者らの公表（出典2）は 「調べた HTTP.sys のビルドはすべて脆弱だった」として Windows Server 2022・2025・Windows 11・ Windows 11 Insider Preview を挙げ、 例として `10.0.20348.5866`（Windows Server 2022・2026年11月）と `10.0.26100.9974`（Windows 11 24H2・2026年11月）を示し、 「挙げていない版は未調査であり、安全と判定したものではない」と 明記している。 本記録は、該当判定を修正後のビルド番号との比較で行うべきであり、 「一覧に載っていないから対象外」と読まないよう注記する。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>本記録は The Hacker News の記事本文を取得できていない</span><div class=sm>2026年12月9日収集分の記事 〈output/articles/20261209/0229_the-hacker-news_iis2bleed-researchers-turn-75-rated-windows-flaw-i.md〉は `content_source: fetch_failed` であり、 保存されているのは見出しと冒頭の段落のみである。 本記録の作成時に当該 URL を取得しようとしたが、 403 と JavaScript の確認画面に阻まれ本文は読めなかった。 そのため本記録は、同記事を見出しと冒頭の段落の範囲でのみ 出典として用いており、 本文にのみ書かれている事実（Microsoft の見解、 影響範囲の追加情報など）があれば反映できていない。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>実証コードの公開時期が示されていない</span><div class=sm>研究者らは実演の録画を公開しつつ、 攻撃コードについては「まだ。録画で示した攻撃コードは 後日公開する」としている（出典2）。 公開の時期・条件は述べられていない。 本記録の評価では、公開されれば条件を満たす環境への 悪用までの距離が大きく縮むため、 利用組織は「実証コードが出るまで」を事実上の猶予として 見積もることになるが、その期限が外から分からない。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s13"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>ファイルの端を越えて読めたメモリから、鍵が1本出てくる</div><div class=svgwrap><svg viewBox="0 0 182 1252" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,48.0 C91.0,48.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C91.0,126.0 91.0,204.0 16,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,204.0 C91.0,204.0 91.0,282.0 16,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,282.0 C91.0,282.0 91.0,353.0 16,353.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,48.0 C91.0,48.0 91.0,424.0 16,424.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,424.0 C91.0,424.0 91.0,502.0 16,502.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,502.0 C91.0,502.0 91.0,580.0 16,580.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,282.0 C91.0,282.0 91.0,580.0 16,580.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,580.0 C91.0,580.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,658.0 C91.0,658.0 91.0,736.0 16,736.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,736.0 C91.0,736.0 91.0,814.0 16,814.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,204.0 C91.0,204.0 91.0,892.0 16,892.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,970.0 C91.0,970.0 91.0,204.0 16,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,1048.0 C91.0,1048.0 91.0,204.0 16,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,1126.0 C91.0,1126.0 91.0,424.0 16,424.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,1204.0 C91.0,1204.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">未認証の遠隔攻撃者（資格</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">情報不要・利用者の操作不</text><text x="91.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">要）</text><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">満たせない範囲を含む R</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ange ヘッダの HT</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">TP/2・HTTP/3…</text><rect x="16" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">http.sys の応答</text><text x="91.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">組み立て（範囲の数を調整</text><text x="91.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">の前に読む）</text><rect x="16" y="250.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">領域外読み取り（キャッシ</text><text x="91.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ュされたファイルの末尾を</text><text x="91.0" y="300.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">越える）</text><rect x="16" y="328.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">w3wp.exe のメモ</text><text x="91.0" y="364.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">リ（隣接する領域）</text><rect x="16" y="392.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="414.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">8.3 形式の短い名前で</text><text x="91.0" y="428.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">の要求（`WEB~1.C</text><text x="91.0" y="442.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ON`）</text><rect x="16" y="470.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="492.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ファイルキャッシュ（`w</text><text x="91.0" y="506.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">eb.config` が</text><text x="91.0" y="520.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">載る）</text><rect x="16" y="548.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="570.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">web.config（`</text><text x="91.0" y="584.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">machineKey`・</text><text x="91.0" y="598.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">接続文字列）</text><rect x="16" y="626.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="648.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">machineKey（V</text><text x="91.0" y="662.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">iewState とフォ</text><text x="91.0" y="676.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ーム認証のチケットを保…</text><rect x="16" y="704.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="726.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">偽造した ViewSta</text><text x="91.0" y="740.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">te（逆直列化でコマンド</text><text x="91.0" y="754.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">が走る）</text><rect x="16" y="782.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="804.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">アプリケーションプールの</text><text x="91.0" y="818.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">身元での実行（実験室では</text><text x="91.0" y="832.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> `iis apppo…</text><rect x="16" y="860.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="882.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">カーネルのクラッシュ（バ</text><text x="91.0" y="896.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">グチェック `0x3B`</text><text x="91.0" y="910.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> / `0x12E`）</text><rect x="16" y="938.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="960.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2026年12月8日の月</text><text x="91.0" y="974.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">例更新（KB513463</text><text x="91.0" y="988.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">5・KB5133464…</text><rect x="16" y="1016.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="1038.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">暫定緩和 HTTP/2・</text><text x="91.0" y="1052.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">HTTP/3 の無効化（</text><text x="91.0" y="1066.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">唯一、読み出しとクラッ…</text><rect x="16" y="1094.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="1116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">緩和 `~` の拒否・8</text><text x="91.0" y="1130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.3 名の削除（経路だけ</text><text x="91.0" y="1144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">を塞ぐ）</text><rect x="16" y="1172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="1194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正後の `machin</text><text x="91.0" y="1208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">eKey` の交換（漏れ</text><text x="91.0" y="1222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">を閉じてから行う）</text></svg></div><div class=fn>Microsoft の CVE 記録（出典1）と研究者らの公表（出典2）から、 本記録が整理した図である。 **実線は攻撃の流れ、太字のノードは本件で破られた場所を示す。** **在野での悪用は確認されていないため、 これは脆弱性の構造と実験室で確認された到達点であって、 観測された攻撃の記録ではない。**</div></div></div>
+<div class="blk " id="s14"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典1・2。確認は本記録）〈未確定3〉—— **本記録の評価では、この段階の痕跡は Range ヘッダを含む HTTP/2・HTTP/3 の要求として残る**〈重要〉—— **ただし IIS のログは既定で Range ヘッダを記録しないため、 設定を変えないと見えない。 研究者らが示した検知の印は、次段（短い名前での要求）に 依拠している**（出典2）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>2026年12月8日の月例更新を適用する。<span class=sm>　**根本の修正である**（出典1・2）〈重要〉。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>http.sys の HTTP/2 と HTTP/3 を無効にする。<span class=sm>　**研究者らは「領域外読み取りとクラッシュを止められるのは これだけ」としている**（出典2）〈重要〉—— **HTTP/1.1 は影響を受けない**（出典2）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">内部探索</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**研究者らが具体の印を示している唯一の段である**（出典2）〈重要〉—— **「IIS のログで: `WEB~1.CON` のような 8.3 名への 404、 そのあと同じクライアントへの 206 の応答」。** **短い名前への 404 だけでは証拠にならない —— 8.3 名の列挙スキャナも同じものを出すため、 続く 206 が見分けの印になる**（出典2）—— **「気づけたか」は実環境の記録が無いので評価できない**〈未確定3〉。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>要求のフィルタリングで URL 中の `~` を拒否する。<span class=sm>　**研究者らの緩和策である**（出典2）〈重要〉—— **`web.config` への短い名前の経路は閉じるが、 領域外読み取りそのものは残る**（出典2）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>`fsutil 8dot3name strip` でサイトのフォルダから 8.3 形式の短い名前を削除する。<span class=sm>　**研究者らの緩和策である**（出典2）〈重要〉—— **8.3 名に依存する古いアプリがあると動作が壊れる** （本記録の留保）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典2）〈未確定3〉—— **本記録の評価では、鍵の回収そのものは 応答の中身に現れるため、 TLS を終端している地点でしか見えない**〈重要〉—— **研究者らが示した「複数部分の 206 で 余分な部分の終わりが始まりより小さい」形がこれに対応する**（出典2）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>`web.config` に `machineKey` を明示せず、 自動生成・保護された保管（データ保護 API や 鍵の保管庫）に寄せる。<span class=sm>　**本記録の評価である**〈重要〉—— **研究者らは「コード実行には `web.config` に `machineKey` が明示されていることが要る」と している（出典2）ため、 明示されていない構成では次段に進めない**—— **ただし複数台で ViewState を共有している構成では 鍵の明示が必要になることがあり、 その場合はこの対策を採れない**（本記録の留保）。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>接続文字列などの秘密を `web.config` に平文で置かず、 鍵の保管庫から読む。<span class=sm>　**本記録の評価である**〈重要〉—— **`web.config` が回収されても、 取れるものが減る。 研究者らは曝露時の手順に 「接続文字列のパスワードなど秘密の変更」を挙げており （出典2）、そこに置かれている実態を前提にしている。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典2）〈未確定3〉—— **本記録の評価では、端末側の痕跡は `w3wp.exe` からの子プロセス起動である**〈重要〉—— **これは出典が示した検知手法ではないが、 到達点が「アプリケーションプールの身元での実行」である （出典2）ことから導ける。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>`w3wp.exe` からの子プロセス起動を EDR で検知・遮断する。<span class=sm>　**本記録の評価である**〈重要〉—— **ウェブサーバーのワーカーがシェルや スクリプト実行系を起動することは 通常の運用では起きない。 脆弱性の種類を問わず効く監視である。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>ViewState の MAC 検証を有効に保ち、 `machineKey` を定期的に交換する。<span class=sm>　**本記録の評価である**〈重要〉—— **研究者らは修正後に鍵の交換を推奨しており （出典2）、定期交換は漏れた鍵の有効期間を縮める—— ただし交換は進行中のセッションを切る**（本記録の留保）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典2・4）〈未確定3〉—— **本記録の整理では、ここまで来た後の痕跡は 事案によって異なる（ウェブシェルの設置、 データベースへの到達、他のサーバーへの横展開）—— 研究者らは曝露時の確認項目に 「不審なワーカープロセスとウェブシェル」を挙げている**（出典2）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>外部に面した IIS の資産を棚卸しし、 HTTP/2・HTTP/3 の有効状態、8.3 名の有無、 `machineKey` の明示を一覧にする。<span class=sm>　**本記録の評価である**〈重要〉—— **3つの条件のうち2つは運用側で変えられるため、 棚卸しがそのまま該当範囲の縮小につながる。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>アプリケーションプールの権限を最小にし、 秘密を鍵の保管庫へ移す。<span class=sm>　**本記録の評価である**〈重要〉—— **到達点がアプリケーションプールの身元である （出典2）ため、その権限が取れるものを決める。**</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s15"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**研究者らは、修正公開と同じ日（2026年12月8日）に公表した** （出典1・2）〈重要〉—— **報告（11月21日）から17日間は公表を控えた。**</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr><tr><td>**研究者らは、原因・到達点・影響するビルド・緩和策・ 検知の印・実演の録画を公開し、 実証コードは留保した（「後日公開する」）**（出典2）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s16"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>月例更新の優先順位を、深刻度の評価と CVSS だけで決めない。 連鎖の到達点は数字に出ない。</div><div class=lw>**本件は Microsoft の評価が「重要」、CVSS 7.5、 区分は情報漏えいである**（出典1・3）〈重要〉—— **一方で研究者らは、同じ脆弱性が 未認証のコード実行に至ることを実験室で示した**（出典2）—— **SANS Internet Storm Center は 「これを最初に当てる（今週のうちに）」としている**（出典3）。</div><div class=la><b>取るべき行動</b> **月例更新の選別に「連鎖の到達点」を見る工程を入れる**—— **具体には、情報漏えいの脆弱性のうち 「鍵・証明書・設定ファイル・認証トークンが漏れうる」ものを 別扱いにする。 漏れる対象が鍵であれば、 区分が情報漏えいでも到達点はコード実行になりうる。**</div></li><li><div class=lp>パッチを当てた後に「鍵を替える」工程があることを、 手順書に書いておく。</div><div class=lw>**研究者らは、修正の適用後に 「漏えいした可能性のある `machineKey` を交換する」よう 求めている**（出典2）〈重要〉—— **順序も明示されている —— 「交換の前に漏れを閉じる」**（出典2。訳は本記録）。</div><div class=la><b>取るべき行動</b> **秘密の漏えいにつながる脆弱性について、 「適用 → 鍵・秘密の交換 → 痕跡の確認」を 1つの手順として定義する**—— **交換の対象（`machineKey`、接続文字列のパスワード、 API キー、証明書）と、 交換が利用者に与える影響（セッションの切断、 連携先の再設定）を事前に洗い出しておく。**</div></li><li><div class=lp>外部に面したウェブサーバーについて、 「HTTP/2・HTTP/3 を切れるか」を事前に判断しておく。</div><div class=lw>**本件で修正前に領域外読み取りとクラッシュの両方を 止められる手は、HTTP/2 と HTTP/3 の無効化だけである** （出典2）〈重要〉—— **マシン単位の変更であり、性能と同居サイトに影響する**（出典2）。</div><div class=la><b>取るべき行動</b> **外部に面したウェブサーバーごとに、 HTTP/2・HTTP/3 を切った場合の影響 （性能、対応クライアント、同居しているサイト）を 平時に評価して記録する**—— **「切れる／切れない」を事故の最中に判断すると、 判断に要る時間がそのまま曝露時間になる。**</div></li><li><div class=lp>「未調査の版は安全ではない」という書き方に慣れる。 影響範囲の一覧を網羅と読まない。</div><div class=lw>**研究者らは「調べた HTTP.sys のビルドはすべて脆弱だった」とし、 「挙げていない版は未調査であり、安全と判定したものではない」と 明記している**（出典2。訳は本記録）〈重要〉—— **Microsoft の CVE 記録が列挙する製品も12件で、 研究者らの調査範囲とは別である**（出典1）。</div><div class=la><b>取るべき行動</b> **資産の該当判定を「一覧に載っているか」ではなく 「修正後の版番号以上か」で行う**—— **CVE 記録は修正後のビルド番号を示している（出典1）。 資産管理に OS のビルド番号を項目として持ち、 突き合わせられる形にしておく。**</div></li></ul></div></div>
+<div id="s17"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>外部に面した IIS で、HTTP/2・HTTP/3 の有効状態、 8.3 名の有無、`machineKey` の明示を一覧にする。</div><div class=lw>**コード実行まで至る条件は3つである**（出典2）〈重要〉—— **①`web.config` に 8.3 形式の短い名前がある。 ②すべての要求を ASP.NET に通していないサイトである。 ③`web.config` に `machineKey` が明示されている。 うち2つは運用側で変えられる**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **サーバーごとに `fsutil 8dot3name query`（8.3 名の生成状態）、 http.sys のレジストリ（HTTP/2・HTTP/3）、 `web.config` の `machineKey` の有無を採取して表にする**—— **3つすべてに該当するサーバーを優先して更新する。 更新できないものは条件を外す（`~` の拒否、8.3 名の削除）。**</div></li><li><div class=lp>IIS のログに Range ヘッダと応答のバイト数を残し、 8.3 名への 404 のあとに 206 が続く並びを検索する。</div><div class=lw>**研究者らが示した検知の印は、 「`WEB~1.CON` のような 8.3 名への 404 のあと、 同じクライアントへの 206」である**（出典2）〈重要〉—— **短い名前への 404 だけでは証拠にならない —— ふつうの 8.3 名の列挙スキャナも同じものを出す**（出典2）。</div><div class=la><b>取るべき行動</b> **IIS のログ項目に `cs-uri-stem`・`sc-status`・`sc-bytes` を含め、 可能なら Range ヘッダを採取する**—— **既存のログに対して 「`~` を含む URI への 404 → 同じクライアント IP への 206」の 並びを検索し、結果がゼロであることを一度確認する。**</div></li><li><div class=lp>TLS を終端しているプロキシで、 複数部分の 206 応答の構造を検査する。</div><div class=lw>**研究者らは「余分な部分の終わりが始まりより小さい 複数部分（multipart）の 206」を探すよう示している**（出典2）〈重要〉—— **これは応答の側に現れる形であり、 要求の検査では見えない**（本記録の整理）。</div><div class=la><b>取るべき行動</b> **TLS を終端する地点（リバースプロキシ、ロードバランサ、 WAF）で応答の検査が可能かを確認する**—— **可能であれば、範囲の整合しない 206 を記録・警報にする。 終端していない構成では、この検査は行えないため IIS 側のログに頼ることになる。**</div></li><li><div class=lp>`web.config` から秘密を外に出す。鍵の保管庫か データ保護の仕組みに寄せる。</div><div class=lw>**本件で回収されるのは `web.config` である**（出典2）〈重要〉—— **研究者らは曝露時の手順に 「接続文字列のパスワードなど秘密の変更」を挙げており、 そこに置かれている実態を前提にしている**（出典2）。</div><div class=la><b>取るべき行動</b> **`web.config` に平文で入っている値（接続文字列、 API キー、`machineKey`）を洗い出す**—— **保護された構成（データ保護 API による暗号化、 外部の鍵の保管庫からの読み出し）へ段階的に移す。 複数台で ViewState を共有するために `machineKey` の明示が必要な場合は、 その台を優先して更新する。**</div></li><li><div class=lp>外部に面した IIS サーバーのバグチェック `0x3B` / `0x12E` を、 障害ではなく警報として扱う。</div><div class=lw>**研究者らは、影響にカーネルのクラッシュ （バグチェック `0x3B`、断片キャッシュの経路では `0x12E`）を 挙げている**（出典2）〈重要〉—— **Microsoft の CVSS ベクタは `A:N`（可用性への影響なし）であり、 この影響は数字に出ていない**（出典1。観測は本記録）。</div><div class=la><b>取るべき行動</b> **外部に面した Windows のウェブサーバーについて、 バグチェックの発生を監視の警報に載せる**—— **発生した場合、ダンプを保全し、 直前のアクセスログに 8.3 名への要求や Range ヘッダを含む要求が無いかを確認する。**</div></li></ul></div></div>
+<div class="blk " id="s18"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> Windows の HTTP.sys でウェブを公開しており、 HTTP/2 または HTTP/3 が有効である（既定で有効）。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> IIS でサイトを公開しており、 そのフォルダに 8.3 形式の短い名前が生成されている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> すべての要求を ASP.NET に通していないサイトがある （静的ファイルを IIS が直接返す構成を含む）。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> `web.config` に `machineKey` を明示しており、 ViewState やフォーム認証のチケットの保護に使っている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> `web.config` に接続文字列のパスワードや API キーを 平文で置いている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> IIS のログに応答のバイト数や Range ヘッダを残しておらず、 8.3 名への 404 と 206 の並びを後から検索できない。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s19"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月8日 17:52 UTC（Microsoft が採番機関として公開） Microsoft（CVE 採番機関）</span> <a href="https://www.cve.org/CVERecord?id=CVE-2026-145705" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-145705 — HTTP.sys Information Disclosure Vulnerability</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（(英語。**本件の一次資料。本記録が取得した**〈重要〉—— **取得は CVE Services の API 端点 `https://cveawg.mitre.org/api/cve/CVE-2026-145705` から行った （cve.org の画面は JavaScript で描画されるため）**—— **確認できたこと** —— **①採番機関は microsoft、公開は2026-12-08T17:52:34.031Z。** **②説明は「Windows HTTP.sys における領域外読み取りにより、 認証されていない攻撃者がネットワーク越しに 情報を漏えいさせられる」。** **③区分は CWE-125（領域外読み取り）。 CVSS 3.1 は 7.5（High）、ベクタ `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N/E:U/RL:O/RC:C`。** **④影響製品は12件。本記録が確認できたのは6件 （Windows 10 1809 は `10.0.17763.9623` 未満、 21H2 は `10.0.19044.7940` 未満、22H2 は `10.0.19045.7940` 未満、 Windows 11 24H2 は `10.0.26100.10248` 未満、 25H2 は `10.0.26200.10248` 未満、 26H1 は `10.0.28000.3779` 未満）。** **⑤credits は空で、発見者の記載は無い。** **参照先は MSRC の更新ガイドのみ**)）</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月8日 HWG Sababa ／ Equixly</span> <a href="https://iis2bleed.com/" target="_blank" rel="noreferrer noopener nofollow">iis2bleed（CVE-2026-145705）</a> <span class="b kind">調査レポート</span><span class=sm>（(英語。**発見者らの一次公表。本記録が取得した**〈重要〉—— **確認できたこと** —— **①発見者は Pietro Foroni（HWG Sababa）。 攻撃コードの開発は Daniele Farronato（HWG Sababa）と Alessio Dalla Piazza（Equixly）が「提携して」行った。** **②原因 —— 「http.sys の古くなった範囲の数のために、 未認証の HTTP/2 または HTTP/3 の要求が、 キャッシュされたファイルの末尾を越えて読み出せる」。 HTTP/2・HTTP/3 の組み立てが、 満たせない範囲を除いて数を減らす関数の前に数を読み込み、 ループが古い数を使う。HTTP/1.1 は影響を受けない。** **③IIS では漏れるメモリは `w3wp.exe` のもの。** **④コード実行への道筋 —— 8.3 名（`WEB~1.CON`）で `web.config` をキャッシュに載せ、 領域外読み取りで回収し、`machineKey` を得て ViewState を偽造する。 「コマンドはアプリケーションプールの身元で、 ログインなしで実行される」。 実験室では DNN 10.4.1 で `whoami` が `iis apppool\dnn` として実行。** **⑤条件 —— 8.3 名の存在、 すべての要求を ASP.NET に通さないサイト、 `web.config` への `machineKey` の明示。** **⑥影響するビルド —— 「調べた HTTP.sys のビルドはすべて脆弱」。 Windows Server 2022・2025・Windows 11・ Windows 11 Insider Preview。 例 `10.0.20348.5866`・`10.0.26100.9974`。 「挙げていない版は未調査であり、安全と判定したものではない」。** **⑦経過 —— 2026-11-21 Microsoft へ報告、 2026-12-08 修正公開・CVE 公開・一般公表。** **⑧修正の例 —— KB5134635（Server 2025・26100.34029）、 KB5133464（Server 2022・20348.6016）。** **⑨緩和策と効き方の区別 （HTTP/2・HTTP/3 の無効化のみが読み出しとクラッシュを止める。 `~` の拒否と 8.3 名の削除は経路だけを塞ぐ）。** **⑩検知 —— 8.3 名への 404 のあとの 206、 および範囲の整合しない複数部分の 206。** **⑪曝露時の手順 —— `machineKey` の交換、 接続文字列のパスワード等の変更、 不審なワーカープロセスとウェブシェルの確認。 「交換の前に漏れを閉じる」。** **⑫実証コードは未公開（「後日公開する」）。 在野での悪用についての記述は無い**)）</span></li><li><span class=rid>[3]</span> <span class=sm>2026年12月8日 SANS Internet Storm Center</span> <a href="https://isc.sans.edu/diary/" target="_blank" rel="noreferrer noopener nofollow">Microsoft Patch Tuesday: December 2026</a> <span class="b kind">記事</span><span class=sm>（(英語。**第三者の講評。 2026年12月9日収集分の記事として本記録が保有している** 〈output/articles/20261209/0067_sans-internet-storm-cente_microsoft-patch-tuesday-december-2026-tue-dec-8th.md〉〈重要〉—— **確認できたこと** —— **①「この iis2bleed（CVE-2026-145705）は IIS から `web.config` のような秘密を得るのに 自明なほど容易に悪用できるようだ。 これを最初に当てる（今週のうちに）」。 研究者らのページ `https://iis2bleed.com/` を案内している。** **②表では CVE-2026-145705 を 「HTTP.sys 情報漏えいの脆弱性」として 深刻度「重要」、CVSS 基本値 7.5 / 時間的スコア 6.5、 公開済み「No」・悪用中「No」と整理している。** **③同じ月例更新は1,329件で、 うち2件が既に悪用中、2件が公開済み、107件が緊急。** **④同じ更新で CVE-2026-142748（NemesIIS）も 「緊急・CVSS 9.8」として修正されている**)）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月9日 07:04 UTC The Hacker News</span> <a href="https://thehackernews.com/2026/12/iis2bleed-researchers-turn-75-rated.html" target="_blank" rel="noreferrer noopener nofollow">IIS2Bleed: Researchers Turn 7.5-Rated Windows Flaw Into Unauthenticated RCE on IIS Servers</a> <span class="b kind">記事</span><span class=sm>（(英語。**報道。2026年12月9日収集分の記事として 本記録が保有しているが、本文は取得できていない**〈重要〉〈未確定8〉—— **保存されている記事は `content_source: fetch_failed` であり、 見出しと冒頭の段落のみである。 本記録の作成時に当該 URL を取得しようとしたが、 403 と JavaScript の確認画面に阻まれた（齟齬3に記録）。** **確認できたこと（冒頭の段落の範囲）** —— **①「IIS のためにウェブ要求に応答する Windows の ドライバである HTTP.sys の欠陥により、 ネットワーク越しに到達できる者に対して サーバーのメモリが漏れうる」。** **②「セキュリティ企業 HWG Sababa と Equixly の研究者は、 この漏れが ASP.NET アプリケーションの暗号鍵を露出させ、 攻撃者がログインせずにコマンドを実行できるようにすることを 実験室で実証した」。** **③Microsoft が修正したことに言及している （保存されている範囲では文が途切れている）**)）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s20"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月9日</span> <span class="b rev">新規作成</span> **2026年12月9日収集分の記事 〈output/articles/20261209/0229_the-hacker-news_iis2bleed-researchers-turn-75-rated-windows-flaw-i.md〉 を起点に作成した**〈重要〉—— **同記事は本文の取得に失敗しており見出しと冒頭のみだったため、 CVE 番号を2026年12月9日収集分の SANS Internet Storm Center の講評 〈output/articles/20261209/0067_sans-internet-storm-cente_microsoft-patch-tuesday-december-2026-tue-dec-8th.md〉 から特定し（CVE-2026-145705）、 Microsoft の CVE 記録（出典1）と 研究者らの公表（出典2）を本記録が取得して記述した。** **The Hacker News の記事本文は取得できなかった（齟齬3に記録）。**</li></ul></div></div>
+<div class="blk " id="s21"><h3>タグ</h3><span class="b tag">iis2bleed</span><span class="b tag">CVE-2026-145705</span><span class="b tag">HTTP.sys</span><span class="b tag">IIS</span><span class="b tag">Microsoft</span><span class="b tag">CWE-125</span><span class="b tag">領域外読み取り</span><span class="b tag">メモリ漏えい</span><span class="b tag">machineKey</span><span class="b tag">ViewState</span><span class="b tag">逆直列化</span><span class="b tag">web.config</span><span class="b tag">8.3形式の短い名前</span><span class="b tag">HTTP/2</span><span class="b tag">HTTP/3</span><span class="b tag">HWG Sababa</span><span class="b tag">Equixly</span><span class="b tag">未認証RCE</span><span class="b tag">Patch Tuesday</span><span class="b tag">協調的脆弱性開示</span><span class="b tag">鍵の交換</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-09 18:04 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>

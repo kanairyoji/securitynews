@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>SOOP が SQLi で会員情報流出 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1570</span>SOOP が SQLi で会員情報流出</h1>
+<header class="site-header">
+  <p class="subtitle">**韓国のライブ配信プラットフォーム SOOP（숲。旧 AfreecaTV）が、
+公式コマース「SOOP ストア（숲토어）」の提携管理機能にあった
+SQL インジェクションの脆弱性を突かれ、
+会員の個人情報を外部に流出させた**（出典1・2）〈重要〉——
+**同社は、攻撃が2026年12月6日の朝に行われ、
+同日午後に流出を確認したとしている**（出典2）。
+**流出項目には、ID・ポイントと活動記録・ストアの会員情報と注文情報に加え、
+会員が許可した範囲で提携アプリが SOOP のオープン API を使うための
+アクセストークンとリフレッシュトークン、
+および外部サービスとのアカウント連携に使うトークンが含まれる**
+（出典1・2）〈重要〉——
+**一方、住民登録番号などの固有識別情報、口座・カード番号、
+配送先住所、連絡先、電子メールアドレス、
+SOOP アカウントのパスワードは含まれないとしている**（出典2）。
+**同社は会員668名の個人情報が流出したことを確認したとしている**
+（出典2）〈重要〉——
+**流出範囲の確認は、事故当時のウェブ接続記録をもとに
+攻撃要求を再現する方法で行われた**（出典1）〈重要〉。
+**同社は脆弱性を補完し、攻撃に使われた IP を遮断、
+流出したトークンを破棄・無効化し、
+提携認証に使う秘密値も交換した。
+2026年12月7日に韓国インターネット振興院（KISA）へ侵害事故を申告している**
+（出典1・2）。</p>
+  <div><span class="b type">不正アクセス・侵害</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">権限管理の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月9日（SOOP の公示と韓国報道。攻撃は12月6日）</span>
+  <span>最終更新: 2026年12月9日</span>
+</div>
+
+<div class="lead"><p><strong>韓国のライブ配信プラットフォーム SOOP（숲。旧 AfreecaTV）が、 SQL インジェクションを突かれて会員の個人情報を流出させた</strong> （出典1・2）〈重要〉。 <strong>攻撃者は2026年12月6日、公式コマース「SOOP ストア（숲토어）」の 提携管理機能にあったセキュリティ脆弱性（SQL インジェクション）を悪用し、 データベースへ不正にアクセスして一部会員の個人情報を外部に流出させた</strong> （出典1）。 <strong>同社の説明では、攻撃は12月6日午前8時ごろ、 流出の確認は同日午後3時ごろである</strong>（出典2）〈重要〉—— <strong>確認は、事故当時のウェブ接続記録をもとに 攻撃要求を再現する方法で行われた</strong>（出典1）〈重要〉。 <strong>流出項目は、ID、ポイントおよび活動記録、 SOOP ストアの会員情報、同注文情報、グローバルアカウント移行記録、 会員が許可した範囲で提携アプリが SOOP のオープン API を使うための アクセス・リフレッシュトークン、 SOOP と外部サービスのアカウント連携に使うアクセス・リフレッシュトークン、 グローバルアカウントのデータ移行に使ったトークン関連の値である</strong>（出典1）〈重要〉。 <strong>含まれないとされたのは、住民登録番号などの固有識別情報、 口座番号・カード番号などの決済手段情報、配送先住所、連絡先、 電子メールアドレス、SOOP アカウントのパスワードである</strong>（出典2）。 <strong>同社は会員668名の個人情報が流出したことを確認したとしている</strong>（出典2）〈重要〉。 <strong>対応として、攻撃に使われた脆弱性を補完し、 攻撃に使われた IP を遮断、 流出項目に含まれるアクセストークン・リフレッシュトークンなどの 認証関連の値を破棄・無効化し、 提携認証に使う秘密値も交換した</strong>（出典1・2）〈重要〉—— <strong>2026年12月7日に KISA へ侵害事故を申告し、関係機関の調査に協力している</strong> （出典1・2）。 <strong>公表は12月9日で、対象会員には個別に電子メールで通知した</strong>（出典2）〈重要〉—— <strong>同社は流出情報を使ったフィッシングなどの二次被害に注意を呼びかけ、 原因の詳細は調査中としている</strong>（出典2）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s22" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>12</span></div><ul><li><span class=ui>日本の会員が流出対象に含まれるか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>提携管理機能から会員データベースのどこまで到達できる構成だったか（権限の設計、トークンの保管方法）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>SOOP の公示そのものの原文（本記録は取得できていない）</span><span class="b rsn">検証できない</span></li><li><span class=ui>KISA 側の公表・調査結果</span><span class="b rsn">探索したが未発見</span></li><li><span class=ui>攻撃に使われた IP・攻撃者の帰属</span><span class="b rsn">公表されていない</span></li><li><span class=ui>流出したデータが販売・公開されたか</span><span class="b rsn">探索したが未発見</span></li><li><span class=ui>トークンの破棄・無効化が完了した時刻</span><span class="b rsn">公表されていない</span></li><li><span class=ui>流出した会員数について、同社の公示に668名という記載があるかの直接確認</span><span class="b rsn">検証できない</span></li><li><span class=ui>どのように流出に気づいたか（監視の警報か、外部からの指摘か）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>流出の確認から公表までの3日間に何を確定させていたか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>流出したトークンが無効化される前に悪用されたか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>攻撃が1回の要求で完結したのか、複数回にわたったのか</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>SOOP（숲。旧 AfreecaTV。韓国のライブ配信プラットフォーム）</span><span class="b role">被害組織</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>SOOP ストア（숲토어。SOOP の公式コマースサービス）</span><span class="b role">悪用された資産の保有者</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>韓国インターネット振興院（KISA／KrCERT）</span><span class="b role">監督官庁</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>外部の攻撃者（身元は公表されていない）</span><span class="b role">推定加害者</span><span class="b lc">推定</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>個人情報が流出した会員の数</span><span class="b conf">確定</span><span class="b org">報道値</span></div><div class=fv>668<span class=fu>名</span></div><div class=fn>**SOOP の説明として報じられた値である**（出典2）〈重要〉—— **아주경제 は「会員668名の個人情報が流出した事実を確認した」という 同社の言葉を引いている**（出典2。訳は本記録）。 **単位は「名」（人）であり、件数ではない**（本記録の明示）〈重要〉—— **一方、보안뉴스（出典1）は流出項目を列挙するものの 人数には触れていない。 本記録は同社の公示を直接確認できていないため、 出所は「報道が示した値」として扱った**〈未確定3〉〈未確定8〉。</div></div><div class=fig><div class=fh><span class=fl>攻撃から流出の確認までの時間</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>7<span class=fu>時間</span></div><div class=fn>**本記録が算出した**（出典2 の「6日午前8時ごろ発生・ 同日午後3時ごろ確認」から）〈重要〉—— **いずれも「ごろ」が付いた概数であるため、約7時間とした。** **同日のうちに気づいている点は速い**（本記録の評価）—— **ただし、どのように気づいたか（監視の警報か、 外部からの指摘か）は公表されていない**〈未確定9〉。</div></div><div class=fig><div class=fh><span class=fl>流出の確認から KISA への申告までの時間</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>9.4<span class=fu>時間</span></div><div class=fn>**本記録が算出した**（出典1 の「7日午前0時24分」と 出典2 の「6日午後3時ごろ確認」から）〈重要〉—— **約9時間24分。日付が変わる前後での申告であり、 確認した当日のうちに手続きを進めたことになる**（本記録の評価）—— **起点が「午後3時ごろ」の概数であるため、 小数以下の精度には意味がない**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>流出の確認から公表までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>3<span class=fu>日</span></div><div class=fn>**本記録が算出した**（2026年12月6日の確認 → 12月9日の公示と個別通知）〈重要〉—— **当局への申告（12月7日）が先、 本人への通知と公表（12月9日）が後の順序である**（本記録の整理）—— **この間に何を確定させていたのかは公表されていないが、 流出範囲の再現（攻撃要求の再現）に時間を要したと読める** （本記録の推定）〈未確定10〉。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**公表されているのは、入口（SQL インジェクション）と 出口（流出項目）である**（出典1・2。整理は本記録）〈重要〉—— **その間の段階（どのように問い合わせを組み立てたか、 何回の要求だったか、権限をどう広げたか）は公表されていない**〈未確定12〉。 **以下の連鎖は、公表された入口と流出項目から 本記録が組み立てたものである。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**攻撃者が、SOOP ストアの提携管理機能にある SQL インジェクションの脆弱性を悪用し、 データベースへ不正にアクセスした**（出典1）〈重要〉—— **発生は2026年12月6日午前8時ごろとされる**（出典2）。</div><div class=fn>根拠: **SOOP の公示として報じられた記述**（出典1。訳は本記録）—— **「攻撃者は6日、SOOP の公式コマースサービス 『SOOP ストア』の提携管理機能のセキュリティ脆弱性 （SQL インジェクション）を悪用し、 データベースへ異常にアクセスして 一部会員の個人情報を外部に流出させた」**（出典1）。</div></li><li><div class=stg><span class="b stage">2. 収集</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**データベースから会員の情報が読み出された。 ID・ポイントおよび活動記録・SOOP ストアの会員情報と注文情報・ グローバルアカウント移行記録に加えて、 3系統のアクセストークンとリフレッシュトークンが含まれる** （出典1）〈重要〉。</div><div class=fn>根拠: **流出項目の列挙**（出典1。訳は本記録）—— **「会員が許可した範囲で提携アプリが SOOP のオープン API を 利用するときに使うアクセス・リフレッシュトークン」 「SOOP と外部サービスの間のアカウント連携に使用する アクセス・リフレッシュトークン」 「グローバル SOOP アカウントのデータ移行時に使用した アクセス・リフレッシュトークン関連の値」**（出典1）。</div></li><li><div class=stg><span class="b stage">3. 持ち出し</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**読み出された情報が外部に流出した。 対象は会員668名とされる**（出典1・2）〈重要〉。</div><div class=fn>根拠: **SOOP の説明として報じられた記述**（出典1・2。訳は本記録）—— **「一部会員の個人情報を外部に流出させた事実を確認した」 （出典1）、「会員668名の個人情報が流出した事実を確認した」 （出典2）**。</div></li><li><div class=stg><span class="b stage">4. 影響（暗号化・破壊・改ざん）</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**流出したトークンは、認証を通さずに SOOP のオープン API や連携先サービスへ 到達するために使える値である**（本記録の評価）〈重要〉—— **SOOP はこれらを破棄・無効化し、 提携認証に使う秘密値も交換した**（出典1）—— **同社は「流出したトークンはすでに期限切れか無効化されており、 アカウントや連携サービスへのアクセスには使えない」と 説明している**（出典2。訳は本記録）。</div><div class=fn>根拠: **SOOP の対応として報じられた記述**（出典1。訳は本記録）—— **「その後、流出項目に含まれるアクセストークンおよび リフレッシュトークンなど認証関連の値を破棄・無効化した。 提携認証に使う秘密値も交換したという説明である」**（出典1）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>攻撃から流出の確認まで</div><div class=mv>約7時間（2026年12月6日午前8時ごろの攻撃 → 同日午後3時ごろの確認）</div><div class=fn>**本記録が算出した**（出典2 の時刻から）〈重要〉—— **いずれも「ごろ」が付いた概数である。** **同日のうちに気づいている点は速い**（本記録の評価）—— **どのように気づいたかは公表されていない**〈未確定9〉。</div></div><div class=met><div class=ml>流出の確認から KISA への申告まで</div><div class=mv>約9時間24分（2026年12月6日午後3時ごろの確認 → 12月7日午前0時24分の申告）</div><div class=fn>**本記録が算出した**（出典1・2 の時刻から）〈重要〉—— **보안뉴스 は申告を「7日午前0時24分」とし、 아주경제 は「7日午前」とのみ記している（齟齬2に記録）。** **日付をまたぐ前後での申告であり、 確認した当日のうちに手続きを開始したことになる**（本記録の評価）。</div></div><div class=met><div class=ml>流出の確認から公表まで</div><div class=mv>3日（2026年12月6日の確認 → 12月9日の公示）</div><div class=fn>**本記録が算出した**（出典1・2 の日付から）〈重要〉—— **本記録の評価では、トークンの無効化が完了する前に 公表すれば「使える鍵がどこにあるか」を広く知らせることになるため、 この順序自体は防御的に正しい**—— **ただし、その理由が説明されていないため 読者には遅れとしか見えない**（本記録の評価）〈未確定10〉。</div></div><div class=met><div class=ml>流出の確認から本人通知まで</div><div class=mv>3日（2026年12月9日に対象会員へ電子メールで個別に通知）</div><div class=fn>**公表と同日に個別通知が行われた**（出典2）〈重要〉—— **流出項目に電子メールアドレスは含まれないとされており （出典2）、通知には流出していない側の連絡先が使われたことになる** （本記録の整理）。</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**流出項目に含まれるアクセストークン・リフレッシュトークンなどの 認証関連の値を破棄・無効化し、 提携認証に使う秘密値も交換した**（出典1）〈重要〉—— **流出対象に限らず提携認証の秘密値まで交換している。**</div><div class=fn><b>トレードオフ:</b> **本記録の整理である。** **トークンと秘密値を交換すれば、鍵としての価値は消える。** **一方で、連携していた提携アプリと外部サービスは 再認可が必要になり、利用者には「連携が切れた」という形で 影響が出る。** **本件では提携先への事前連絡の有無は公表されていない。**</div></li><li><div class=ui>**当局への申告（12月7日午前0時24分）を先に行い、 公表と本人通知（12月9日）を3日後にした**（出典1・2）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **本記録の整理である。** **早く公表すれば、利用者は早く警戒できる。** **待てば、鍵を無効にしてから知らせられるが、 その間に悪用された場合に「知らせなかった期間」が残る。** **本件は無効化の時刻が公表されていないため、 どちらの側に寄った判断だったかを外から判定できない。**</div></li><li><div class=ui>**流出項目を8つに分けて列挙し、 あわせて「含まれない項目」（固有識別情報・決済手段情報・ 住所・連絡先・電子メール・パスワード）も列挙した**（出典1・2）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **本記録の整理である。** **項目を細かく出せば、利用者は自分のリスクを判断できる。** **出さなければ訂正の余地は残るが、 利用者は何に備えるべきか分からない。** **本件は細かく出す側を選んだ。**</div></li></ul></div>
+<section id="s6"><h2>入口は本体ではなく、公式ストアの「提携管理機能」だった<span class="b slot">原因・手口</span></h2><p><strong>SOOP の説明として報じられた経緯はこうである</strong>（出典1。訳は本記録）〈重要〉。</p>
+<p>攻撃者は6日、SOOP の公式コマースサービス「SOOP ストア（숲토어）」の提携管理機能のセキュリティ脆弱性（SQL インジェクション）を悪用し、データベースへ異常にアクセスして、一部会員の個人情報を外部に流出させた。</p>
+<p><strong>ここで狙われたのは、配信プラットフォームの本体ではない</strong>（本記録の整理）〈重要〉—— <strong>公式のコマース機能の、さらにその中の「提携事業者を管理するための機能」である。利用者が日常的に触る画面ではなく、後から足された業務用の機能にあたる。</strong></p>
+<p><strong>本記録の評価では、ここが読み取るべき形である</strong>〈重要〉—— <strong>①攻撃面は、利用者から見える表面積ではなく、同じデータベースに到達できる経路の数で決まる。</strong> <strong>②提携・加盟・取引先向けの管理機能は、利用者向けの画面に比べて開発の優先度も監視の密度も低くなりやすい。</strong> <strong>③にもかかわらず、そこから会員の ID・ポイント・注文情報・連携トークンまで到達できていた（流出項目から逆算できる）。</strong></p>
+<p><strong>보안뉴스 の評価も同じ方向である</strong>（出典1。訳は本記録）—— <strong>「SQL インジェクション攻撃を受けたということは、ウェブ・アプリケーションの層で外部からの入力値をろ過する基礎的なセキュリティ措置が不十分だったという指摘が出る」。</strong></p>
+<p><strong>なぜ1つの入力検査の漏れが認証トークンの格納場所まで届いたのかは公表されていない</strong>（本記録の確認）〈未確定2〉〈重要〉—— <strong>データベースの分離、アプリケーションごとの接続アカウントの権限、トークンの保管方法（平文か暗号化か）のいずれも説明されていない。</strong></p></section>
+<section id="s7"><h2>出たのはパスワードではなくトークン——鍵そのものが外に出た<span class="b slot">被害規模・影響範囲</span></h2><p><strong>流出項目は8つに整理されている</strong>（出典1。訳・整理は本記録）〈重要〉。</p>
+<table>
+<thead>
+<tr>
+<th>分類</th>
+<th>項目</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>識別子</td>
+<td><strong>ID</strong></td>
+</tr>
+<tr>
+<td>活動の記録</td>
+<td>ポイントおよび活動記録</td>
+</tr>
+<tr>
+<td>コマース</td>
+<td>SOOP ストアの会員情報／SOOP ストアの注文情報</td>
+</tr>
+<tr>
+<td>移行の記録</td>
+<td>グローバルアカウント移行記録</td>
+</tr>
+<tr>
+<td><strong>認証トークン</strong></td>
+<td><strong>会員が許可した範囲で提携アプリが SOOP のオープン API を使うためのアクセス・リフレッシュトークン</strong></td>
+</tr>
+<tr>
+<td><strong>認証トークン</strong></td>
+<td><strong>SOOP と外部サービスのアカウント連携に使うアクセス・リフレッシュトークン</strong></td>
+</tr>
+<tr>
+<td><strong>認証トークン</strong></td>
+<td><strong>グローバル SOOP アカウントのデータ移行時に使ったアクセス・リフレッシュトークン関連の値</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>含まれないとされた項目も明示されている</strong>（出典2。訳は本記録）〈重要〉—— <strong>住民登録番号などの固有識別情報、口座番号・カード番号などの決済手段情報、配送先住所、連絡先、電子メールアドレス、SOOP アカウントのパスワード。</strong></p>
+<p><strong>本記録の評価では、この事案の中心は人数ではなくトークンである</strong>〈重要〉—— <strong>①パスワードは出ていない。しかしアクセストークンとリフレッシュトークンは「パスワードを使わずにアクセスするための値」である。出た時点で、認証を通さずに連携先へ到達できる状態になる。</strong> <strong>②リフレッシュトークンは、寿命の長い鍵である。アクセストークンが切れても、リフレッシュトークンがあれば新しいものを取り直せる。だから「無効化」が対応の中心になる。</strong> <strong>③3種類のトークンが別々に挙がっていることから、SOOP が「提携アプリ向け」「外部サービス連携向け」「アカウント移行向け」の3系統の認可を別に運用していたことが読める</strong>（流出項目からの推定）。</p>
+<p><strong>SOOP の対応はこの構造に合っている</strong>（出典1・2）〈重要〉—— <strong>流出項目に含まれる認証関連の値を破棄・無効化し、提携認証に使う秘密値（クライアントシークレットに相当すると解される）も交換した。同社は「流出したトークンはすでに期限切れか無効化されており、アカウントや連携サービスへのアクセスには使えない」と説明している</strong>（出典2。訳は本記録）。</p>
+<p><strong>ただし、無効化が流出のどれだけ後だったかは公表されていない</strong>（本記録の確認）〈未確定7〉〈重要〉—— <strong>12月6日の午後3時ごろに流出を確認し、同日に脆弱性を補完したとされるが、トークンの破棄はその「その後」と書かれているだけである。その間に悪用があったかどうかも公表されていない</strong>〈未確定11〉。</p></section>
+<section id="s8"><h2>流出範囲は「攻撃要求を再現する」方法で特定された<span class="b slot">発覚の端緒</span></h2><p><strong>確認の方法が明記されているのは、この事案の良い点である</strong>（本記録の評価）〈重要〉—— <strong>보안뉴스 はこう伝えている</strong>（出典1。訳は本記録）—— <strong>「SOOP が事故当時のウェブ接続記録をもとに攻撃要求を再現して確認した結果によれば、流出項目は（以下略）」。</strong></p>
+<p><strong>これは、流出範囲の特定として筋の通った手順である</strong>（本記録の整理）〈重要〉—— <strong>SQL インジェクションでは、攻撃者が何を取ったかはデータベースの監査ログに残っていないことが多い。しかしウェブサーバーの接続記録には「どの要求が送られたか」が残る。その要求を検証環境で同じデータに対して流し直せば、何が返っていたかを再構成できる。</strong></p>
+<p><strong>この手順が成り立つには前提が3つある</strong>（本記録の評価）〈重要〉—— <strong>①ウェブの接続記録が、クエリ文字列やリクエストボディを含めて残っていること。</strong> <strong>②攻撃を受けた時点のデータの状態が再現できること。</strong> <strong>③再現を安全に行える環境があること。</strong> <strong>自組織で同じことができるかは、①の設定にかかっている。記録が残っていなければ「分からない」としか言えなくなる。</strong></p>
+<p><strong>どのように流出に気づいたのか（監視の警報か、外部からの指摘か）は公表されていない</strong>（本記録の確認）〈未確定9〉—— <strong>攻撃から約7時間で確認に至っていることから、何らかの検知の仕組みが働いた可能性が高いが、資料に記述は無い</strong>（本記録の推定）。</p></section>
+<section id="s9"><h2>当局への申告が先、本人への通知と公表が後——順序は妥当だが3日空いた<span class="b slot">組織の対応</span></h2><p><strong>時間の並びを整理すると次のようになる</strong>（出典1・2。整理は本記録）〈重要〉。</p>
+<table>
+<thead>
+<tr>
+<th>時点</th>
+<th>出来事</th>
+<th>確認からの経過</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>12月6日 午前8時ごろ</td>
+<td>攻撃（出典2）</td>
+<td>—</td>
+</tr>
+<tr>
+<td>12月6日 午後3時ごろ</td>
+<td><strong>流出を確認</strong>（出典2）</td>
+<td>0</td>
+</tr>
+<tr>
+<td>12月6日（当日）</td>
+<td>脆弱性の補完・攻撃 IP の遮断（出典1・2）</td>
+<td>同日</td>
+</tr>
+<tr>
+<td>12月7日 午前0時24分</td>
+<td><strong>KISA へ侵害事故を申告</strong>（出典1）</td>
+<td><strong>約9時間24分</strong></td>
+</tr>
+<tr>
+<td>（時刻不明）</td>
+<td>トークンの破棄・無効化、提携認証の秘密値の交換（出典1）</td>
+<td>公表されていない</td>
+</tr>
+<tr>
+<td>12月9日</td>
+<td><strong>公示での公表と、対象会員への個別通知</strong>（出典1・2）</td>
+<td><strong>3日</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>本記録の評価では、速いところと空いたところがある</strong>〈重要〉—— <strong>速い —— 攻撃から確認まで約7時間、確認から当局への申告まで約9時間半。日付をまたがずに手続きを開始している。</strong> <strong>空いた —— 確認から公表・本人通知まで3日。その間に何を確定させていたかの説明は無いが、流出範囲の再現（攻撃要求の再現）とトークンの無効化の完了を待ったと読むのが自然である</strong>（本記録の推定）〈未確定10〉。</p>
+<p><strong>本記録の評価では、この3日の使い方は防御的に正しい</strong>〈重要〉—— <strong>トークンが無効化される前に流出を公表すれば、「使える鍵がどこにあるか」を広く知らせることになる。鍵を無効にしてから知らせる順序は理にかなっている。</strong> <strong>ただし、それを説明していないため、読者には「3日遅れた」としか見えない</strong>（本記録の評価）—— <strong>公表の文面に「無効化の完了を待った」と1行あれば、同じ判断が別の評価を受ける。</strong></p>
+<p><strong>利用者への呼びかけは二次被害に向いている</strong>（出典2）〈重要〉—— <strong>同社は、流出した情報を使った SMS・電子メール・電話によるフィッシングへの注意を促している。</strong> <strong>これは流出項目と整合している</strong>（本記録の整理）—— <strong>電子メールアドレスと連絡先は流出していないとされるが、ID・ポイント・注文情報が出ていれば、「あなたの注文について」という形の騙しは作れる。</strong></p></section>
+<section id="s10"><h2>日本の事業者が確認すべきは「トークンを何本発行し、何分で全部消せるか」<span class="b slot">評価・解釈</span></h2><p><strong>本記録は3点を抜き出す</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>①連携トークンは「個人情報」として扱われていた。</strong> <strong>SOOP の公示は、アクセストークンとリフレッシュトークンを流出項目の一覧に並べている</strong>（出典1）〈重要〉—— <strong>トークンを「技術的な値」として管理台帳の外に置いている事業者は、同じ事故が起きたときに「何が出たか」の一覧を作れない。</strong></p>
+<p><strong>②無効化の所要時間が、被害の大きさを決める。</strong> <strong>本件で SOOP が行ったのは、流出したトークンの破棄・無効化と、提携認証に使う秘密値の交換である</strong>（出典1）〈重要〉—— <strong>これを「何分で、全系統について、取りこぼしなく」できるかは、平時に試していないと分からない。</strong> <strong>本件ではトークンが3系統（提携アプリ向け・外部サービス連携向け・アカウント移行向け）に分かれていた—— 系統が増えるほど取りこぼしの余地が増える。</strong></p>
+<p><strong>③流出範囲の特定はウェブの接続記録に依存する。</strong> <strong>本件の確認は「事故当時のウェブ接続記録をもとに攻撃要求を再現する」方法で行われた</strong>（出典1）〈重要〉—— <strong>クエリ文字列やリクエストボディを記録していない構成ではこの手順が取れず、「流出したかどうか分からない」という結論しか出せない。</strong></p>
+<p><strong>本記録の整理では、この事案から出る問いは3つである</strong>〈重要〉。</p>
+<table>
+<thead>
+<tr>
+<th>問い</th>
+<th>確認する場所</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>提携・取引先向けの管理機能は、どのデータベースのどこまで届くか</strong></td>
+<td>アプリごとの接続アカウントの権限、データベースの分離</td>
+</tr>
+<tr>
+<td><strong>発行中のアクセス・リフレッシュトークンは何本あり、全部消すのに何分かかるか</strong></td>
+<td>認可サーバーの管理機能、系統ごとの一覧</td>
+</tr>
+<tr>
+<td><strong>ウェブの接続記録に、要求の中身（クエリ・ボディ）が残っているか</strong></td>
+<td>ログの設定と保存期間</td>
+</tr>
+</tbody>
+</table></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>影響を受けたサービス</th><td>**侵害されたのは SOOP ストア（숲토어）の提携管理機能である** （出典1）〈重要〉—— **SOOP ストアは SOOP の公式コマースサービスであり、 提携管理機能はそのうち提携事業者を扱う部分にあたる**（出典1）。 **流出項目には SOOP 本体側の値（ID・ポイントおよび活動記録・ オープン API の連携トークン）も含まれているため、 影響はストアの内部に閉じていない**（出典1。評価は本記録）〈重要〉—— **配信サービス本体の停止・障害は報じられていない** （本記録の確認）。<span class="b rsn">stated</span></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> **流出そのものは確認されている**（出典1・2）〈重要〉—— **SOOP は「一部会員の個人情報を外部に流出させた事実を確認した」と しており、対象を会員668名としている**（出典1・2）。 **一方、流出したトークンが実際に悪用されたか （連携先のサービスへアクセスされたか）は公表されていない** （本記録の確認）〈未確定11〉〈重要〉—— **同社は「流出したトークンはすでに期限切れか無効化されており、 アカウントや連携サービスへのアクセスには使えない」と 説明しているが、これは現在以降についての説明であり、 無効化の前に使われたかには触れていない**（出典2。整理は本記録）。　<b>時点:</b> 2026年12月9日時点（出典1・2 の報道時点、および SOOP の公示の時点）。 本記録の確認は2026年12月9日。　<b>ログの有無:</b> **ウェブの接続記録は残っており、流出範囲の特定に使われた** （出典1）〈重要〉—— **「事故当時のウェブ接続記録をもとに攻撃要求を再現して確認した」と されており、要求の中身を再構成できる水準で記録が残っていた** （出典1。訳は本記録）。 **一方、データベース側の監査記録の有無、 記録の保存期間、連携先サービスへのアクセス記録の確認状況は 公表されていない**（本記録の確認）〈未確定11〉〈重要〉。　<b>出典:</b> 1、2</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **提携・取引先向けの管理機能を、 利用者向けの画面と同じ基準で点検する —— 外部入力の検査（プレースホルダによる問い合わせの組み立て）、 認証・認可、監視の対象に入れる** （本記録の評価。出典1 の侵害経路から）〈重要〉。　<b>副作用:</b> **点検の対象が広がる**（本記録の留保）〈重要〉—— **提携向け・加盟店向け・社内向けの管理機能は数が多く、 古い実装が残っていることが多い。 棚卸しだけで工数がかかり、 改修には機能の停止調整が要る場合がある。**</div><div class=sub><b>数え方:</b> **アプリケーションごとにデータベースの接続アカウントを分け、 到達できるテーブルを必要な範囲に限る** （本記録の評価。流出項目の広さから）〈重要〉—— **特に認証トークンの格納場所は、 コマース機能の接続アカウントから見えない構成にする。**　<b>副作用:</b> **設計の変更を伴う**（本記録の留保）〈重要〉—— **既存のアプリが単一の接続アカウントで すべてのテーブルを見ている構成では、 分割に伴って問い合わせの書き換えと試験が必要になる。 移行期間中は二重の管理が発生する。**</div><div class=sub><b>数え方:</b> **発行中のアクセストークン・リフレッシュトークンを 系統ごとに一覧できるようにし、 全件を無効化する手順を平時に試しておく** （本記録の評価。出典1 の対応内容から）〈重要〉—— **提携認証に使う秘密値（クライアントシークレット）の 交換手順も同様に用意する。**　<b>副作用:</b> **全件の無効化は利用者と提携先に影響する**（本記録の留保）〈重要〉—— **連携しているアプリの再認可が必要になり、 提携先への事前連絡なしに実行すると その事業者のサービスが止まる。 「緊急時には連絡なしで実行する」ことを 契約・規約の側に書いておく必要がある。**</div><div class=sub><b>数え方:</b> **ウェブの接続記録に要求の中身（クエリ文字列・ リクエストボディ）を含め、 流出範囲を後から再現できる状態を保つ** （本記録の評価。出典1 の確認方法から）〈重要〉。　<b>副作用:</b> **記録そのものが機微になる**（本記録の留保）〈重要〉—— **リクエストボディにはパスワードや個人情報が 含まれうるため、項目の除外（マスキング）と 記録へのアクセス制御が前提になる。 保存量も増える。**</div><div class=sub><b>数え方:</b> **流出項目に含まれない情報を明示して公表する** （出典2 の公表の仕方から。評価は本記録）〈重要〉—— **SOOP は固有識別情報・決済手段情報・住所・連絡先・ 電子メール・パスワードが含まれないことを列挙した。**　<b>副作用:</b> **後の訂正の余地を狭める**（本記録の留保）〈重要〉—— **調査が進んで範囲が広がった場合、 「含まれない」と述べた項目を撤回することになる。 本件は調査中であることを明示しているが、 列挙した項目の根拠（何をもって含まれないと判断したか）は 公表されていない。**</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年12月6日 午前8時ごろ（攻撃の発生。SOOP の説明として報じられた）</td><td class=nowrap><span class="b kind">発生</span></td><td>**攻撃者が SOOP ストアの提携管理機能の SQL インジェクションの脆弱性を悪用し、 データベースへ不正にアクセスして 一部会員の個人情報を外部に流出させた**（出典1・2）〈重要〉—— **時刻（午前8時ごろ）は同社の説明として報じられた値であり、 本記録は同社の公示そのものを確認できていない** （出典2。確認は本記録）〈未確定3〉。</td></tr><tr><td class="sm nowrap tw">2026年12月6日 午後3時ごろ（流出の確認）</td><td class=nowrap><span class="b kind">判明</span></td><td>**SOOP が流出を確認した**（出典2）〈重要〉—— **確認の方法は、事故当時のウェブ接続記録をもとに 攻撃要求を再現し、何が返っていたかを突き合わせることだった** （出典1）〈重要〉。</td></tr><tr><td class="sm nowrap tw">2026年12月6日（事故当日の是正。時刻は公表されていない）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**攻撃に使われた脆弱性を補完し、攻撃に使われた IP を遮断した。 その後、流出項目に含まれるアクセストークン・リフレッシュトークンなどの 認証関連の値を破棄・無効化し、 提携認証に使う秘密値も交換した**（出典1・2）〈重要〉—— **「事故当日に脆弱性を補完した」とされるが、 トークンの無効化と秘密値の交換の時刻は公表されていない** （出典2。確認は本記録）〈未確定7〉。</td></tr><tr><td class="sm nowrap tw">2026年12月7日 午前0時24分（KISA への侵害事故の申告）</td><td class=nowrap><span class="b kind">当局・上位機関への報告（組織 → 当局の向き）</span></td><td>**SOOP が KISA へ侵害事故を申告した**（出典1）〈重要〉—— **보안뉴스 は「7日午前0時24分」としている**（出典1）—— **아주경제 は「7日午前」とのみ記している**（出典2。突き合わせは本記録）。</td></tr><tr><td class="sm nowrap tw">2026年12月9日（公示による公表と、対象会員への個別通知）</td><td class=nowrap><span class="b kind">公表</span></td><td>**SOOP が公示で事故を公表し、 対象会員には電子メールで個別に通知した**（出典1・2）〈重要〉—— **流出情報を使ったフィッシング（SMS・電子メール・電話）への 注意を呼びかけ、原因の詳細は調査中としている**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月9日（韓国の報道）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**韓国の媒体が事故を報じた**（出典1・2）—— **보안뉴스 は「SQL インジェクション攻撃を受けたということは、 ウェブ・アプリケーションの層で外部からの入力値を ろ過する基礎的なセキュリティ措置が不十分だったという指摘が出る」と 評している**（出典1。訳は本記録）。</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>流出した会員数（668名）を報じているのは1媒体のみである</span><div class=sm>아주경제（出典2）は「会員668名の個人情報が流出した事実を確認した」という SOOP の言葉を引いているが、 보안뉴스（出典1）は流出項目を詳しく列挙しながら人数に触れていない。 本記録は SOOP の公示そのものを取得できていないため、 668 という数が公示に明記されているのか、 取材に対する回答なのかを判別できない。 本記録は数値の出所を「報道が示した値」として扱い、 確度は確定値（同社が「確認した」としている値）としたうえで この齟齬を注記した。</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>KISA への申告時刻の記載が媒体間で異なる</span><div class=sm>보안뉴스（出典1）は「7日午前0時24分」と分単位で記しているが、 아주경제（出典2）は「7日午前」とのみ記している。 矛盾ではなく精度の差であり、 本記録は細かいほうを採って「2026年12月7日 午前0時24分」とし、 算出した所要時間（約9時間24分）には 起点が概数（「午後3時ごろ」）であることの留保を付けた。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>本記録は SOOP の公示そのものを取得できていない</span><div class=sm>SOOP の公示（お知らせ）は sooplive.com の公示板に掲載されているが、 当該ページは JavaScript で描画される仕組みで、 本記録の環境からは本文を取得できなかった （sooplive.co.kr は sooplive.com へ転送され、 公示の一覧・詳細のいずれも空の応答になる。 公示を取得するための API 端点も見つけられなかった）。 そのため本記録の記述は、公示を引用した韓国の2媒体 （出典1・出典2）に依存している。 攻撃の時刻（6日午前8時ごろ）、確認の時刻（同日午後3時ごろ）、 会員668名という数は、いずれも公示の原文で確認していない。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>流出項目に「含まれない」とした判断の根拠が示されていない</span><div class=sm>SOOP は固有識別情報・決済手段情報・配送先住所・連絡先・ 電子メールアドレス・パスワードが流出項目に含まれないとしているが （出典2）、何をもってそう判断したのかは説明されていない。 流出範囲の特定が「攻撃要求の再現」によるものであれば （出典1）、再現した要求が触れなかった範囲という意味になるが、 その対応関係は述べられていない。 あわせて同社は原因の詳細を調査中としているため、 範囲が後に変わる余地が残る。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>提携管理機能の1つの穴から、鍵の束までが一続きになっていた</div><div class=svgwrap><svg viewBox="0 0 182 1012" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,41.0 C91.0,41.0 91.0,112.0 16,112.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,112.0 C91.0,112.0 91.0,183.0 16,183.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,183.0 C91.0,183.0 91.0,247.0 16,247.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,183.0 C91.0,183.0 91.0,311.0 16,311.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,183.0 C91.0,183.0 91.0,382.0 16,382.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,183.0 C91.0,183.0 91.0,460.0 16,460.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,183.0 C91.0,183.0 91.0,538.0 16,538.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,460.0 C91.0,460.0 91.0,687.0 16,687.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,538.0 C91.0,538.0 91.0,687.0 16,687.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,751.0 C91.0,751.0 91.0,822.0 16,822.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,822.0 C91.0,822.0 91.0,112.0 16,112.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,822.0 C91.0,822.0 91.0,460.0 16,460.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,822.0 C91.0,822.0 91.0,538.0 16,538.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,822.0 C91.0,822.0 91.0,687.0 16,687.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,822.0 C91.0,822.0 91.0,900.0 16,900.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,822.0 C91.0,822.0 91.0,971.0 16,971.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">外部の攻撃者（身元・IP</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> は非公表）</text><rect x="16" y="80.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="102.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">SOOP ストアの提携管</text><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">理機能（SQL インジェ</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">クションの脆弱性）</text><rect x="16" y="158.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="180.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">データベース（会員情報・</text><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ストア情報・トークン）</text><rect x="16" y="222.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="244.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">会員の ID・ポイント・</text><text x="91.0" y="258.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">活動記録（668名分）</text><rect x="16" y="286.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="308.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">SOOP ストアの会員情</text><text x="91.0" y="322.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">報・注文情報</text><rect x="16" y="350.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="372.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">グローバルアカウント移行</text><text x="91.0" y="386.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">記録・移行用トークン関連</text><text x="91.0" y="400.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">の値</text><rect x="16" y="428.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="450.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">提携アプリがオープン A</text><text x="91.0" y="464.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">PI を使うためのアクセ</text><text x="91.0" y="478.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ス・リフレッシュトークン</text><rect x="16" y="506.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="528.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">外部サービスとのアカウン</text><text x="91.0" y="542.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ト連携用アクセス・リフレ</text><text x="91.0" y="556.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ッシュトークン</text><rect x="16" y="584.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="606.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">流出していないとされた項</text><text x="91.0" y="620.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">目（固有識別情報・口座／</text><text x="91.0" y="634.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">カード番号・住所・連絡…</text><rect x="16" y="662.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="684.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">提携アプリ・外部サービス</text><text x="91.0" y="698.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（連携先）</text><rect x="16" y="726.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="748.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">事故当時のウェブ接続記録</text><text x="91.0" y="762.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（攻撃要求の再現に使用）</text><rect x="16" y="790.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="812.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">SOOP（脆弱性の補完・</text><text x="91.0" y="826.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">IP 遮断・トークン無効</text><text x="91.0" y="840.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">化・秘密値の交換）</text><rect x="16" y="868.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="91.0" y="890.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">KISA（12月7日 0</text><text x="91.0" y="904.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">0:24 に侵害事故を申</text><text x="91.0" y="918.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">告）</text><rect x="16" y="946.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="968.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">対象会員（12月9日に電</text><text x="91.0" y="982.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">子メールで個別通知）</text></svg></div><div class=fn>보안뉴스（出典1）と아주경제（出典2）が伝えた SOOP の公示の内容から、本記録が整理した図である。 **実線はデータの流れ、太字のノードは流出が確認された値を示す。** **提携管理機能からデータベースへの到達範囲（権限の設計）は 公表されていないため、図は流出項目から逆算した構造である。**</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">検知した</span><div class=sm>**約7時間後に流出が確認されている**（出典2）〈重要〉—— **同日午前8時ごろの攻撃を同日午後3時ごろに確認しており、 何らかの検知が働いたと読める**（本記録の推定）—— **ただし、どのように気づいたかは公表されていない**〈未確定9〉—— **本記録の評価では、SQL インジェクションの試行は ウェブの接続記録に現れる（異常な引用符・ `UNION`・時間差の問い合わせ）ため、 WAF か記録の監視で検知できる段階である。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>外部入力を使う問い合わせをプレースホルダ （パラメータ化された問い合わせ）で組み立てる。<span class=sm>　**根本の対策である**（本記録の評価）〈重要〉—— **보안뉴스 も「ウェブ・アプリケーションの層で 外部からの入力値をろ過する基礎的なセキュリティ措置が 不十分だった」と指摘している**（出典1）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>提携・取引先向けの管理機能を WAF の保護対象に含め、 SQL インジェクションの試行を遮断・記録する。<span class=sm>　**本記録の評価である**〈重要〉—— **利用者向けの画面だけを保護対象にしていると、 本件のような業務向け機能が抜ける。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典1・2。確認は本記録）〈未確定11〉—— **本記録の評価では、この段階の痕跡は データベース側の監査記録（通常と異なる量の読み出し、 認証トークンのテーブルへの参照）に残りうる**〈重要〉—— **本件ではウェブの接続記録から攻撃要求を再現する方法が 採られており、データベース側の記録の有無は不明である。**</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>認証トークンの格納場所を、コマース機能の 接続アカウントから見えない位置に分ける。<span class=sm>　**本記録の評価である**〈重要〉—— **流出項目にトークンが含まれたことから、 同じ接続アカウントで到達できていたと読める （構成は公表されていない）。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>リフレッシュトークンを平文で保存せず、 ハッシュ化して保管する。<span class=sm>　**本記録の評価である**〈重要〉—— **ハッシュ化されていれば、 読み出されても鍵としては使えない。 本件での保管方法は公表されていない**〈未確定2〉。</span></div></td></tr><tr><td class=nowrap><span class="b stage">持ち出し</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（本記録の確認）〈未確定12〉—— **本記録の評価では、SQL インジェクションによる 読み出しは応答として返るため、 「外向きの大量転送」としては見えにくい —— 検知の勘所は入口（要求の形）と データベースの読み出し量にある。**</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>応答の大きさと件数に上限を設け、 通常の範囲を超える問い合わせを遮断・警報する。<span class=sm>　**本記録の評価である**〈重要〉—— **管理機能は「1件ずつ見る」用途が多く、 一度に大量を返す必要がないことが多い。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">公表されていない</span><div class=sm>**無効化の前に悪用があったかは公表されていない** （本記録の確認）〈未確定11〉〈重要〉—— **本記録の評価では、確認する場所は オープン API のアクセス記録と連携先サービス側の アクセス記録である —— 流出したトークンによる呼び出しがあったかは そこで突き合わせられる。**</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>発行中のトークンを系統ごとに一覧でき、 全件を短時間で無効化できる仕組みを用意する。<span class=sm>　**本件で実際に行われた対応である**（出典1）〈重要〉—— **本記録の評価では、所要時間が被害の大きさを決める。 平時に試していなければ、 事故のときに系統の取りこぼしが出る。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>リフレッシュトークンの寿命を短くし、 1回使うと置き換わる方式にする。<span class=sm>　**本記録の評価である**〈重要〉—— **流出した時点で古い値が無効になっていれば、 鍵としての価値が下がる。 本件での寿命・方式は公表されていない。**</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**流出項目に含まれるアクセストークン・リフレッシュトークンなどの 認証関連の値を破棄・無効化し、 提携認証に使う秘密値も交換した**（出典1）〈重要〉—— **流出対象に限らず提携認証の秘密値まで交換している。**</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr><tr><td>**当局への申告（12月7日午前0時24分）を先に行い、 公表と本人通知（12月9日）を3日後にした**（出典1・2）〈重要〉。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm></td></tr><tr><td>**流出項目を8つに分けて列挙し、 あわせて「含まれない項目」（固有識別情報・決済手段情報・ 住所・連絡先・電子メール・パスワード）も列挙した**（出典1・2）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>発行しているアクセストークン・リフレッシュトークンを 「個人情報の一覧」に載せる。技術的な値として管理台帳の外に置かない。</div><div class=lw>**本件では、流出項目の一覧に3系統のトークンが並んでいる** （出典1）〈重要〉—— **パスワードは流出していないが、 トークンは「パスワードを使わずにアクセスするための値」であり、 出た時点で連携先への到達が可能になる**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **自社が発行・保管している認証関連の値を棚卸しする**—— **系統（自社アプリ向け・提携先向け・外部サービス連携向け・ 移行用）ごとに、発行数・寿命・保管方法（平文かハッシュか）・ 無効化の手段を一覧にする。 個人情報の取扱い台帳に載せ、 事故時の「流出項目」の候補として扱う。**</div></li><li><div class=lp>「全トークンを無効化するのに何分かかるか」を平時に測る。 事故の被害の大きさはこの時間で決まる。</div><div class=lw>**本件の対応の中心は、流出したトークンの破棄・無効化と 提携認証の秘密値の交換である**（出典1）〈重要〉—— **系統が3つに分かれており、 系統が増えるほど取りこぼしの余地が増える**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **系統ごとに全件無効化の手順書を作り、 検証環境で実行して所要時間を記録する**—— **提携先に影響が出る操作であるため、 「緊急時には事前連絡なしで実行する」ことを 提携契約・API 利用規約に書いておく。 連絡なしで実行できない状態は、 事故のときに実行できない状態と同じである。**</div></li><li><div class=lp>提携先・取引先向けの管理機能を、 利用者向けの画面と同じ点検対象に入れる。</div><div class=lw>**本件の入口は、公式コマースの 「提携管理機能」という業務向けの機能である**（出典1）〈重要〉—— **利用者から見える表面積ではなく、 同じデータベースに到達できる経路の数が攻撃面を決める** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **自社のウェブ資産を「利用者向け／提携先向け／社内向け」で 分類し、脆弱性診断・WAF の保護・ログの採取・監視の 4点について適用状況を表にする**—— **抜けている欄があれば、それが本件と同じ入口である。**</div></li><li><div class=lp>公表の文面に「なぜこの時点で公表したか」を1行入れる。</div><div class=lw>**本件は確認から公表まで3日空いている**（出典1・2）〈重要〉—— **本記録の評価では、トークンの無効化を待った 防御的な順序と読めるが、その説明が無いため 外からは単なる遅れに見える。**</div><div class=la><b>取るべき行動</b> **自社の公表の雛形に、 「鍵の無効化・影響範囲の確定・当局への申告を終えてから 公表した」という趣旨を書く欄を作る**—— **順序を説明しない公表は、 正しい判断をしていても遅延として評価される。**</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>ウェブの接続記録に要求の中身（クエリ文字列・ボディ）を残す。 流出範囲の特定はここに依存する。</div><div class=lw>**本件の流出範囲は「事故当時のウェブ接続記録をもとに 攻撃要求を再現して」特定された**（出典1）〈重要〉—— **記録が残っていなければ、 「流出したかどうか分からない」という結論しか出せない** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **ウェブサーバー／ロードバランサ／アプリの記録設定を確認し、 クエリ文字列が残っているかを実際のログで確かめる**—— **ボディを残す場合はパスワードなどの項目を除外する。 保存期間を「事故の調査に必要な長さ」で決める （数日では足りない）。 あわせて、取得した記録から攻撃要求を安全に再現できる 検証環境を用意しておく。**</div></li><li><div class=lp>外部入力を使う問い合わせをすべてプレースホルダで組み立て、 文字列連結が残っている箇所を機械的に洗い出す。</div><div class=lw>**本件は SQL インジェクションである**（出典1）〈重要〉—— **보안뉴스 は「ウェブ・アプリケーションの層で 外部からの入力値をろ過する基礎的なセキュリティ措置が 不十分だった」と指摘している**（出典1。訳は本記録）。</div><div class=la><b>取るべき行動</b> **静的解析で文字列連結による問い合わせの組み立てを検出し、 一覧を作る**—— **古い管理画面・バッチ・レポート出力は 見落とされやすいので対象に含める。 検出した箇所にはテストを添えて直す （直したつもりで残る箇所が最も危ない）。**</div></li><li><div class=lp>アプリごとにデータベースの接続アカウントを分け、 認証トークンの格納場所を他のアプリから見えなくする。</div><div class=lw>**本件ではコマース機能の脆弱性から 認証トークンまで到達している**（出典1 の流出項目から。評価は本記録）〈重要〉—— **権限の設計が公表されていないため断定はできないが、 1つの入力検査の漏れが トークンの格納場所まで届いたことは流出項目から確認できる。**</div><div class=la><b>取るべき行動</b> **データベースの接続アカウントを機能単位で分け、 参照できるテーブルを最小にする**—— **認証トークンのテーブルは、 認可サーバーの接続アカウントだけが読める状態にする。 既存の構成では段階移行になるため、 まず「どのアプリがどのテーブルを読んでいるか」の 一覧を作ることから始める。**</div></li><li><div class=lp>リフレッシュトークンをハッシュ化して保管し、 1回使うと置き換わる方式にする。</div><div class=lw>**流出したのは鍵そのものである**（出典1）〈重要〉—— **ハッシュ化されていれば、 読み出されても鍵としては使えない**（本記録の評価）—— **本件での保管方法は公表されていない**〈未確定2〉。</div><div class=la><b>取るべき行動</b> **リフレッシュトークンの保管をハッシュ値に変え、 利用のたびに値を置き換える方式（ローテーション）を入れる**—— **置き換えの際に古い値が使われたら 盗用として扱い、その系統を無効化する仕組みを併せて入れる。**</div></li><li><div class=lp>管理機能の応答に件数・サイズの上限を設け、 超える問い合わせを警報にする。</div><div class=lw>**本件のような読み出しは、 応答として返るため外向きの大量転送には見えにくい** （本記録の評価）〈重要〉—— **管理機能は「1件ずつ見る」用途が多く、 一度に大量を返す必要がないことが多い。**</div><div class=la><b>取るべき行動</b> **提携先向け・社内向けの管理機能について、 1回の応答で返す件数の上限を決めて実装する**—— **上限に達した要求を記録し、 一定回数を超えたら警報にする。 正規の一括出力が必要な機能は、 別の経路（承認付きのエクスポート）に分ける。**</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 本体サービスとは別に、後から足したコマース・ポイント・ 提携事業者向けの機能があり、 それらが本体と同じ会員データベースに到達できる。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> OAuth などのアクセストークン・リフレッシュトークンを発行しており、 それらを平文で保存している、 または保存方法を把握していない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> 発行中のトークンを系統ごとに一覧できず、 全件を無効化する手順を試したことがない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> ウェブの接続記録にクエリ文字列やリクエストボディが残っておらず、 過去の要求を再現できない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 脆弱性診断や WAF の保護対象が利用者向けの画面に限られ、 提携先向け・社内向けの管理機能が外れている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 緊急時に提携先への事前連絡なしでトークン・秘密値を 無効化・交換できることが、契約や利用規約に書かれていない。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月9日 06:26 UTC 보안뉴스（boannews・韓国）</span> <a href="https://www.boannews.com/news/articleView.html?idxno=147887" target="_blank" rel="noreferrer noopener nofollow">SOOP、ハッキングで個人情報流出... SQL インジェクションにやられた</a> <span class="b kind">記事</span><span class=sm>（(韓国語。**SOOP の公示を引用した報道。 2026年12月9日収集分の記事として本記録が保有している**〈重要〉—— **当事者の公示そのものは取得できなかった（齟齬3に記録）ため、 本記録はこの記事と出典2 を通じて公示の内容を参照している。** **確認できたこと** —— **①公示の文言 —— 「今月6日、許可を受けていない外部の攻撃者が 当社システムに異常にアクセスし、 一部会員の個人情報を流出させた事実を確認した」。** **②侵害経路 —— 「公式コマースサービス『SOOP ストア』の提携管理機能の セキュリティ脆弱性（SQL インジェクション）を悪用し、 データベースに異常にアクセス」。** **③流出範囲の確認方法 —— 「事故当時のウェブ接続記録をもとに攻撃要求を再現して確認」。** **④流出項目8件（ID／ポイントおよび活動記録／ SOOP ストアの会員情報／同注文情報／グローバルアカウント移行記録／ 提携アプリのオープン API 用アクセス・リフレッシュトークン／ 外部サービス連携用アクセス・リフレッシュトークン／ グローバルアカウント移行用トークン関連の値）。** **⑤対応 —— 脆弱性の補完、攻撃 IP の遮断、 認証関連の値の破棄・無効化、提携認証の秘密値の交換。** **⑥2026年12月7日午前0時24分に KISA へ侵害事故を申告。** **⑦同社の謝罪の言葉。** **⑧「SQL インジェクション攻撃を受けたということは、 ウェブ・アプリケーションの層で外部からの入力値を ろ過する基礎的なセキュリティ措置が不十分だったという指摘が出る」という 媒体の評価。** **確認できなかったこと —— 流出した会員数の記載は無い**)）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月9日 16:05 KST 아주경제（Aju Business Daily・韓国）</span> <a href="https://ajunews.com/view/20261209160558551" target="_blank" rel="noreferrer noopener nofollow">SOOP、会員668名の個人情報流出…「アカウントのパスワード・カード番号は含まれず」</a> <span class="b kind">記事</span><span class=sm>（(韓国語。**SOOP の公示と同社の説明を引用した報道。 本記録が取得した**〈重要〉—— **確認できたこと** —— **①「会員668名の個人情報が流出した事実を確認した」という同社の言葉。** **②攻撃は6日午前8時ごろ、流出の確認は同日午後3時ごろ。** **③公表は9日。** **④流出していないとされた項目 —— 住民登録番号などの固有識別情報、口座番号・カード番号などの 決済手段情報、配送先住所、連絡先、電子メールアドレス、 SOOP アカウントのパスワード。** **⑤「流出したトークンはすでに期限切れか無効化されており、 アカウントや連携サービスへのアクセスには使えない」という同社の説明。** **⑥対象会員へ電子メールで個別に通知。** **⑦KISA への申告は「7日午前」（時刻は分単位では記していない）。** **⑧同社は原因の詳細を調査中とし、 流出情報を使った SMS・電子メール・電話による フィッシングへの注意を呼びかけている。** **確認できなかったこと —— 個人情報保護委員会（개인정보보호위원회）への言及は無い**)）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月9日</span> <span class="b rev">新規作成</span> **2026年12月9日収集分の記事 〈output/articles/20261209/0233_boannews_soop-sql.md〉を起点に作成した**〈重要〉—— **裏取りとして、SOOP の公示（sooplive.com の公示板）を 取得しようとしたが、JavaScript で描画される仕組みのため 本文を取得できなかった（齟齬3に記録）。 公示の内容を引用している韓国の2媒体（出典1・出典2）で 記述を突き合わせた。** **当事者の公表そのものを参照できていないため、 `primary_source_disclosure: not_applicable` とし、 数値の出所は「報道が示した値」として扱った。**</li></ul></div></div>
+<div class="blk " id="s22"><h3>タグ</h3><span class="b tag">SOOP</span><span class="b tag">숲</span><span class="b tag">AfreecaTV</span><span class="b tag">韓国</span><span class="b tag">SQLインジェクション</span><span class="b tag">個人情報流出</span><span class="b tag">アクセストークン</span><span class="b tag">リフレッシュトークン</span><span class="b tag">OAuth</span><span class="b tag">オープンAPI</span><span class="b tag">アカウント連携</span><span class="b tag">提携管理機能</span><span class="b tag">숲토어</span><span class="b tag">KISA</span><span class="b tag">侵害事故申告</span><span class="b tag">トークン無効化</span><span class="b tag">クライアントシークレット</span><span class="b tag">ウェブ接続記録</span><span class="b tag">フィッシング注意</span><span class="b tag">ライブ配信</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-09 18:04 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
