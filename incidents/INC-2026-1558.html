@@ -1,0 +1,1403 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Jira DC パストラバーサル悪用 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1558</span>Jira DC パストラバーサル悪用</h1>
+<header class="site-header">
+  <p class="subtitle">**Jira Software Data Center のパストラバーサル2件（CVE-2026-21606・
+CVE-2026-21607）に、悪用試行が観測されている**（出典3・出典4）〈重要〉。
+**Atlassian は2026年11月17日に修正版（10.3.27／11.3.13）を出した**
+（出典1・出典2。本記録が両方の課題票を取得して確認した）。
+**いずれも CVSS 4.0 で 8.7（High）、
+認証されていない遠隔の攻撃者が、本来の資源の場所の外にある
+保護されたウェブアプリケーションのファイルを読み取れる**
+（出典1・出典2。原文英語。本記録が訳した）〈重要〉——
+**利用者の操作は不要（UI:N）である。**
+**欠陥が入り込んだのは 10.3.26 と 11.3.12 である**（出典1・出典2）。
+**カナダサイバーセキュリティセンターは2026年12月7日に
+勧告 AV26-1166 を Update 1 として更新し、
+「公開情報による報告は、CVE-2026-21606 と CVE-2026-21607 について
+悪用の試行が観測されていることを示している」と記した**
+（出典3。原文英語。本記録が訳した）〈重要〉。
+**Shadowserver 財団が2026年12月6日に全世界を走査し、
+この2件の脆弱性を持つ Jira Data Center の実行インスタンスの
+IP アドレスが 332 件、公開ネットワークに露出していることを
+確認したと報じられている**（出典4）〈差異1〉——
+**Shadowserver 自身の公表を本記録は確認できていない。**
+**国別では米国 77 件・イラン 50 件・ドイツ 43 件・中国 33 件である**
+（出典4）——**日本の件数は示されていない**〈未確定1〉。</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">脆弱性の放置</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年11月17日（Atlassian の修正公開・カナダ当局の勧告初版）</span>
+  <span>最終更新: 2026年12月9日（本記録の作成日）</span>
+</div>
+
+<div class="lead"><p><strong>修正は出ています。19日後に 332 件が残っていました</strong>（出典1・出典2・出典4。本記録の算出）〈重要〉。</p>
+<p><strong>Atlassian が2026年11月17日、Jira Software Data Center のパストラバーサル2件を修正しました</strong>（出典1・出典2。本記録が両方の課題票を取得して確認した）。<strong>CVE-2026-21606 と CVE-2026-21607 です。</strong></p>
+<p><strong>どちらも CVSS 4.0 で 8.7、深刻度 High です</strong>（出典1・出典2）。<strong>認証されていない遠隔の攻撃者が、本来の資源の場所の外にある保護されたウェブアプリケーションのファイルを読み取れます（原文英語。本記録が訳した）。</strong> <strong>利用者の操作は不要です（UI:N）。</strong></p>
+<p><strong>ベクトルは AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N です</strong>（出典1・出典2）〈重要〉。<strong>読み出し（機密性 VC:H）に全振りで、完全性と可用性への影響は無しとされています。</strong></p>
+<p><strong>欠陥が入ったのは 10.3.26 と 11.3.12 です</strong>（出典1・出典2）。<strong>修正版は 10.3.27 と 11.3.13 です。</strong> <strong>課題票は11月12日に作成され、11月17日18時に解決扱いになっています。</strong></p>
+<p><strong>ここから悪用の話になります</strong>（出典3）〈重要〉。</p>
+<p><strong>カナダサイバーセキュリティセンターが12月7日、勧告 AV26-1166 を Update 1 として更新しました（本記録が原文を確認した）。</strong> <strong>「公開情報による報告は、CVE-2026-21606 と CVE-2026-21607 について悪用の試行が観測されていることを示している」（原文英語。本記録が訳した）。</strong></p>
+<p><strong>当局自身の観測ではありません</strong>（本記録の明示）〈重要〉。<strong>公開情報の引用であり、観測主体・方法・件数は示されていません</strong>〈未確定4〉。</p>
+<p><strong>その公開情報の中身とされているのが、走査の結果です</strong>（出典4）。</p>
+<p><strong>Shadowserver 財団が12月6日に全世界を走査し、この2件の脆弱性を持つ Jira Data Center の実行インスタンスのIP アドレスが 332 件、公開ネットワークに露出していることを確認した——と報じられています</strong>（出典4）〈差異1〉。<strong>あわせてハニーポットのセンサーでも、この脆弱性に対する悪用の試行を観測したとされています。</strong></p>
+<p><strong>本記録は Shadowserver 自身の公表を確認できていません</strong>（本記録の明示）〈差異1〉〈重要〉。<strong>確認したのは出典4（iThome）の記述と、出典3が「公開情報による報告」に言及していることまでです。</strong></p>
+<p><strong>国別の分布は、米国 77 件・イラン 50 件・ドイツ 43 件・中国 33 件です</strong>（出典4）。<strong>出典4は「イランの数がドイツと中国より多いのがやや目を引く」と記しています。</strong></p>
+<p><strong>日本の件数はありません</strong>〈未確定1〉。<strong>上位4か国しか示されていないため、日本が含まれるかどうかも分かりません。</strong></p>
+<p><strong>出典4は注意も添えています</strong>（出典4）〈重要〉。<strong>「IP アドレスの地理的位置はシステムの所在地または登録地を反映するにとどまり、利用者の組織的背景を推断する根拠にはならない」。</strong></p>
+<p><strong>そして、ここまでに無いものを確認しておきます</strong>（本記録の明示）〈重要〉。<strong>悪用が成功した事例は、どの出典にもありません</strong>〈未確定3〉。<strong>観測されているのは「露出」と「試行」です。</strong></p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（8件）">公表・報道からわかったこと（8件）</a></li><li><a href="#s14" title="事案の詳細">事案の詳細</a></li><li><a href="#s15" title="経過">経過</a></li><li><a href="#s16" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s17" title="波及の構造">波及の構造</a></li><li><a href="#s18" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s19" title="対応の評価">対応の評価</a></li><li><a href="#s20" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s21" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s22" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s23" title="出典">出典</a></li><li><a href="#s24" title="この記録の更新履歴">この記録の更新履歴</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>12</span></div><ul><li><span class=ui>日本国内の露出インスタンス数</span><span class="b rsn">公表されていない</span><div class=sm>**示されているのは上位4か国のみである**（出典4）
+〈未確定1〉〈重要〉——
+**米国 77・イラン 50・ドイツ 43・中国 33 で、
+合計 203 件。**
+**332 件のうち残り 129 件の内訳は示されていない**
+（本記録の算出）——
+**日本が含まれるかどうかも分からない。**
+**本記録は「日本が入っていないから少ない」とは読まない**
+（本記録の明示）。
+**なお出典4は、IP の地理的位置から
+利用者の組織的背景を推断してはならないと注意している。**
+</div></li><li><span class=ui>悪用試行の観測主体・観測の方法・件数・開始時期</span><span class="b rsn">公表されていない</span><div class=sm>**カナダ当局は「公開情報による報告」として引用している**
+（出典3）〈未確定4〉〈重要〉——
+**当局自身の観測ではなく、観測主体も示していない。**
+**出典4は Shadowserver がハニーポットのセンサーで
+観測したと報じているが〈差異1〉、
+件数・時期・試行の内容は示されていない。**
+**したがって「悪用がいつ始まったか」は分からない**
+（本記録の明示）——
+**本記録が算出した20日（T2→T5）は
+「観測の公表までの日数」である。**
+</div></li><li><span class=ui>悪用が成功した事例・侵害された組織</span><span class="b rsn">公表されていない</span><div class=sm>**どの出典にも示されていない**
+（出典1・出典2・出典3・出典4）〈未確定3〉〈重要〉。
+**観測されているのは「露出」（332 件）と
+「悪用の試行」であり、侵害の成立ではない。**
+**本記録は「試行」を「侵害」と書き換えない**
+（本記録の明示）。
+**一方、「成功例が無い」とも言えない**（本記録の評価）——
+**読み取り系の脆弱性は業務を止めないため、
+気づかれないまま使われうる。**
+</div></li><li><span class=ui>2件が別の CVE として割り振られた理由</span><span class="b rsn">公表されていない</span><div class=sm>**CVSS・ベクトル・影響版・修正版が完全に一致している**
+（出典1・出典2。本記録が突き合わせた）
+〈未確定6〉〈重要〉。
+**到達経路の違いなのか、別の箇所にある同種の欠陥なのかは、
+どちらの課題票にも説明が無い**（本記録の確認）。
+**実務上の影響は小さい**（本記録の評価）——
+**どちらも同じ修正版（10.3.27 以降／11.3.13 以降）で
+対応できるため、1回の更新で済む。**
+</div></li><li><span class=ui>脆弱性の到達経路（エンドポイント・要求の形）</span><span class="b rsn">意図的に非開示</span><div class=sm>**公表されていない**（出典1・出典2・出典3）
+〈未確定10〉〈重要〉——
+**Atlassian の課題票は脆弱性の種別と CVSS を示すにとどまり、
+技術的詳細を含んでいない。**
+**カナダ当局の勧告も同様である。**
+**理由は説明されていないが、
+未適用の環境が多い段階で詳細を出せば悪用が容易になる、
+という配慮とみられる**（本記録の推論）。
+**実務上の影響は、防御側が狙いを絞った検知規則を
+書けないことである**（本記録の評価）——
+**できるのはパストラバーサル一般の検知にとどまる。**
+</div></li><li><span class=ui>読み取れるファイルの種類・範囲</span><span class="b rsn">公表されていない</span><div class=sm>**公表されていない**（出典1・出典2・出典4）〈重要〉。
+**出典1・出典2が述べているのは
+「本来の資源の場所の外にある保護された
+ウェブアプリケーションのファイルを読み取れる」ことと、
+その結果として機密情報の漏えいを引き起こしうることまでである
+（出典4も同じ趣旨）。**
+**設定ファイルが読めるのか、
+Jira の課題データが読めるのか、
+ファイルシステム全体に及ぶのかは示されていない**
+（本記録の確認）。
+**本記録は範囲を推定しない**（本記録の明示）——
+**attack.chain の collection 以降は本記録の評価であり、
+観測ではないと明示している。**
+</div></li><li><span class=ui>修正公開前の悪用（ゼロデイとしての利用）があったか</span><span class="b rsn">公表されていない</span><div class=sm>**どの出典にも記述が無い**〈未確定2〉〈重要〉。
+**Atlassian の課題票2件には実環境での悪用への言及が無い**
+（出典1・出典2。本記録の確認）。
+**悪用試行の記述は、修正公開（11月17日）より後の
+カナダ当局 Update 1（12月7日）と出典4にのみある。**
+**したがって本記録は、原因に「未知の脆弱性の悪用」を
+併記していない**（本記録の判断）——
+**ただし「修正前の悪用が無かった」と確認したわけではない。**
+</div></li><li><span class=ui>332 件の内訳（意図的な公開か・管理されていない資産か）</span><span class="b rsn">公表されていない</span><div class=sm>**走査結果は区別していない**（出典4）〈未確定9〉〈重要〉。
+**「意図して外部公開している Jira Service Management」と
+「意図せず露出している Jira」は、
+外からは同じに見える**（本記録の整理）。
+**また、停止調整が付かずに適用を待っているものと、
+そもそも管理されていないものの区別も付かない。**
+**実務上、自組織がどれに当たるかは
+自分で棚卸ししないと分からない**（本記録の評価）。
+</div></li><li><span class=ui>欠陥が導入された版（10.3.26・11.3.12）の公開日</span><span class="b rsn">公表されていない</span><div class=sm>**課題票に示されていない**（出典1・出典2。
+本記録の確認）〈未確定8〉——
+**そのため「欠陥が存在した期間」を算出できない。**
+**本記録が算出したのは
+「修正公開から走査まで」の19日（T2→T4）のみである**
+（本記録の明示）。
+</div></li><li><span class=ui>報告者・発見者・報告日</span><span class="b rsn">公表されていない</span><div class=sm>**課題票に示されていない**（出典1・出典2。
+本記録の確認）〈未確定11〉。
+**したがって本記録が算出した5日（T1→T2）は
+「課題票の作成から解決まで」であり、
+「報告を受けてから修正まで」ではない**（本記録の明示）〈重要〉。
+**外部の研究者による報告か、内部で見つけたものかも
+分からない。**
+</div></li><li><span class=ui>クラウド版（Atlassian が運用する版）が影響を受けるか</span><span class="b rsn">公表されていない</span><div class=sm>**課題票の対象は Data Center 版である**
+（出典1・出典2）〈未確定12〉〈重要〉——
+**クラウド版への言及は無い。**
+**本記録は「クラウド版は影響を受けない」と
+確認していない**（本記録の明示）——
+**言及が無いことと、影響が無いことは別である。**
+**なお、クラウド版の場合は修正の適用が
+Atlassian 側で行われるため、
+利用組織側の適用作業は発生しない構造にある**
+（本記録の整理）。
+</div></li><li><span class=ui>CISA KEV への収載の有無</span><span class="b rsn">探索したが未発見</span><div class=sm>**本記録は確認していない**（本記録の明示）
+〈未確定7〉〈重要〉——
+**出典1〜4のいずれにも KEV への言及が無い。**
+**悪用試行が観測されている段階（出典3）では
+KEV の収載条件（実環境での悪用の確認）を
+満たすかどうかは判断できない**（本記録の整理）——
+**「試行」と「悪用の確認」は別である。**
+**読者が自組織の対応優先度を KEV に基づいて決めている場合、
+本記録ではなく KEV の一覧を直接確認すること。**
+</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Atlassian</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Shadowserver Foundation</span><span class="b role">報告したベンダー</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Canadian Centre for Cyber Security（カナダサイバーセキュリティセンター）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>脆弱性を持つ Jira Data Center の露出インスタンス数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>332<span class=fu>件</span></div><div class=fn>**2026年12月6日の走査時点の値である**（出典4）〈重要〉。
+**数えているのは「IP アドレス」であり
+「組織」ではない**（本記録の明示）〈重要〉——
+**1組織が複数のインスタンスを持つこともあり、
+逆に複数の組織が1つの IP の背後にいることもある。**
+**「露出」であり「侵害」ではない**（本記録の明示）
+〈未確定3〉——
+**公開ネットワークから到達でき、
+脆弱な版であると判定されたものの数である。**
+**本記録は Shadowserver 自身の公表を確認できていない**
+〈差異1〉——**出典4（iThome）経由の値である。**
+**「意図して公開しているもの」と
+「意図せず露出しているもの」は区別されていない**
+〈未確定9〉。
+</div></div><div class=fig><div class=fh><span class=fl>露出インスタンスのうち米国の件数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>77<span class=fu>件</span></div><div class=fn>**国別で最多である**（出典4）〈重要〉。
+**出典4は「IP アドレスの地理的位置はシステムの所在地
+または登録地を反映するにとどまり、
+利用者の組織的背景を推断する根拠にはならない」と
+注意している**（出典4）——
+**本記録もこの注意に従う。**
+**上位4か国の合計は 203 件であり、
+332 件のうち 129 件の内訳は示されていない**
+（本記録の算出）〈未確定1〉。
+</div></div><div class=fig><div class=fh><span class=fl>露出インスタンスのうちイランの件数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>50<span class=fu>件</span></div><div class=fn>**国別で2位である**（出典4）〈重要〉——
+**出典4は「イランの数がドイツと中国より多いのが
+やや目を引く」と記している。**
+**本記録はこの観察に解釈を加えない**（本記録の明示）〈重要〉——
+**制裁下での商用ソフトウェアの利用形態、
+IP の登録地と実際の所在地の差、
+走査の到達性の偏りなど、複数の説明がありうるが、
+どれも出典に根拠が無い。**
+**出典4自身の注意（地理的位置から組織的背景を
+推断してはならない）がここに直接当たる。**
+</div></div><div class=fig><div class=fh><span class=fl>露出インスタンスのうちドイツの件数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>43<span class=fu>件</span></div><div class=fn>**国別で3位である**（出典4）。
+**数えているのは IP アドレスであり組織ではない**
+（本記録の明示）。
+</div></div><div class=fig><div class=fh><span class=fl>露出インスタンスのうち中国の件数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>33<span class=fu>件</span></div><div class=fn>**国別で4位である**（出典4）。
+**数えているのは IP アドレスであり組織ではない**
+（本記録の明示）。
+**日本の件数は示されていない**〈未確定1〉。
+</div></div><div class=fig><div class=fh><span class=fl>修正公開から走査までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>19<span class=fu>日</span></div><div class=fn>**本記録の算出である**〈重要〉——
+**修正公開が2026年11月17日（T2）、
+走査が2026年12月6日（T4）。**
+**この19日間に 332 件が未適用のまま露出していた**
+（本記録の整理）。
+**ただし、332 件のすべてが19日間ずっと露出していた
+ことを示すものではない**（本記録の明示）——
+**走査は12月6日の一時点の観測である。**
+</div></div><div class=fig><div class=fh><span class=fl>両 CVE の CVSS 4.0 基本評価値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>8.7<span class=fu>点</span></div><div class=fn>**2件とも同一である**（出典1・出典2。本記録が確認した）〈重要〉——
+**ベクトルも完全に一致する
+（CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/
+SC:N/SI:N/SA:N）。**
+**深刻度は High。**
+**ただし課題票には不整合がある**（本記録が確認した）〈差異3〉——
+**説明文は 8.7 とするが、「CVSS Score」の欄は 0 を表示している。
+これは2件の課題票の双方で同じである。**
+**本記録は説明文の 8.7 を採る**（本記録の判断）——
+**ベクトルから計算される値と整合し、
+出典4も「CVSS 4.0 評点はいずれも 8.7 点」と記している。**
+**この値は件数ではなく評点である**（本記録の明示）〈重要〉——
+**スキーマに評点の性質を表す値が無いため
+件数として格納しているが、
+他の件数と足し合わせて読まないこと。**
+</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**本記録に書けるのは「どこまで観測されているか」である**
+（出典1・出典2・出典3・出典4。本記録の整理）〈重要〉。
+**①脆弱性の性質は公表されている**——
+**認証なし・操作不要で、本来の場所の外にある
+保護されたファイルを読み取れる（出典1・出典2）。**
+**②悪用の試行が観測されている**（出典3・出典4）。
+**③悪用が成功した事例は示されていない**〈未確定3〉。
+**到達経路（どのエンドポイントに、どのような要求を送るか）は
+どの出典にも公表されていない**〈未確定10〉〈重要〉——
+**本記録は手口の詳細を推測で埋めない**（本記録の明示）。
+**本記録が段階を立てるのは、
+「読み取れるファイル」から先に何が起きうるかを
+読者が設計の側から考えられるようにするためである**
+（本記録の整理）——
+**先の段階は本記録の評価であり、観測ではない。**
+</p><ol class=chain><li><div class=stg><span class="b stage">1. 偵察</span><span class="b conf">推定</span><span class=srcs></span></div><div>**公開ネットワーク上の Jira Data Center を見つけ、
+版を判定する**（本記録の整理）〈重要〉。
+**これは走査する側（Shadowserver）が実際に行っていることと
+同じ作業である**（出典4）——
+**12月6日の走査で、脆弱な版の実行インスタンス
+332 件が特定されている。**
+**攻撃者も同じ手順で対象を列挙できる**
+（本記録の評価）——**観測された事実ではない。**
+</div><div class=fn>根拠: 出典4。**Shadowserver が全世界を走査し、
+脆弱性を持つインスタンスの IP アドレスを 332 件
+特定したと報じられている（本記録は Shadowserver 自身の
+公表を確認できていない〈差異1〉）。**
+**攻撃者側の偵察活動そのものは観測・公表されていない。**
+</div></li><li><div class=stg><span class="b stage">2. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**認証なしで、本来の資源の場所の外にある
+保護されたウェブアプリケーションのファイルを読み取る**
+（出典1・出典2）〈重要〉——
+**利用者の操作は不要である（UI:N）。**
+**悪用の試行が観測されている**（出典3・出典4）。
+**成功した事例は示されていない**〈未確定3〉。
+**具体的な要求の形は公表されていない**〈未確定10〉。
+</div><div class=fn>根拠: 出典1・出典2（Atlassian の課題票2件。本記録が取得して確認した）。
+**「認証されていない攻撃者が、本来の資源の場所の外にある
+保護されたウェブアプリケーションのファイルを
+読み取れる」（原文英語。本記録が訳した）。**
+出典3（カナダ当局 Update 1・2026年12月7日）。
+**「公開情報による報告は、この2件について
+悪用の試行が観測されていることを示している」。**
+出典4。**ハニーポットのセンサーでの観測。**
+</div></li><li><div class=stg><span class="b stage">3. 収集</span><span class="b conf">推定</span><span class=srcs></span></div><div>**読み取れるファイルの中身を集める**
+（本記録の評価）〈重要〉——
+**これは観測された事実ではない。**
+**出典1・出典2が述べているのは
+「保護されたウェブアプリケーションのファイルを
+読み取れる」ことと、その結果として
+「機密情報の漏えいを引き起こしうる」ことまでである
+（出典4も同じ趣旨を記す）。**
+**何が読み取れるのかは公表されていない**〈未確定10〉。
+</div><div class=fn>根拠: 出典1・出典2・出典4。**「機密情報の外部漏えいを
+引き起こしうる」（出典4。原文中国語。本記録が訳した）。**
+**具体的なファイルの種類・範囲は、
+どの出典にも示されていない（本記録の確認）。**
+</div></li><li><div class=stg><span class="b stage">4. 横展開</span><span class="b conf">推定</span><span class=srcs></span></div><div>**読み取った情報を使って、他の系へ移る**
+（本記録の評価）〈重要〉——
+**これは観測された事実ではなく、構造上の論点である。**
+**Jira は開発・運用の中心に置かれることが多く、
+連携先（ソースコード管理・CI/CD・チャット・
+監視・クラウド基盤）の認証情報を抱える**
+（本記録の整理）。
+**本件でこの段階に至った事例は、
+どの出典にも示されていない**〈未確定3〉。
+</div><div class=fn>根拠: **出典に記述は無い**（本記録の明示）〈重要〉——
+**本記録がこの段階を立てたのは、
+「読み取られた」で終わらせないためである。**
+**カナダ当局の勧告（出典3）が
+Bamboo・Bitbucket・Confluence・Crowd・Fisheye/Crucible・
+Jira Service Management を同じ勧告に並べていることは、
+これらが同一組織内で連携して使われる前提を示す
+（本記録の整理）——
+**ただし本件の2件の CVE がこれら全製品に及ぶことを
+示すものではない〈差異2〉。**
+</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>課題票の作成から修正公開まで</div><div class=mv>**5日である**（本記録の算出）〈重要〉——
+**課題票の作成が2026年11月12日（T1）、
+解決が11月17日18時（T2）。**
+**ただしこれは Atlassian 内部での課題票の期間であり、
+報告を受けた日とは別である可能性がある**
+（本記録の明示）——
+**報告者・報告日は課題票に示されていない**〈未確定11〉。
+</div></div><div class=met><div class=ml>修正公開から悪用試行の公表まで</div><div class=mv>**20日である**（本記録の算出）〈重要〉——
+**修正公開が2026年11月17日（T2）、
+カナダ当局の Update 1 が12月7日（T5）。**
+**悪用試行がいつ始まったかは公表されていない**
+〈未確定4〉——
+**したがってこれは「観測の公表までの日数」であり、
+「悪用開始までの日数」ではない。**
+</div></div><div class=met><div class=ml>露出の解消</div><div class=mv>**解消していない**（出典4）〈重要〉——
+**修正公開から19日後の2026年12月6日時点で
+332 件が露出している（T2→T4）。**
+**その後の推移は本記録が追跡していない**
+（本記録の明示）。
+</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**Atlassian とカナダ当局のいずれも、
+技術的詳細（到達経路・要求の形）を公表しなかった**
+（出典1・出典2・出典3。本記録の確認）
+〈未確定10〉〈重要〉——
+**公表されたのは、脆弱性の種別・CVSS・
+影響版・修正版である。**
+</div><div class=fn><b>トレードオフ:</b> **捨てたのは、防御側が狙いを絞った検知規則を
+書けることである**（本記録の評価）〈重要〉——
+**到達経路が不明なため、
+利用組織ができるのはパストラバーサル一般の
+検知にとどまる（誤検知と見逃しの両方が増える）。**
+**また、既に悪用された痕跡を事後に探すときも、
+照合すべき要求の形が分からない。**
+**引き換えに得たのは、悪用の敷居を下げないことである。**
+</div></li><li><div class=ui>**Atlassian は同一系列内の修正版として出した**
+（出典1・出典2）〈重要〉——
+**10.3.26→10.3.27、11.3.12→11.3.13。**
+**2つの系列（10.3 系と 11.3 系）の双方に
+修正を出している。**
+</div><div class=fn><b>トレードオフ:</b> **捨てたものは少ない**（本記録の評価）——
+**2系列への並行提供は Atlassian 側の作業量が増えるが、
+利用組織側の負担は下がる。**
+**一方、系列が複数あることで
+「自組織がどの系列か」を把握していない組織では
+適用すべき版の判断を誤りうる**（本記録の評価）〈重要〉——
+**本件の修正版番号（10.3.27 と 11.3.13）は
+見た目が似ておらず、取り違えやすい。**
+</div></li></ul></div>
+<section id="s6"><h2>修正は11月17日に出ている。19日後に 332 件が残っていた<span class="b slot">概観</span></h2><p><strong>Atlassian が2026年11月17日18時、Jira Software Data Center のパストラバーサル2件を修正しました</strong>（出典1・出典2。本記録が両方の課題票を取得して確認した）〈重要〉。<strong>CVE-2026-21606（JSWSERVER-27106）とCVE-2026-21607（JSWSERVER-27107）です。</strong></p>
+<p><strong>2件は数値が完全に一致します</strong>（本記録が突き合わせた）。<strong>CVSS 4.0 で 8.7、深刻度 High。</strong> <strong>ベクトルはCVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/ SC:N/SI:N/SA:N。</strong> <strong>影響版は 10.3.26 と 11.3.12、修正版は 10.3.27 以降と 11.3.13 以降。</strong></p>
+<p><strong>内容はこうです</strong>（出典1・出典2。原文英語。本記録が訳した）。<strong>「認証されていない攻撃者が、本来の資源の場所の外にある保護されたウェブアプリケーションのファイルを読み取れる。利用者の操作は不要」。</strong></p>
+<p><strong>ベクトルの読み方を1つ</strong>（本記録の整理）〈重要〉。<strong>VC:H（機密性への影響が高い）に対して、VI:N（完全性なし）・VA:N（可用性なし）です。</strong> <strong>読み出しに全振りの脆弱性で、改ざんもサービス停止も起きません。</strong></p>
+<p><strong>これが本件の厄介な点です</strong>（本記録の評価）〈重要〉。<strong>悪用されても業務は止まりません。</strong> <strong>気づく契機が無い。</strong></p>
+<p><strong>そして、2026年12月6日の走査結果が出ます</strong>（出典4）。</p>
+<p><strong>Shadowserver 財団が全世界を走査し、この2件の脆弱性を持つ Jira Data Center の実行インスタンスの IP アドレス 332 件が公開ネットワークに露出していることを確認した——と報じられています</strong>〈差異1〉。</p>
+<p><strong>修正公開から19日後です</strong>（本記録の算出・T2→T4）。</p>
+<p><strong>なお、本記録は Shadowserver 自身の公表を確認できていません</strong>（本記録の明示）〈差異1〉〈重要〉。<strong>ニュース一覧（12月9日時点の最新は11月25日付）と脆弱性統計のダッシュボードをあたりましたが、本件に対応する項目を見つけられませんでした。探索は網羅的ではありません。</strong></p></section>
+<section id="s7"><h2>悪用の試行は観測されている。成功した話はまだ無い<span class="b slot">原因・手口</span></h2><p><strong>カナダサイバーセキュリティセンターが2026年12月7日、勧告 AV26-1166 を Update 1 として更新しました</strong>（出典3。本記録が原文を確認した）〈重要〉。</p>
+<p><strong>記述は1文です</strong>（原文英語。本記録が訳した）。<strong>「公開情報による報告は、CVE-2026-21606 とCVE-2026-21607 について悪用の試行が観測されていることを示している」。</strong></p>
+<p><strong>当局自身の観測ではありません</strong>（本記録の明示）〈重要〉。<strong>「公開情報による報告」の引用であり、観測主体の名前も、方法も、件数も、いつから観測されているかも示されていません</strong>〈未確定4〉。</p>
+<p><strong>その公開情報とされているのが、出典4の記述です</strong>（出典4）。<strong>Shadowserver がハニーポットのセンサーで関連する脆弱性の悪用試行を観測した、とされています〈差異1〉。</strong></p>
+<p><strong>ここで、無いものを確認しておきます</strong>（本記録の明示）〈重要〉。</p>
+<p><strong>悪用が成功した事例は、どの出典にもありません</strong>〈未確定3〉。<strong>侵害された組織も特定されていません。</strong> <strong>観測されているのは「露出」と「試行」です。</strong></p>
+<p><strong>本記録は「試行」を「侵害」と書き換えません。</strong></p>
+<p><strong>ただし「成功例が無い」とも言えません</strong>（本記録の評価）〈重要〉。<strong>読み取り系の脆弱性は業務を止めないため、気づかれないまま使われうるからです。</strong></p>
+<p><strong>修正公開前の悪用（ゼロデイとしての利用）についても、記述がありません</strong>〈未確定2〉。<strong>Atlassian の課題票2件には、実環境での悪用への言及がありません（本記録の確認）。悪用試行の記述は、修正公開より後の当局の更新と出典4にのみあります。</strong></p>
+<p><strong>到達経路も公表されていません</strong>〈未確定10〉〈重要〉。<strong>どのエンドポイントに、どのような要求を送るのか。Atlassian の課題票も当局の勧告も、技術的詳細を含んでいません。</strong></p>
+<p><strong>理由は説明されていませんが、構造から読めます</strong>（本記録の推論）。<strong>未適用の環境が多い段階で詳細を出せば、悪用が容易になります。</strong></p>
+<p><strong>引き換えに失われるものもあります</strong>（本記録の評価）〈重要〉。<strong>防御側は、狙いを絞った検知規則を書けません。できるのはパストラバーサル一般の検知にとどまります。</strong></p></section>
+<section id="s8"><h2>国別の分布は、組織の属性の話ではない<span class="b slot">被害規模・影響範囲</span></h2><p><strong>出典4が示した国別の分布です</strong>（出典4）。<strong>米国 77 件、イラン 50 件、ドイツ 43 件、中国 33 件。</strong></p>
+<p><strong>出典4は「イランの数がドイツと中国より多いのがやや目を引く」と記しています</strong>（出典4）。</p>
+<p><strong>そして、すぐ後に注意を添えています</strong>（出典4）〈重要〉。<strong>「IP アドレスの地理的位置はシステムの所在地または登録地を反映するにとどまり、利用者の組織的背景を推断する根拠にはならない」（原文中国語。本記録が訳した）。</strong></p>
+<p><strong>本記録もこの注意に従います</strong>（本記録の明示）〈重要〉。<strong>イランの件数について、解釈を加えません。制裁下での商用ソフトウェアの利用形態、IP の登録地と実際の所在地の差、走査の到達性の偏り——複数の説明がありえますが、どれも出典に根拠がありません。</strong></p>
+<p><strong>数えている単位も確認しておきます</strong>（本記録の明示）〈重要〉。<strong>「IP アドレス」であり「組織」ではありません。</strong> <strong>1組織が複数のインスタンスを持つことも、複数の組織が1つの IP の背後にいることもあります。</strong></p>
+<p><strong>上位4か国の合計は 203 件です</strong>（本記録の算出）。<strong>332 件のうち、残り 129 件の内訳は示されていません。</strong></p>
+<p><strong>日本の件数もありません</strong>〈未確定1〉〈重要〉。<strong>上位4か国しか出ていないため、日本が含まれるかどうかも分かりません。</strong></p>
+<p><strong>「日本が入っていないから少ない」とは読みません</strong>（本記録の明示）。</p>
+<p><strong>もう1つ、332 件が区別していないことがあります</strong>（本記録の整理）〈未確定9〉。<strong>「意図して外部公開している Jira Service Management」と「意図せず露出している Jira」は、外からは同じに見えます。</strong> <strong>停止調整が付かずに適用を待っているものと、そもそも管理されていないものの区別も付きません。</strong></p>
+<p><strong>自組織がどれに当たるかは、自分で棚卸しするしかありません。</strong></p></section>
+<section id="s9"><h2>当局の勧告が並べる製品と、CVE の対象はずれている<span class="b slot">波及・関係先</span></h2><p><strong>読み取り違えが起きやすい箇所です</strong>（本記録の整理）〈差異2〉〈重要〉。</p>
+<p><strong>カナダ当局の勧告 AV26-1166 は、2026年11月17日時点で影響を受ける製品としてBamboo・Bitbucket・Confluence・Crowd・Fisheye/Crucible・Jira・Jira Service Management の各 Data Center とServer 版、および対象版を列挙しています</strong>（出典3）。</p>
+<p><strong>一方、本件の2件の CVE についてAtlassian の課題票が対象としているのはJira Software Data Center です</strong>（出典1・出典2）。</p>
+<p><strong>これは食い違いではありません</strong>（本記録の明示）〈重要〉。<strong>勧告は複数の CVE をまとめた容器です。製品の列挙は勧告全体のものであり、Update 1 で言及された2件の CVE がこれら全製品に及ぶことを示すものではありません。</strong></p>
+<p><strong>ただし、読者が取り違えやすい形になっています</strong>（本記録の評価）。<strong>Update 1 の記述は2件の CVE だけを挙げており、その上の製品一覧との関係が明示されていません。</strong></p>
+<p><strong>実務上の作法は1つです</strong>（本記録の整理）〈重要〉。<strong>CVE 単位で影響製品を、製品ベンダーの資料に当たって確認すること。</strong> <strong>突き合わせる単位は「製品名＋版」です。製品名だけでは判断できません。</strong></p>
+<p><strong>もう1つ、勧告の更新を追う仕組みが要ります</strong>（本記録の評価）〈重要〉。<strong>本件は初版（11月17日）に悪用の記述がなく、Update 1（12月7日）で加わりました。</strong> <strong>初版だけ読んでいた組織は、悪用試行の観測を知らないままになります。</strong></p></section>
+<section id="s10"><h2>適用が進まない理由は、更新の難しさだけでは説明できない<span class="b slot">組織の対応</span></h2><p><strong>対応の時間を並べます</strong>（本記録の算出）〈重要〉。</p>
+<p><strong>課題票の作成（11月12日）から修正公開（11月17日18時）まで5日</strong>（T1→T2）。<strong>ただしこれは Atlassian 内部の課題票の期間です。報告者・報告日が示されていないため〈未確定11〉、「報告を受けてから修正まで」ではありません。</strong></p>
+<p><strong>修正公開から悪用試行の公表（12月7日）まで 20日</strong>（T2→T5）。<strong>悪用がいつ始まったかは分からないので〈未確定4〉、これは「観測の公表までの日数」です。</strong></p>
+<p><strong>修正公開から走査（12月6日）まで 19日</strong>（T2→T4）。<strong>この時点で 332 件が未適用で露出しています。</strong></p>
+<p><strong>Atlassian の出し方は妥当でした</strong>（本記録の評価）〈重要〉。<strong>同一系列内の修正版です——10.3.26→10.3.27、11.3.12→11.3.13。</strong> <strong>2つの系列の双方に修正を出しており、古い系列を使い続ける組織にメジャー更新を強いていません。</strong> <strong>互換性の影響は小さいと見込まれ、適用の障壁は低いはずです。</strong></p>
+<p><strong>それでも19日後に 332 件が残っています</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>つまり、適用が進まない理由は更新の難しさだけでは説明できません。</strong></p>
+<p><strong>Data Center 版の更新には、停止時間の確保とプラグイン（アプリ）の互換性確認が要ります</strong>（本記録の整理）—— <strong>これは理由の一部でしょう（公表されていません）。</strong></p>
+<p><strong>残っている 332 件の内訳は公表されていません</strong>〈未確定9〉。<strong>管理されていない資産か、停止調整が付かないものか、意図的な公開か——区別が付きません。</strong></p>
+<p><strong>ここから、CISO 側の判断に戻ります</strong>（本記録の評価）〈重要〉。<strong>「修正は出ている」は対策の完了ではありません。</strong> <strong>適用までの期間を測り、その期間の危険を別に扱う必要があります。</strong></p>
+<p><strong>測る対象は「修正公開から適用完了までの実績日数」です。</strong> <strong>測っていなければ、遅いことに気づけません。</strong></p></section>
+<section id="s11"><h2>読み取り系は、更新しただけでは終わらない<span class="b slot">再発防止</span></h2><p><strong>本件の性質から来る論点です</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>CVSS ベクトルは VC:H・VI:N・VA:N です</strong>（出典1・出典2）。<strong>読み出しだけの脆弱性です。</strong></p>
+<p><strong>悪用の試行が観測されており（出典3・出典4）、成功の有無は公表されていません</strong>〈未確定3〉。</p>
+<p><strong>つまり「読まれていないと確認できない」状態です。</strong></p>
+<p><strong>読まれていた場合、更新しても読まれた内容は残ります</strong>（本記録の整理）〈重要〉。</p>
+<p><strong>何が読み取れるのかは公表されていません</strong>〈未確定10〉。<strong>出典が述べているのは「本来の場所の外にある保護されたウェブアプリケーションのファイル」までです。</strong></p>
+<p><strong>ここから先は本記録の評価です</strong>（本記録の明示）〈重要〉—— <strong>観測された事実ではありません。</strong></p>
+<p><strong>Jira Data Center は構成情報をホームディレクトリのファイルに持ちます。</strong> <strong>データベース接続情報、SMTP の認証情報、連携先の API トークン、LDAP のバインド情報、Webhook の署名鍵。</strong></p>
+<p><strong>そして Jira は、開発・運用の中心に置かれます。</strong> <strong>連携先はソースコード管理・CI/CD・チャット・監視・クラウド基盤です。</strong></p>
+<p><strong>だから、更新の後に秘密情報の再発行を検討する根拠があります</strong>（本記録の評価）。</p>
+<p><strong>ただし一律の再発行は実施されません</strong>（本記録の評価）〈重要〉。<strong>判断基準を先に決めてください——露出していた期間、前段のログで試行の痕跡が確認できるか、連携先の重要度。</strong></p>
+<p><strong>そもそも何を保持しているかの一覧が無ければ、対象も決められません。</strong></p>
+<p><strong>検知の側では、前段のログが唯一の手がかりになりえます</strong>（本記録の評価）〈重要〉。<strong>ファイルの読み取りはアプリケーション内部の動作で、標準の監査ログに現れる保証がありません。</strong> <strong>一方、要求のパスはリバースプロキシ・WAF・ロードバランサに残ります。</strong></p>
+<p><strong>要件は2つです</strong>（本記録の整理）。<strong>①要求パスのクエリ文字列まで記録していること。②保持期間が20日以上あること——修正公開（11月17日）から悪用試行の公表（12月7日）まで20日あり、さらに遡る必要が出ます。</strong></p>
+<p><strong>留保も書きます</strong>（本記録の明示）〈重要〉。<strong>具体的な到達経路が不明なため〈未確定10〉、照合はパストラバーサル一般にとどまります。符号化の重ね方（二重 URL 符号化・UTF-8 の変種）で単純な文字列照合は回避されえます。誤検知と見逃しの両方が起きます。</strong></p></section>
+<section id="s12"><h2>課題票の CVSS 欄が 0 を表示している<span class="b slot">評価・解釈</span></h2><p><strong>本記録が課題票2件を取得して見つけた不整合です</strong>（本記録が確認した）〈差異3〉〈重要〉。</p>
+<p><strong>説明文は CVSS 4.0 で 8.7 とし、ベクトルを示しています。</strong> <strong>一方、「CVSS Score」の欄は 0 を表示しています。</strong></p>
+<p><strong>これは JSWSERVER-27106（CVE-2026-21606）とJSWSERVER-27107（CVE-2026-21607）の双方で同じです</strong>（本記録が両方を確認した）。</p>
+<p><strong>本記録は説明文の 8.7 を採ります</strong>（本記録の判断）〈重要〉。<strong>根拠は2つです—— ①ベクトル（AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N）から計算される値と整合する。②出典4も「CVSS 4.0 評点はいずれも 8.7 点」と記している。</strong></p>
+<p><strong>実務上の意味があります</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>脆弱性情報を自動で取り込んでいる環境では、評点 0 のレコードとして取り込まれる可能性があります。</strong> <strong>そうなると、優先度が落ちます。</strong></p>
+<p><strong>対策は仕組みの側です</strong>（本記録の整理）。<strong>評点が 0 または空のレコードを「低リスク」として扱わない。ベクトルがあれば自分で計算できます。</strong></p>
+<p><strong>判断は修正版の番号で行うのが確実です</strong>（本記録の評価）。<strong>本件はどちらの CVE も 10.3.27 以降／11.3.13 以降で修正されており、1回の更新で両方に対応できます。</strong></p>
+<p><strong>なお、2件が別の CVE として割り振られた理由は公表されていません</strong>〈未確定6〉。<strong>CVSS・ベクトル・影響版・修正版が完全に一致しており、到達経路の違いなのか別の箇所の同種欠陥なのかは、どちらの課題票にも説明がありません。</strong></p>
+<p><strong>実務上の影響は小さいです</strong>（本記録の評価）—— <strong>同じ修正版で対応できるためです。</strong></p></section>
+<section id="s13"><h2>日本の件数は分からないが、構成は日本でも一般的である<span class="b slot">背景・過去事例</span></h2><p><strong>日本の件数は示されていません</strong>（出典4）〈未確定1〉〈重要〉。</p>
+<p><strong>一方、対象製品の性質から、日本の組織に当てはまる蓋然性は高いと見ます</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>Jira Software Data Center は自組織で運用する版です。</strong> <strong>クラウド版が使えない要件——データの所在地、閉域での運用、監査要件——を持つ組織が選びます。</strong></p>
+<p><strong>日本の製造・金融・公共の開発組織で、この構成は一般的です</strong>（本記録の整理）。</p>
+<p><strong>本記録は、日本国内の具体的な被害・露出を主張しません</strong>（本記録の明示）。</p>
+<p><strong>当てはめの問いは3つです</strong>（本記録の整理）〈重要〉。</p>
+<p><strong>①版は 10.3.26 または 11.3.12 か。</strong> <strong>それ以前の版は本件の対象ではありません（欠陥はこの2つの版で導入されました）。</strong></p>
+<p><strong>②その Jira は公開ネットワークから到達できるか。</strong> <strong>台帳の記載ではなく、外部から実際に確認してください。本件の前提は到達できることだけです（AV:N・AC:L・AT:N・PR:N・UI:N）。</strong></p>
+<p><strong>③前段のログに、要求パスのクエリ文字列まで記録しているか。保持期間は20日以上あるか。</strong></p>
+<p><strong>クラウド版については、課題票に言及がありません</strong>〈未確定12〉。<strong>本記録は「クラウド版は影響を受けない」と確認していません——言及が無いことと、影響が無いことは別です。</strong></p>
+<p><strong>また、CISA KEV への収載の有無も本記録は確認していません</strong>〈未確定7〉。<strong>自組織の対応優先度を KEV に基づいて決めている場合は、KEV の一覧を直接確認してください。</strong></p></section>
+<div class="blk " id="s14"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>vulnerabilities</th><td><div class=sub><b>CVE番号:</b> CVE-2026-21606　<b>product:</b> **対象は Jira Software Data Center（自組織で運用する版）である**。　<b>cvss:</b> 8.7（CVSS 4.0・High）　<b>vector:</b> CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N　<b>kind:</b> **パストラバーサル（Path Traversal・Arbitrary Read/Write）** （出典1）〈重要〉—— **課題票の表題は「Path Traversal (Arbitrary Read/Write)」だが、 説明文は「認証されていない攻撃者が、 宣言された資源ディレクトリの外にある保護された資源を 開示できる」とする（原文英語。本記録が訳した）。** **表題は読み書き、説明文は開示（読み取り）であり、 書き込みが可能かどうかは説明文からは読めない** （本記録の確認）〈未確定5〉—— **CVSS ベクトルは VI:N（完全性への影響なし）であり、 本記録は読み取りの問題として扱う。**　<b>affected:</b> **10.3.26 および 11.3.12**（出典1）—— **課題票は「この版で欠陥が導入された」と記している。**　<b>fixed:</b> **10.3.27 以降（10.3 系）および 11.3.13 以降（11.3 系）** （出典1）。　<b>dates:</b> **課題票の作成 2026年11月12日、解決 2026年11月17日18時** （出典1。本記録が確認した）—— **「公開日」として明示された欄は無い。**　<b>exploited:</b> **課題票に実環境での悪用への言及は無い** （出典1。本記録の確認）〈重要〉—— **悪用試行の記述は出典3（カナダ当局・12月7日）と 出典4（iThome）にのみある。**　<b>出典:</b> 1</div><div class=sub><b>CVE番号:</b> CVE-2026-21607　<b>product:</b> **対象は Jira Software Data Center（自組織で運用する版）である**。　<b>cvss:</b> 8.7（CVSS 4.0・High）　<b>vector:</b> CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N　<b>kind:</b> **パストラバーサル（Path Traversal・Arbitrary Read/Write）** （出典2）〈重要〉—— **説明文は「認証されていない攻撃者が、 本来の資源の場所の外にある保護されたウェブアプリケーションの ファイルを読み取れる。利用者の操作は不要」とする （原文英語。本記録が訳した）。** **CVE-2026-21606 と CVSS・ベクトル・影響版・修正版が 完全に一致している**（本記録が突き合わせた）〈重要〉—— **2件が別の CVE として割り振られた理由 （到達経路の違いか、別の箇所の同種欠陥か）は どちらの課題票にも説明が無い**〈未確定6〉。　<b>affected:</b> **10.3.26 および 11.3.12**（出典2）。　<b>fixed:</b> **10.3.27 以降および 11.3.13 以降**（出典2）。　<b>dates:</b> **課題票の作成 2026年11月12日7時24分、 解決 2026年11月17日18時**（出典2。本記録が確認した）。　<b>exploited:</b> **課題票に実環境での悪用への言及は無い** （出典2。本記録の確認）。　<b>出典:</b> 2</div></td></tr><tr><th>exploitation_status</th><td>**「悪用の試行が観測されている」段階である** （出典3・出典4）〈重要〉。 **カナダサイバーセキュリティセンターが2026年12月7日に 「公開情報による報告は、CVE-2026-21606 と CVE-2026-21607 に ついて悪用の試行が観測されていることを示している」と記した （出典3。原文英語。本記録が訳した）。** **出典4は、Shadowserver がハニーポットのセンサーで 関連する脆弱性の悪用試行を観測したと報じている**〈差異1〉。 **悪用が成功した事例・侵害された組織は、 どの出典にも示されていない**〈未確定3〉〈重要〉—— **本記録は「試行」を「侵害」と書き換えない。** **また、CISA KEV への収載の有無を本記録は確認していない** （本記録の明示）〈未確定7〉。<span class="b rsn">stated</span></td></tr><tr><th>露出期間</th><td>**露出は解消していない**（出典4）〈重要〉—— **2026年12月6日の走査時点で 332 件が公開ネットワークに 露出している。** **起点は版の公開である**（本記録の整理）—— **欠陥が導入されたのは 10.3.26 と 11.3.12 だが、 これらの版の公開日は課題票に示されていない**〈未確定8〉。 **修正の公開は2026年11月17日（T2）であり、 そこから走査（12月6日・T4）までが19日である （本記録の算出）。** **その後の推移は本記録が追跡していない**（本記録の明示）。</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **修正版への更新**（出典1・出典2・出典3）〈重要〉—— **10.3.27 以降（10.3 系）または 11.3.13 以降（11.3 系）。** **カナダ当局も「必要な更新を適用すること」を促している （出典3。原文英語。本記録が訳した）。**　<b>副作用:</b> **Data Center 版の更新には業務停止の調整が要る** （本記録の評価）〈重要〉—— **Jira は開発・運用の業務基盤であり、 停止時間の確保と、プラグイン（アプリ）の互換性確認が 先に必要になる。** **これが「修正が出ているのに19日後に 332 件が残る」 理由の一部とみられる**（本記録の推論。公表されていない）。 **なお、本件の修正は同一系列内の修正版 （10.3.26→10.3.27、11.3.12→11.3.13）であり、 メジャー更新に比べて互換性の影響は小さいと見込まれる** （本記録の評価）——**実際の影響は環境ごとに異なる。**　<b>出典:</b> 1、2、3</div><div class=sub><b>数え方:</b> **公開ネットワークへの露出をやめる（到達経路を絞る）** （本記録の評価）〈重要〉—— **本件のベクトルは AV:N（ネットワーク）・PR:N（権限不要）・ UI:N（操作不要）であり、到達できること自体が条件である （出典1・出典2）。** **Jira Data Center を社内または VPN・ゼロトラストプロキシの 背後に置けば、未適用の期間の危険を下げられる。**　<b>副作用:</b> **外部協業・顧客向けポータルの用途が止まる** （本記録の評価）〈重要〉—— **Jira Service Management を顧客窓口として 公開している場合、到達経路を閉じれば業務が止まる。** **また、走査結果（332 件）が 「意図して公開しているもの」と 「意図せず露出しているもの」を区別していないため、 自組織のどちらに当たるかは棚卸しで確かめる必要がある （本記録の整理）〈未確定9〉。**　<b>出典:</b> 1、2、4</div><div class=sub><b>数え方:</b> **未適用の期間に備えた検知**（本記録の評価）〈重要〉—— **パストラバーサルは要求（リクエスト）の形に現れる。** **Jira の前段（リバースプロキシ・WAF・ロードバランサ）の アクセスログで、`../` やその符号化表現を含む パスへの要求を記録・警報にする。**　<b>副作用:</b> **誤検知と、見逃しの両方が起きる**（本記録の評価）〈重要〉—— **①正規の要求にも符号化された文字列は現れる。 ②符号化の重ね方（二重 URL 符号化・UTF-8 の変種）で 単純な文字列照合は回避されうる。** **また、本件の具体的な到達経路（どのエンドポイントか）は どの出典にも公表されていないため 〈未確定10〉、狙いを絞った検知規則は書けない** （本記録の明示）——**本記録が示すのは パストラバーサル一般の検知点である。**　<b>出典:</b> 1、2</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s15"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年11月12日（CVE-2026-21607 は7時24分）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**Atlassian の課題票2件が作成された**
+（出典1・出典2。本記録が確認した）〈重要〉——
+**JSWSERVER-27106（CVE-2026-21606）と
+JSWSERVER-27107（CVE-2026-21607）。**
+**報告者・発見者は課題票に示されていない**
+（本記録の確認）〈未確定11〉。
+</td></tr><tr><td class="sm nowrap tw">2026年11月17日18時</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**Atlassian が修正版を公開し、課題票が解決扱いになった**
+（出典1・出典2）〈重要〉——
+**修正版は 10.3.27 以降および 11.3.13 以降。**
+**同日、カナダサイバーセキュリティセンターが
+勧告 AV26-1166 を出した（出典3）。**
+**出典4は「Atlassian が11月17日に2件のパストラバーサル
+脆弱性を修正した」と記しており、日付が一致する。**
+</td></tr><tr><td class="sm nowrap tw">2026年11月17日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**カナダサイバーセキュリティセンターが勧告 AV26-1166 を
+公開した（初版）**（出典3）〈重要〉——
+**「2026年11月17日時点で、Atlassian は以下の製品の脆弱性の
+影響を受けている」として、Bamboo・Bitbucket・Confluence・
+Crowd・Fisheye/Crucible・Jira・Jira Service Management の
+各 Data Center と Server 版、および対象版を列挙している
+（原文英語。本記録が訳した）。**
+**この列挙は勧告全体のものであり、
+本件の2件の CVE に限った対象ではない**
+（本記録の明示）〈差異2〉。
+</td></tr><tr><td class="sm nowrap tw">2026年12月6日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**Shadowserver 財団が全世界を走査し、
+この2件の脆弱性を持つ Jira Data Center の実行インスタンスの
+IP アドレス 332 件が公開ネットワークに露出していることを
+確認したと報じられている**（出典4）〈重要〉〈差異1〉——
+**あわせてハニーポットのセンサーで
+関連する悪用試行も観測したとされる。**
+**国別は米国 77・イラン 50・ドイツ 43・中国 33**（出典4）。
+**Shadowserver 自身の公表を本記録は確認できていない**
+（本記録の明示）。
+</td></tr><tr><td class="sm nowrap tw">2026年12月7日16時28分（UTC）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**カナダサイバーセキュリティセンターが勧告 AV26-1166 を
+Update 1 として更新した**（出典3）〈重要〉——
+**「公開情報による報告は、CVE-2026-21606 と CVE-2026-21607 に
+ついて悪用の試行が観測されていることを示している」
+（原文英語。本記録が訳した）。**
+**当局自身の観測ではなく、公開情報の引用である**
+（本記録の明示）〈未確定4〉。
+**時刻は本記録の収集時に取得した記事の公開時刻である。**
+</td></tr><tr><td class="sm nowrap tw">2026年12月8日11時01分（UTC）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**iThome（台湾）が走査結果と当局の更新を報じた**
+（出典4）〈重要〉——
+**332 件の露出、国別の分布、
+ハニーポットでの悪用試行、
+カナダ当局が12月7日に勧告を更新したことを記している。**
+**「IP アドレスの地理的位置は利用者の組織的背景を
+推断する根拠にならない」という注意も添えている。**
+</td></tr><tr><td class="sm nowrap tw">2026年12月9日（本記録の確認時点）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録が Atlassian の課題票2件を取得し、
+CVSS・影響版・修正版・日付を確認した**（本記録の観測）〈重要〉。
+**あわせて Shadowserver の公表を探したが、
+ニュース一覧（最新は11月25日付）と
+脆弱性統計のダッシュボードのいずれにも
+本件に対応する項目を見つけられなかった**
+（本記録の観測）〈差異1〉——**探索は網羅的ではない。**
+</td></tr></tbody></table></div></div>
+<div id="s16"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">裏取りできていない</span><div class=sm>**本記録は Shadowserver 自身の公表を確認できていない**
+（本記録の明示）〈差異1〉〈重要〉。
+**確認したのは次の2つである**——
+**①出典4（iThome・2026年12月8日）の記述。
+②出典3（カナダ当局 Update 1）が
+「公開情報による報告」に言及していること
+（ただし観測主体の名前は挙げていない）。**
+**本記録が探索した先**——
+**Shadowserver のニュース一覧
+（2026年12月9日時点の最新は11月25日付
+「Agentic AI Attack Frameworks in the Wild」）と、
+脆弱性統計のダッシュボード。
+いずれにも本件に対応する項目を見つけられなかった
+（本記録の観測）。**
+**探索は網羅的ではない**（本記録の明示）——
+**Shadowserver は日次の走査結果を
+ダッシュボードと通知で提供しており、
+記事の形で公表しない場合がある。**
+**したがって本記録は、332 件という値を
+第三者の調査による値として扱いつつ、
+Shadowserver の記述を直接引用しない。**
+</div></li><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**当局の勧告と製品ベンダーの課題票で、
+対象の粒度が違う**（本記録の整理）〈差異2〉〈重要〉。
+**出典3（カナダ当局 AV26-1166）は、
+2026年11月17日時点で Bamboo・Bitbucket・Confluence・
+Crowd・Fisheye/Crucible・Jira・Jira Service Management の
+各 Data Center と Server 版を影響対象として列挙している。**
+**出典1・出典2（Atlassian の課題票）が
+本件の2件の CVE について対象としているのは
+Jira Software Data Center である。**
+**これは食い違いではない**（本記録の明示）〈重要〉——
+**勧告は複数の CVE をまとめた容器であり、
+製品の列挙は勧告全体のものである。
+Update 1 で言及された2件の CVE が
+これら全製品に及ぶことを示すものではない。**
+**ただし読者が取り違えやすい形になっている**
+（本記録の評価）——
+**Update 1 の記述は2件の CVE だけを挙げており、
+その上の製品一覧との関係が明示されていない。**
+**実務上は、CVE 単位で影響製品を
+製品ベンダーの資料に当たって確認する必要がある。**
+</div></li><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**課題票の内部で記述が食い違っている**
+（本記録が確認した）〈差異3〉〈重要〉。
+**説明文は CVSS 4.0 で 8.7 とし、
+ベクトル
+（CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/
+SC:N/SI:N/SA:N）を示している。**
+**一方、「CVSS Score」の欄は 0 を表示している。**
+**これは2件の課題票（JSWSERVER-27106・JSWSERVER-27107）の
+双方で同じである**（本記録が両方を確認した）。
+**本記録は説明文の 8.7 を採る**（本記録の判断）——
+**ベクトルから計算される値と整合し、
+出典4も「CVSS 4.0 評点はいずれも 8.7 点」と記している。**
+**実務上の意味がある**（本記録の評価）〈重要〉——
+**脆弱性情報を自動で取り込んでいる環境では、
+評点 0 のレコードとして取り込まれ、
+優先度が落ちる可能性がある。**
+</div></li><li><span class="b dk">単位・母数の曖昧さ</span><div class=sm>**数えているのは IP アドレスである**（出典4）〈重要〉——
+**出典4は「Jira Data Center 執行個体（実行インスタンス）の
+IP アドレスが 332 個」と記している
+（原文中国語。本記録が訳した）。**
+**「組織」ではない**（本記録の明示）——
+**1組織が複数のインスタンスを持つことも、
+複数の組織が1つの IP の背後にいることもある。**
+**「露出」であり「侵害」ではない**〈未確定3〉。
+**また、上位4か国の合計（203 件）と
+全体（332 件）の差 129 件の内訳は示されていない**
+（本記録の算出）〈未確定1〉。
+</div></li><li><span class="b dk">本記録による推定</span><div class=sm>**本記録が構成した段階である**（本記録の明示）〈重要〉。
+**出典が述べているのは、
+「認証なしで本来の場所の外にある保護されたファイルを
+読み取れる」ことと、
+その結果として機密情報の漏えいを引き起こしうることまでである
+（出典1・出典2・出典4）。**
+**「設定ファイル中の秘密情報が読まれ、
+連携先へ横展開される」という段階は、
+本記録が読者の設計上の検討のために立てたものであり、
+観測された事実ではない。**
+**本記録はこれを chain の各段階の confidence: presumed と
+evidence の記述で区別している。**
+**何が読み取れるのかは公表されていない**〈未確定10〉。
+</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s17"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>公開ネットワークからの走査で脆弱な Jira Data Center を列挙 →
+認証なし・操作不要のパストラバーサル（CVE-2026-21606／
+CVE-2026-21607）→ 本来の場所の外にある保護されたファイルの読み取り →
+（本記録の評価）設定ファイル中の秘密情報 → 連携先への横展開。
+修正は2026年11月17日・19日後に 332 件が未適用で露出
+</div><div class=svgwrap><svg viewBox="0 0 182 912" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,41.0 C91.0,41.0 91.0,105.0 16,105.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,105.0 C91.0,105.0 91.0,176.0 16,176.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,176.0 C91.0,176.0 91.0,254.0 16,254.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,41.0 C91.0,41.0 91.0,254.0 16,254.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,254.0 C91.0,254.0 91.0,332.0 16,332.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,332.0 C91.0,332.0 91.0,410.0 16,410.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,410.0 C91.0,410.0 91.0,488.0 16,488.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,566.0 C91.0,566.0 91.0,254.0 16,254.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,566.0 C91.0,566.0 91.0,864.0 16,864.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,722.0 C91.0,722.0 91.0,176.0 16,176.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,41.0 C91.0,41.0 91.0,793.0 16,793.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,793.0 C91.0,793.0 91.0,722.0 16,722.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,722.0 C91.0,722.0 91.0,644.0 16,644.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,644.0 C91.0,644.0 91.0,864.0 16,864.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,864.0 C91.0,864.0 91.0,176.0 16,176.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（帰属・正体は公表</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">されていない）</text><rect x="16" y="80.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="102.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公開ネットワークの走査（</text><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">版の判定で対象を列挙）</text><rect x="16" y="144.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="166.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Jira Softwar</text><text x="91.0" y="180.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">e Data Cente</text><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">r 10.3.26 /…</text><rect x="16" y="222.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="244.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CVE-2026-216</text><text x="91.0" y="258.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">06 / CVE-202</text><text x="91.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">6-21607（パスト…</text><rect x="16" y="300.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="322.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">本来の場所の外にある保護</text><text x="91.0" y="336.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">されたウェブアプリケーシ</text><text x="91.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ョンのファイル</text><rect x="16" y="378.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="400.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">設定ファイル中の秘密情報</text><text x="91.0" y="414.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（DB・SMTP・API</text><text x="91.0" y="428.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> トークン・LDAP）…</text><rect x="16" y="456.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="478.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">連携先（ソースコード管理</text><text x="91.0" y="492.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">・CI/CD・チャット・</text><text x="91.0" y="506.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">クラウド基盤）／本記録…</text><rect x="16" y="534.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="556.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Atlassian（11</text><text x="91.0" y="570.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">月12日に課題票・11月</text><text x="91.0" y="584.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">17日に修正版 10.…</text><rect x="16" y="612.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="91.0" y="634.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">カナダサイバーセキュリテ</text><text x="91.0" y="648.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ィセンター（11月17日</text><text x="91.0" y="662.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> AV26-1166・…</text><rect x="16" y="690.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="712.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Shadowserver</text><text x="91.0" y="726.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> 財団（12月6日の走査</text><text x="91.0" y="740.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">・ハニーポットで悪用試…</text><rect x="16" y="768.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="790.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ハニーポットのセンサー（</text><text x="91.0" y="804.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">悪用試行を観測）</text><rect x="16" y="832.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="854.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Jira Data Ce</text><text x="91.0" y="868.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">nter を運用する組織</text><text x="91.0" y="882.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（332 件・米国 7…</text></svg></div><div class=fn>出典1・出典2（Atlassian の課題票2件・本記録が取得して確認した）、
+出典3（カナダ当局 AV26-1166 Update 1）、
+出典4（iThome）から読み取れる構造。
+実線は公表で確認された関係、破線は本記録の評価であって
+観測された事実ではない。
+悪用が成功した事例は示されていない〈未確定3〉。
+到達経路（どのエンドポイントか）も公表されていない〈未確定10〉。
+Shadowserver 自身の公表を本記録は確認できていない〈差異1〉。
+日本の件数は示されていない〈未確定1〉。
+</div></div></div>
+<div class="blk " id="s18"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">検知した</span><div class=sm>**走査は検知できている**（出典4。本記録の整理）〈重要〉——
+**ただし検知したのは防御側ではなく、
+観測組織（Shadowserver）が自ら走査した結果である。**
+**ハニーポットでの悪用試行の観測も報じられている**
+（出典4）——**これは防御側の検知の形である。**
+**自組織側で言えば、
+「自分のインスタンスが外から見えているか」は
+自分で確かめられる**（本記録の評価）〈重要〉——
+**検知を待つ必要がない。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>自組織の Jira Data Center / Jira Service Management が
+公開ネットワークから到達できるかを、外部から確認する
+（資産台帳ではなく、実際に外から見る）。
+<span class=sm>　本記録の評価〈重要〉——
+**出典が提示した対策ではない。**
+**本件のベクトルは到達できることが唯一の前提である
+（AV:N/PR:N/UI:N）。**
+**台帳で「内部向け」になっていても、
+経路の変更・プロキシの設定・一時的な公開の
+放置で外から見える状態は起きる**（本記録の整理）。
+**Shadowserver は無償で、
+組織の保有 IP 範囲について走査結果の通知を受け取れる
+仕組みを提供している**（本記録の整理。
+本件の出典が述べたものではない）——
+**外部からの視点を得る手段のひとつである。**
+**副作用は、外部公開が業務要件である場合に
+「閉じる」が選べないことである**〈未確定9〉。
+</span></div></td></tr><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">検知した</span><div class=sm>**ハニーポットでは検知されている**（出典4）〈重要〉〈差異1〉。
+**一般の環境で検知できるかは別の話である**
+（本記録の評価）——
+**パストラバーサルの試行は、
+Jira の前段（リバースプロキシ・WAF・ロードバランサ）の
+アクセスログに要求のパスとして残る。**
+**ログを取っていれば、事後に遡って
+試行の有無を調べられる**〈重要〉。
+**ただし本件の具体的な到達経路が公表されていないため
+〈未確定10〉、狙いを絞った照合はできない**
+（本記録の明示）——
+**できるのはパストラバーサル一般の探索である。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>修正版（10.3.27 以降／11.3.13 以降）へ更新する。
+<span class=sm>　出典1・出典2・出典3が示す対策〈重要〉。
+**同一系列内の修正版であり、
+メジャー更新に比べて互換性の影響は小さいと
+見込まれる**（本記録の評価）——
+**実際の影響は環境ごとに異なる。**
+**Data Center 版の更新には停止時間の確保と
+プラグイン（アプリ）の互換性確認が要る**
+（本記録の整理）——
+**これが19日後に 332 件が残る理由の一部と
+みられる（本記録の推論。公表されていない）。**
+</span></div><div class=ctl><span class="b eff">検知できた</span>更新までの間、Jira の前段のアクセスログを保全し、
+`../` およびその符号化表現を含むパスへの要求を
+遡って調べる（事後の確認）。
+<span class=sm>　本記録の評価〈重要〉——**出典が提示した対策ではない。**
+**本件は「読み取り」の脆弱性であり、
+悪用されても製品側に目立つ痕跡が残らない可能性がある**
+（本記録の評価）——
+**暗号化や改ざんと違い、
+ファイルを読まれただけでは業務が止まらない。**
+**前段のログが唯一の手がかりになりうる。**
+**留保が2つある**——
+**①符号化の重ね方で単純な文字列照合は回避されうる。
+②具体的な到達経路が不明なため〈未確定10〉、
+誤検知と見逃しの両方が起きる。**
+</span></div><div class=ctl><span class="b eff">侵入を防げた</span>更新までの間、到達経路を絞る（社内または
+VPN・ゼロトラストプロキシの背後に置く）。
+<span class=sm>　本記録の評価〈重要〉——
+**本件の前提は到達できることだけである
+（AV:N/PR:N/UI:N）。**
+**副作用は大きい**——
+**Jira Service Management を顧客窓口として
+公開している場合、業務が止まる。**
+**また、332 件の走査結果は
+「意図して公開しているもの」と
+「意図せず露出しているもの」を区別していない
+〈未確定9〉——自組織がどちらかは棚卸しで確かめる。**
+</span></div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（本記録の確認）〈重要〉。
+**本記録の整理として言えること**——
+**ファイルの読み取りはアプリケーション内部の動作であり、
+Jira の標準の監査ログに現れる保証が無い。**
+**検知点は前段のログに戻る。**
+**一方、読み取られた内容が後で使われる段階
+（下の lateral-movement）は検知しやすい**
+（本記録の評価）。
+</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>Jira の設定ファイル・ホームディレクトリに
+平文の秘密情報を置かない（データベース接続情報・
+SMTP の認証情報・連携先の API トークン・
+LDAP のバインド情報を、秘密情報の管理機構から
+実行時に読む構成にする）。
+<span class=sm>　本記録の評価〈重要〉——**出典が提示した対策ではない。**
+**本件で何が読み取れるのかは公表されていない
+〈未確定10〉が、読み取り系の脆弱性に対する
+備えは「読まれても使えないようにする」である
+（本記録の整理）。**
+**Jira Data Center は構成情報をホームディレクトリの
+ファイルに持つため、ここが論点になる。**
+**副作用は運用の複雑さである**——
+**秘密情報の管理機構を挟むと、
+起動手順と障害時の復旧手順が増える。**
+**また、既に置いてある秘密情報は
+移しただけでは無効にならない（下の対策に続く）。**
+</span></div></td></tr><tr><td class=nowrap><span class="b stage">横展開</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（本記録の確認）。
+**本記録の評価では、この段階は検知しやすい**〈重要〉——
+**連携先での認証は、連携先側のログに残る。**
+**「Jira のサービスアカウントが、
+通常と違う送信元・時刻・操作で使われた」は
+検知の条件になる。**
+**前段の段階（読み取り）が静かなのに対し、
+使われた段階は音が出る（本記録の整理）。**
+</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>更新の後、Jira が保持していた秘密情報を
+すべて再発行する（データベース・SMTP・
+連携先の API トークン・LDAP のバインド情報・
+Webhook の署名鍵）。
+<span class=sm>　本記録の評価〈重要〉——**出典が提示した対策ではない。**
+**読み取り系の脆弱性では、
+更新しただけでは既に読まれた分が残る**
+（本記録の整理）。
+**本件では悪用の試行が観測されており（出典3）、
+成功の有無が不明である〈未確定3〉——
+**つまり「読まれていないと確認できない」状態である。**
+**判断は組織ごとだが、
+露出していた期間が長い環境では再発行を
+検討する根拠がある。**
+**副作用は作業量と一時的な連携停止である。**
+</span></div><div class=ctl><span class="b eff">影響を限定できた</span>Jira から連携先への認証に、
+長期有効の静的トークンを使わない
+（短命の資格情報・送信元の制限・
+操作範囲の最小化）。
+<span class=sm>　本記録の評価〈重要〉——
+**静的なトークンは、読み取られた時点で
+そのまま使える。**
+**送信元 IP の制限をかけておけば、
+読み取られても攻撃者の環境からは使えない
+（本記録の整理）。**
+**副作用は、連携先が制限に対応していない場合に
+実施できないことである。**
+</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s19"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**Atlassian とカナダ当局のいずれも、
+技術的詳細（到達経路・要求の形）を公表しなかった**
+（出典1・出典2・出典3。本記録の確認）
+〈未確定10〉〈重要〉——
+**公表されたのは、脆弱性の種別・CVSS・
+影響版・修正版である。**
+</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>**部分的に機能したとみる**（本記録の評価）〈重要〉。
+**評価の根拠**——
+**①修正は出ており、適用すれば侵入そのものを防げる。
+②当局が悪用試行を周知し、
+適用を急ぐ根拠が利用組織に届いた（T5）。**
+**一方で**——
+**③19日後に 332 件が未適用で露出している（T4）ため、
+周知だけでは適用は進んでいない。
+④詳細が無いため、適用までの間の検知で補えない。**
+**留保を置く**（本記録の明示）——
+**詳細を出せば適用が進んだという根拠は無い。
+適用が進まない理由は停止時間の確保と
+互換性確認とみられるが、公表されていない。**
+</td></tr><tr><td>**Atlassian は同一系列内の修正版として出した**
+（出典1・出典2）〈重要〉——
+**10.3.26→10.3.27、11.3.12→11.3.13。**
+**2つの系列（10.3 系と 11.3 系）の双方に
+修正を出している。**
+</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**機能したとみる**（本記録の評価）〈重要〉——
+**同一系列内の修正版であるため、
+互換性の影響は小さいと見込まれ、
+適用の障壁は低い。**
+**それでも19日後に 332 件が残っている（T4）**——
+**つまり適用が進まない理由は、
+更新の難しさだけでは説明できない
+（本記録の評価）。**
+**留保**——**残っている 332 件の内訳
+（管理されていない資産か、停止調整が付かないものか、
+意図的な公開か）は公表されていない〈未確定9〉。**
+</td></tr></tbody></table></div></div>
+<div id="s20"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>「修正は出ている」は対策の完了ではない。適用までの
+期間を測り、その期間の危険を別に扱う。
+</div><div class=lw>**本件は修正から19日後に 332 件が露出していた**
+（出典4。本記録の算出・T2→T4）〈重要〉。
+**その間に悪用の試行が観測されている**
+（出典3・出典4）。
+**Data Center 版の更新には停止時間の確保と
+プラグインの互換性確認が要る**（本記録の整理）——
+**「出たらすぐ当てる」が成り立たない製品がある。**
+**本件の修正は同一系列内（10.3.26→10.3.27）であり、
+それでも進んでいない**（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **①主要な製品ごとに「修正公開から適用完了まで」の
+実績日数を測り、記録する**〈重要〉——
+**測っていなければ、遅いことに気づけない。**
+**②適用までの期間に使う代替手段を、製品ごとに
+あらかじめ決めておく——到達経路を絞る、
+前段のログを強める、連携先の資格情報を短命にする。**
+**③停止時間の確保を、脆弱性対応のたびに
+交渉するのをやめる——あらかじめ
+「緊急更新のための停止枠」を業務側と合意しておく。**
+**④外部公開している業務系（顧客窓口としての
+Jira Service Management 等）を一覧化し、
+「閉じられない資産」を把握する〈未確定9〉。**
+</div></li><li><div class=lp>読み取り系の脆弱性は、更新しただけでは終わらない。
+秘密情報の再発行まで含めて判断する。
+</div><div class=lw>**本件は「読み取り」の脆弱性である**
+（出典1・出典2）〈重要〉——
+**CVSS ベクトルは VC:H（機密性への影響が高い）・
+VI:N（完全性への影響なし）・VA:N（可用性への影響なし）。**
+**悪用の試行が観測されており（出典3・出典4）、
+成功の有無は公表されていない**〈未確定3〉。
+**つまり「読まれていないと確認できない」状態である**
+（本記録の評価）。
+**読まれていた場合、更新しても読まれた内容は残る。**
+**Jira は連携先の認証情報を抱えることが多い**
+（本記録の整理）。
+</div><div class=la><b>取るべき行動</b> **①更新後に、Jira が保持していた秘密情報の
+再発行を検討する**〈重要〉——
+**データベース接続情報・SMTP の認証情報・
+連携先の API トークン・LDAP のバインド情報・
+Webhook の署名鍵。**
+**②判断基準を決めておく——
+「露出していた期間」「前段のログで試行の痕跡が
+確認できるか」「連携先の重要度」。
+全部を一律に再発行すると実施されなくなる。**
+**③そもそも何を保持しているかを棚卸しする
+——再発行の対象が分からなければ判断もできない。**
+**④本件に限らない型として扱う
+——読み取り系の脆弱性に対する手順を1つ作っておく。**
+</div></li><li><div class=lp>走査結果の国別分布を、組織の属性の話として読まない。
+</div><div class=lw>**出典4は明示的に注意している**（出典4）〈重要〉——
+**「IP アドレスの地理的位置はシステムの所在地
+または登録地を反映するにとどまり、
+利用者の組織的背景を推断する根拠にはならない」
+（原文中国語。本記録が訳した）。**
+**本件では米国 77・イラン 50・ドイツ 43・中国 33 で、
+出典4は「イランがドイツと中国より多いのが
+やや目を引く」としつつ、上の注意を添えている。**
+**上位4か国の合計は 203 件であり、
+332 件のうち 129 件の内訳は示されていない**
+（本記録の算出）〈未確定1〉。
+**日本の件数も示されていない。**
+</div><div class=la><b>取るべき行動</b> **①外部の走査統計を社内へ持ち込むときは、
+数えている単位を確認する**〈重要〉——
+**本件は「IP アドレス」であり「組織」ではない。**
+**②国別分布から「どの国が危ない」という話を作らない
+——地理情報は登録地であり、
+制裁・ホスティング事情・走査の到達性で偏る。**
+**③自組織の状況は、外部統計ではなく
+自組織の走査で確かめる
+——「日本が入っていないから大丈夫」は成立しない
+〈未確定1〉。**
+**④統計の原典を確認する習慣を持つ
+——本記録も Shadowserver 自身の公表を
+確認できていない〈差異1〉。**
+</div></li><li><div class=lp>当局の勧告は「どの範囲の話か」を確かめて読む。
+製品の列挙と CVE の対象はずれることがある。
+</div><div class=lw>**カナダ当局の勧告 AV26-1166 は、
+Bamboo・Bitbucket・Confluence・Crowd・Fisheye/Crucible・
+Jira・Jira Service Management の各 Data Center と
+Server 版を影響対象として列挙している**（出典3）〈重要〉。
+**一方、本件の2件の CVE について Atlassian の課題票が
+対象としているのは Jira Software Data Center である**
+（出典1・出典2）。
+**勧告の列挙は勧告全体のものであり、
+Update 1 で言及された2件の CVE が
+これら全製品に及ぶことを示すものではない**
+（本記録の明示）〈差異2〉。
+**この区別を取り違えると、
+対応範囲を広げすぎるか、狭めすぎる。**
+</div><div class=la><b>取るべき行動</b> **①勧告を読むときは、CVE 単位で影響製品を
+製品ベンダーの資料に当たって確認する**〈重要〉——
+**勧告は複数の CVE をまとめた容器である。**
+**②自組織の資産台帳と突き合わせる単位を
+「製品名＋版」にする——製品名だけでは判断できない。**
+**③勧告の更新（Update N）を追う仕組みを持つ
+——本件は初版（11月17日）に悪用の記述が無く、
+Update 1（12月7日）で加わった。
+初版だけ読んでいた組織は、
+悪用試行の観測を知らないままになる。**
+**④「当局が出したから自組織に当たる」と
+短絡しない——製品を使っていなければ対応は不要である。**
+</div></li></ul></div></div>
+<div id="s21"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>自組織の Jira / Confluence 系が外から見えているかを、
+台帳ではなく外部から確認する。
+</div><div class=lw>**本件のベクトルは AV:N・AC:L・AT:N・PR:N・UI:N である**
+（出典1・出典2）〈重要〉——
+**到達できることが唯一の前提である。**
+**Shadowserver は走査で 332 件を特定している**
+（出典4）——
+**攻撃者も同じ手順で対象を列挙できる
+（本記録の評価）。**
+**台帳で「内部向け」になっていても、
+経路の変更・プロキシの設定・一時的な公開の放置で
+外から見える状態は起きる**（本記録の整理）。
+</div><div class=la><b>取るべき行動</b> **①自組織の保有 IP 範囲に対して、
+外部から到達性を確認する——台帳の記載を見ない。**
+**②Shadowserver の無償の通知の仕組みに
+自組織の IP 範囲を登録する**〈重要〉
+——**本件の出典が述べた対策ではないが
+（本記録の整理）、外部からの視点を継続的に得られる。**
+**③確認の対象を Jira だけに絞らない
+——同じ勧告に並ぶ Confluence・Bitbucket・Bamboo・
+Crowd・Fisheye/Crucible も自組織で運用していれば同様である
+（ただし本件の2件の CVE の対象は
+Jira Software Data Center である〈差異2〉）。**
+**④定期的に回す——一度の確認では、
+次の設定変更で元に戻る。**
+</div></li><li><div class=lp>前段のアクセスログを、パストラバーサルの事後調査に
+使える形で保全する。
+</div><div class=lw>**本件は「読み取り」の脆弱性であり、
+悪用されても製品側に目立つ痕跡が残らない可能性がある**
+（本記録の評価）〈重要〉——
+**暗号化や改ざんと違い、業務は止まらない。**
+**ファイルの読み取りはアプリケーション内部の動作であり、
+標準の監査ログに現れる保証が無い**（本記録の整理）。
+**一方、要求のパスは前段
+（リバースプロキシ・WAF・ロードバランサ）に残る。**
+**本件の具体的な到達経路は公表されていない**
+〈未確定10〉——**だからこそ、
+生のログが残っているかが分かれ目になる。**
+</div><div class=la><b>取るべき行動</b> **①前段のアクセスログに、要求パスのクエリ文字列まで
+含めて記録する**〈重要〉——
+**パスだけを記録している設定では、
+パストラバーサルの試行が見えないことがある。**
+**②保持期間を確認する
+——本件は修正公開（11月17日）から
+悪用試行の公表（12月7日）まで20日あり、
+さらに遡って調べる必要が出る。
+7日保持では足りない。**
+**③`../` およびその符号化表現
+（`%2e%2e%2f`・二重 URL 符号化・
+UTF-8 の変種）を含むパスを遡って調べる手順を用意する。**
+**④留保を理解しておく
+——誤検知と見逃しの両方が起きる。
+符号化の重ね方で単純な文字列照合は回避されうる。**
+</div></li><li><div class=lp>Jira のホームディレクトリと設定ファイルから、
+平文の秘密情報を外に出す。
+</div><div class=lw>**本件で何が読み取れるのかは公表されていない**
+（出典1・出典2・出典3・出典4）〈未確定10〉〈重要〉。
+**出典1・出典2が述べているのは
+「本来の資源の場所の外にある保護された
+ウェブアプリケーションのファイルを読み取れる」ことと、
+その結果として機密情報の漏えいを引き起こしうることである。**
+**読み取り系の脆弱性に対する備えは
+「読まれても使えないようにする」である**
+（本記録の整理）。
+**Jira Data Center は構成情報を
+ホームディレクトリのファイルに持つ。**
+</div><div class=la><b>取るべき行動</b> **①データベース接続情報・SMTP の認証情報・
+連携先の API トークン・LDAP のバインド情報を、
+秘密情報の管理機構から実行時に読む構成にする。**
+**②それができない場合でも、
+「どのファイルに何が平文で入っているか」を
+一覧にしておく**〈重要〉——
+**読み取り系の脆弱性が出たときに、
+再発行の対象を即座に決められる。**
+**③連携先への認証を、長期有効の静的トークンから
+短命の資格情報・送信元制限・操作範囲の最小化へ移す
+——読み取られても攻撃者の環境からは使えない形にする。**
+**④副作用を見込む——秘密情報の管理機構を挟むと
+起動手順と障害復旧の手順が増える。**
+</div></li><li><div class=lp>2つの CVE が同一の CVSS・同一の影響版で並ぶときは、
+「両方に修正が入ったか」を版で確認する。
+</div><div class=lw>**本件の2件は CVSS・ベクトル・影響版・修正版が
+完全に一致している**（出典1・出典2。
+本記録が突き合わせた）〈重要〉。
+**2件が別の CVE として割り振られた理由
+（到達経路の違いか、別の箇所の同種欠陥か）は
+どちらの課題票にも説明が無い**〈未確定6〉。
+**また、課題票には CVSS の記述に不整合がある**
+（本記録が確認した）〈差異3〉——
+**説明文は 8.7 とするが「CVSS Score」の欄は 0 を表示する。
+これは2件の双方で同じである。**
+**自動取得した脆弱性情報をそのまま使うと、
+評点 0 として扱って優先度を落としかねない**
+（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **①脆弱性情報を自動で取り込んでいる場合、
+評点が 0 や空のレコードを「低リスク」として
+扱わない仕組みにする**〈重要〉——
+**ベクトルがあれば自分で計算できる。**
+**②判断は修正版の番号で行う
+——本件はどちらの CVE も
+10.3.27 以降／11.3.13 以降で修正されている。
+1回の更新で両方に対応できる。**
+**③修正版の番号を取り違えない
+——10.3.27 と 11.3.13 は見た目が似ておらず、
+自組織がどの系列かを先に確認する。**
+**④欠陥が導入された版（10.3.26・11.3.12）も記録する
+——それ以前の版を使っている環境は
+本件の対象ではない（別の脆弱性は別途）。**
+</div></li></ul></div></div>
+<div class="blk " id="s22"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **Jira Software Data Center（または Jira Service Management
+Data Center）を自組織で運用しているか。版は 10.3.26 または
+11.3.12 か。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **その Jira が公開ネットワークから到達できるか。
+台帳の記載ではなく、外部から実際に確認したか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **修正版（10.3.27 以降／11.3.13 以降）の適用が済んでいるか。
+済んでいない場合、適用までの日数の実績を測っているか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **Jira の前段（リバースプロキシ・WAF・ロードバランサ）の
+アクセスログに、要求パスのクエリ文字列まで記録しているか。
+保持期間は20日以上あるか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **Jira のホームディレクトリ・設定ファイルに、
+平文の秘密情報（データベース接続情報・SMTP の認証情報・
+連携先の API トークン・LDAP のバインド情報・
+Webhook の署名鍵）を置いているか。何を置いているかの
+一覧があるか。**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **外部の脆弱性情報を自動で取り込んでいる場合、
+CVSS 評点が 0 または空のレコードを「低リスク」として
+扱っていないか。**
+</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s23"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>課題票の作成 2026年11月12日・解決 2026年11月17日18時（「公開日」の欄は無い） Atlassian</span> <a href="https://jira.atlassian.com/browse/JSWSERVER-27106" target="_blank" rel="noreferrer noopener nofollow">JSWSERVER-27106 — Path Traversal (Arbitrary Read/Write) in Jira Software Data Center（CVE-2026-21606）</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**本件の一次資料。本記録が取得して確認した**
+（原文英語。本記録が訳した）〈重要〉。
+**本記録がここから直接確認したのは、
+①脆弱性の種別（Path Traversal・Arbitrary Read/Write）、
+②説明文「認証されていない攻撃者が、
+宣言された資源ディレクトリの外にある保護された資源を
+開示できる」、
+③CVSS 4.0 の 8.7 とベクトル
+（CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/
+SC:N/SI:N/SA:N）、
+④深刻度 High、
+⑤欠陥が導入された版（11.3.12・10.3.26）、
+⑥修正版（11.3.13 以降・10.3.27 以降）、
+⑦課題票の作成（2026年11月12日）と解決（11月17日）、
+⑧状態が「Published」であること、の8点である。**
+**記載が無いことも確認した**〈重要〉——
+**実環境での悪用への言及〈未確定2〉、
+技術的詳細・到達経路〈未確定10〉、
+報告者・報告日〈未確定11〉、
+欠陥導入版の公開日〈未確定8〉、
+クラウド版への言及〈未確定12〉、
+2件が別 CVE である理由〈未確定6〉。**
+**不整合を1点見つけた**〈差異3〉——
+**説明文は 8.7 だが「CVSS Score」の欄は 0 を表示している。**
+）</span></li><li><span class=rid>[2]</span> <span class=sm>課題票の作成 2026年11月12日7時24分・解決 2026年11月17日18時 Atlassian</span> <a href="https://jira.atlassian.com/browse/JSWSERVER-27107" target="_blank" rel="noreferrer noopener nofollow">JSWSERVER-27107 — Path Traversal (Arbitrary Read/Write) in Jira Software Data Center（CVE-2026-21607）</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**本件の一次資料。本記録が取得して確認した**
+（原文英語。本記録が訳した）〈重要〉。
+**本記録がここから直接確認したのは、
+①説明文「認証されていない攻撃者が、
+本来の資源の場所の外にある保護されたウェブアプリケーションの
+ファイルを読み取れる。利用者の操作は不要」、
+②CVSS 4.0 の 8.7 とベクトル（出典1と完全に一致）、
+③深刻度 High（優先度も High）、
+④影響版（10.3.26・11.3.12）、
+⑤修正版（10.3.27・11.3.13 以降）、
+⑥課題票の作成（2026年11月12日7時24分）と
+解決（11月17日18時）、の6点である。**
+**出典1との突き合わせ結果**〈重要〉——
+**CVSS・ベクトル・影響版・修正版が完全に一致する。
+2件が別の CVE として割り振られた理由は
+どちらにも説明が無い〈未確定6〉。**
+**出典1と同じ不整合がある**〈差異3〉——
+**説明文は 8.7 だが「CVSS Score」の欄は 0 を表示している。**
+**実環境での悪用への言及は無い**〈未確定2〉。
+）</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年11月17日（初版）・2026年12月7日（Update 1） Canadian Centre for Cyber Security（カナダサイバーセキュリティセンター）</span> <a href="https://cyber.gc.ca/en/alerts-advisories/atlassian-security-advisory-av26-1166" target="_blank" rel="noreferrer noopener nofollow">Atlassian security advisory (AV26-1166) – Update 1</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**政府機関の勧告。本記録が原文を確認した**
+（原文英語。本記録が訳した）〈重要〉。
+**本記録がここから直接確認したのは、
+①整理番号 AV26-1166、初版 2026年11月17日、
+Update 1 が2026年12月7日であること、
+②Update 1 の記述「公開情報による報告は、
+CVE-2026-21606 と CVE-2026-21607 について
+悪用の試行が観測されていることを示している」、
+③2026年11月17日時点の影響対象として
+Bamboo・Bitbucket・Confluence・Crowd・Fisheye/Crucible・
+Jira・Jira Service Management の各 Data Center と
+Server 版、および対象版が列挙されていること
+（Jira Data Center は 10.3.27 未満・11.3.13 未満）、
+④「提供されたウェブリンクを確認し、
+必要な更新を適用すること」という促し、の4点である。**
+**重要な留保が2つある**〈重要〉——
+**①Update 1 の記述は当局自身の観測ではなく
+「公開情報による報告」の引用であり、
+観測主体・方法・件数・時期を示していない〈未確定4〉。
+②③の製品の列挙は勧告全体のものであり、
+本件の2件の CVE がこれら全製品に及ぶことを
+示すものではない〈差異2〉。**
+）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月8日11時01分（UTC） iThome Security（台湾）</span> <a href="https://www.ithome.com.tw/news/181097" target="_blank" rel="noreferrer noopener nofollow">Jira Data Center有332個存在高風險漏洞的執行個體暴露於公開網路</a> <span class="b kind">記事</span><span class=sm>（**報道。本記録が本文を確認した**
+（原文中国語（繁体）。本記録が訳した）〈重要〉。
+**本記録がここから直接確認したのは、
+①Atlassian が11月17日に2件のパストラバーサル脆弱性
+（CVE-2026-21606・CVE-2026-21607）を修正し、
+CVSS 4.0 評点がいずれも 8.7 点であること
+（出典1・出典2と整合する）、
+②修正版が 10.3.27 および 11.3.13 であること、
+③Shadowserver 財団が2026年12月6日に全世界を走査し、
+この2件の脆弱性を持つ Jira Data Center の実行インスタンスの
+IP アドレス 332 件が公開ネットワークに露出していることを
+確認したこと、
+④あわせてハニーポットのセンサーで関連する悪用試行を
+観測したこと、
+⑤国別の分布（米国 77・イラン 50・ドイツ 43・中国 33）と
+「イランの数がドイツと中国より多いのがやや目を引く」
+という観察、
+⑥カナダサイバーセキュリティセンターが12月7日に
+勧告を更新し、公開情報を引用して悪用試行の観測を
+指摘したこと、
+⑦「IP アドレスの地理的位置はシステムの所在地または
+登録地を反映するにとどまり、利用者の組織的背景を
+推断する根拠にはならない」という注意、の7点である。**
+**③④の Shadowserver の記述について、
+本記録は Shadowserver 自身の公表を確認できていない**
+〈差異1〉〈重要〉——
+**したがって 332 件という値は出典4経由であり、
+本記録は Shadowserver の文面を直接引用しない。**
+**⑤の国別分布は、日本を含んでいない〈未確定1〉。**
+**⑦の注意は本記録も採用している。**
+）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s24"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm></span> <span class="b rev">新規作成</span> </li></ul></div></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-09 10:04 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
