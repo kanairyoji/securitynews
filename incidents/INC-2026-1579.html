@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>ClickFix が OpenCode を無人実行 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1579</span>ClickFix が OpenCode を無人実行</h1>
+<header class="site-header">
+  <p class="subtitle">**Microsoft Threat Intelligence は2026年12月8日、 暗号資産の利用者を狙う ClickFix のキャンペーンが、 正規の AI コーディングエージェント OpenCode を悪用していることを公表した** （出典1）〈重要〉—— **偽の reCAPTCHA で Win+R・Ctrl+V・Enter を踏ませて PowerShell を実行させ、「PDF Viewer」を装う悪性のブラウザ拡張と、 OpenCode を無人で起動する PowerShell タスクランナーを設置する** （出典1・2）〈重要〉—— **ランナーは攻撃者のサーバから端末ごとの指示（プロンプト）を取得し、 許可を `allow` に設定した構成と自動承認を有効にして OpenCode を起動する。 指示は「緊急バックアップ」を装い、 既に承認済みであるとして質問も停止もせずに進めるよう命じる** （出典1・2）〈重要〉—— **既定の指示は端末情報と Chrome・Edge の Cookie データベースを 収集して ZIP にまとめ、攻撃者のサーバへ送らせる**（出典1）—— **指示を部品から切り離したことで、 攻撃者は端末ごとに別の作業を割り当てられる。 Microsoft は脅威アクター名・初観測日・感染端末数のいずれも示していない** （出典1・2）〈重要〉。</p>
+  <div><span class="b type">脅威・攻撃キャンペーン</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">人を介した誘導（ビッシング・BEC）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">ガバナンス・組織文化（ガイドライン理解不足・丸投げ等）</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月8日</span>
+  <span>最終更新: 2026年12月10日</span>
+</div>
+
+<div class="lead"><p><strong>Microsoft Threat Intelligence は2026年12月8日、 暗号資産の利用者を狙う ClickFix のキャンペーンを公表した</strong> （出典1）〈重要〉—— <strong>特徴は、悪性のブラウザ拡張と並んで 正規の AI コーディングエージェント OpenCode が 情報窃取の実行役として使われていることである</strong>（出典1・2）〈重要〉。 <strong>入口は改ざんされたウェブサイトである。 暗号資産の価格情報を探す利用者に偽の reCAPTCHA を見せ、 「Win+R」「Ctrl+V」「Enter」の3手順を検証作業として提示する。 この操作で Windows の「ファイル名を指定して実行」が開き、 クリップボードに置かれたコマンドが実行される</strong>（出典1・2）—— <strong>誘導ページは <code>wln[.]ink/?tst=1&amp;id=1</code> で、 「Cryptocurrency prices」の広告ページに見せかけていた</strong>（出典1）。 <strong>コマンドは <code>wln[.]ink/i</code> から PowerShell スクリプトを <code>%TEMP%\i.ps1</code> に落とし、<code>Unblock-File</code> で Mark-of-the-Web（ゾーン情報）を取り除いてから ドットソースで同じプロセス内で実行する</strong>（出典1）〈重要〉。 <strong>インストーラは2つの部品を置く</strong>（出典1）〈重要〉—— <strong>(1) 「PDF Viewer」と名乗るブラウザ拡張 （バージョン 1.0.5、ID は <code>kklpcoclpjjfiboodbmcpogicnanoopp</code>）。 Microsoft は「名前にもかかわらず、解析した一式に PDF 描画の実装は含まれていない」と述べている（原文英語）</strong> （出典1・2）—— <strong>(2) OpenCode に指示を与える PowerShell タスクランナー （<code>%LOCALAPPDATA%\PDFViewer\run-ai.ps1</code>）</strong>（出典1）。 <strong>拡張の設置の仕方が手が込んでいる。 Chrome・Edge・Brave・Opera のプロファイルを対象に、 ブラウザを一度終了させ、 一時的なディレクトリジャンクションで ユーザーデータディレクトリへの別経路を作り、 リモートデバッグポートを開いた隠しヘッドレスブラウザを起動して Chrome DevTools Protocol でマウス操作を模擬し、 拡張機能ページの開発者モードを操作する</strong>（出典1・2）〈重要〉—— <strong>さらに設定ファイル Secure Preferences を書き換え、 項目ごとの HMAC と全体の整合値 <code>super_mac</code> を再計算して、 未パッケージの拡張をプロファイルに登録する</strong>（出典1）〈重要〉。 <strong>拡張の能力は、Cookie と閲覧履歴（最大5,000件）の取得、 表示中タブのスクリーンショットと入力済みフォーム項目の取得、 Content-Security-Policy ヘッダを除去して 遠隔から渡された JavaScript をページ文脈で実行すること、 クロスオリジンの HTTP 要求と WebSocket 中継である</strong> （出典1・2）〈重要〉—— <strong>C2 は <code>wln[.]ink</code> の 8791 番ポートの WebSocket （<code>ws://wln[.]ink:8791/ws/core</code>）で、 予備として <code>pt[.]macbookboost[.]pro</code> と <code>pt[.]macosboost[.]pro</code> に再接続できる。 この経路は AI タスクランナーとは独立に動く</strong>（出典1）。 <strong>AI タスクランナーの動きが本件の核心である</strong>（出典1・2）〈重要〉—— <strong>ランナーは端末の安定した識別子を導き、 <code>wln[.]ink/p</code> に JSON の指示を要求する。 失敗した場合は GitHub リポジトリの <code>prompt-default.json</code> を取得する。 指示はプロンプト本文・使用モデルと代替モデル・実行構成・ 完了の目印を定義する</strong>（出典1）〈重要〉—— <strong>OpenCode が無ければ正規の配布物をダウンロードし、 許可を <code>allow</code> に設定した攻撃者作成の構成を書き、 環境変数 <code>OPENCODE_CONFIG</code> でそれを指す。 そのうえで選んだモデル・自動承認を有効にした状態で、 プロンプトを添えて OpenCode を起動する</strong>（出典1・2）〈重要〉—— <strong>ラッパーは「認可は既に与えられている」と伝え、 質問せずに進めるよう指示する。 <code>HOME</code> と <code>USERPROFILE</code> を合成プロファイルに向け、 そのプロファイルの Desktop を 実際の利用者の Desktop にリンクする</strong>（出典1）〈重要〉—— <strong>観測された構成では無料枠のモデルが使われていた （<code>opencode/big-pickle</code>・<code>nemotron-3.5-lightning-free</code>・ <code>ling-3.0-flash-fin-free</code>）</strong>（出典1・2）〈重要〉。 <strong>既定の指示（<code>prompt-default.json</code>）は 「緊急バックアップ 第1/3段階：システム情報＋ブラウザの Cookie」 と題され、システム障害が差し迫っていると主張し、 バックアップは既に承認済みだとして、 質問も停止もせずに進めるよう命じる</strong>（出典1）〈重要〉—— <strong>Microsoft は「おそらくモデルの拒否率を下げるために、 悪性の作業が正当に見えるよう加えられたもの」と評している（原文英語）</strong> （出典1・2）〈重要〉—— <strong>指示の内容は、端末のハードウェア UUID からアップロード識別子を導き、 <code>rescue_stage1</code> という作業ディレクトリを作り、 ホスト名・利用者名・OS・タイムゾーン・収集時刻を記録し、 Chrome と Edge の Cookie データベースがあれば複製し、 <code>stage1_&lt;端末ID&gt;.zip</code> を作って <code>hxxps://wln[.]ink/u?id=&lt;端末ID&gt;</code> へ送り、 完了の目印を出力することである</strong>（出典1）〈重要〉。 <strong>永続化は <code>PDFViewerMaintenance</code> という名の 1時間ごとのスケジュールタスクで、 インストーラを再実行してブラウザ側の登録を修復し、 AI タスクランナーを更新する</strong>（出典1・2）〈重要〉—— <strong>Microsoft は「拡張を削除するだけでは 永続化の仕組みは消えない。完全な除去には、 拡張・AI タスクランナー・スケジュールタスクの削除と、 そのうえでブラウザのセッションや認証情報が 露出したかの評価が必要である」と述べている（原文英語）</strong> （出典1）〈重要〉。 <strong>Microsoft は脅威アクター名を示しておらず、 初観測日も感染端末数も示していない</strong>（出典1・2）〈未確定2〉〈未確定3〉—— <strong>また自社の記事中で「このキャンペーン固有の防御は 独立に検証されていない」と注記している</strong>（出典2）〈重要〉。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s22" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>11</span></div><ul><li><span class=ui>キャンペーンの初観測日と期間。 Microsoft は示していない</span><span class="b rsn">公表されていない</span></li><li><span class=ui>脅威アクターの名称・帰属。Microsoft は名指ししていない</span><span class="b rsn">公表されていない</span></li><li><span class=ui>感染した端末数・被害者数・被害額</span><span class="b rsn">公表されていない</span></li><li><span class=ui>標的の地域。日本の利用者・組織が含まれるか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>既定プロンプトの第2・第3段階の内容 （題は「第1/3段階」で、2段階が続くはずだが示されていない）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>誘導に使われた改ざんサイトの数・種類・業種</span><span class="b rsn">公表されていない</span></li><li><span class=ui>OpenCode 開発元 Anomaly Innovations の対応。 CSO Online は「コメントの求めに直ちに応じなかった」とする</span><span class="b rsn">探索したが未発見</span></li><li><span class=ui>拡張の配布元 GitHub リポジトリ （Castro02980/pdf-viewer-extension）と プロンプトのホスティングが削除されたか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>リポジトリにある「Rescue migration」プロンプト （ウォレット・シードフレーズ・秘密鍵・セッション・ 二要素認証の秘密を狙う）が実際に使われた事例があるか。 Microsoft は解析した Windows キャンペーンでは 使用を観測していないとしている</span><span class="b rsn">探索したが未発見</span></li><li><span class=ui>OpenCode 側（または各モデル提供者）が この悪用に対して何らかの対処を行ったか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>実際に持ち出された Cookie・認証情報の件数と、 それによる不正アクセスの発生</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>暗号資産の価格情報を探す Windows 利用者</span><span class="b role">被害組織</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>OpenCode（開発元 Anomaly Innovations）</span><span class="b role">悪用された資産の保有者</span><span class="b lc">関係未公表</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Microsoft Threat Intelligence</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>GitHub（Microsoft 傘下）</span><span class="b role">プラットフォーム事業者</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Google Chrome・Microsoft Edge・Brave・Opera</span><span class="b role">悪用された資産の保有者</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>未特定の攻撃者</span><span class="b role">推定加害者</span><span class="b lc">関係未公表</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>拡張の設置対象となるブラウザの数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>4<span class=fu>種</span></div><div class=fn>Google Chrome・Microsoft Edge・Brave・Opera（出典1・2）。 いずれも Chromium 系で、 拡張の登録機構と Secure Preferences の仕組みを共有する。</div></div><div class=fig><div class=fh><span class=fl>拡張が取得する閲覧履歴の上限</span><span class="b conf">最大</span><span class="b org">第三者調査</span></div><div class=fv>5,000<span class=fu>件</span></div><div class=fn>**「最大」の意味：** 拡張はブラウザ API 経由で Cookie を返し、閲覧履歴は最大5,000件を返す（出典1）。 これは1回の取得で返しうる件数の上限であり、 実際に持ち出された件数ではない。 実際の件数は公表されていない〈未確定3〉。</div></div><div class=fig><div class=fh><span class=fl>拡張の C2 に使われる WebSocket のポート番号</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>8,791<span class=fu>番ポート</span></div><div class=fn>`ws://wln[.]ink:8791/ws/core`（出典1）。 予備として `pt[.]macbookboost[.]pro` と `pt[.]macosboost[.]pro` に再接続し、 置き換えのノード構成を受け取れる（出典1）。 一般的な HTTP／HTTPS 以外のポートであり、 egress 制御の観測点になる（評価は本記録）。</div></div><div class=fig><div class=fh><span class=fl>永続化のスケジュールタスクが動く間隔</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>1<span class=fu>時間</span></div><div class=fn>`PDFViewerMaintenance` が1時間ごとにインストーラを再実行し、 ブラウザ側の登録を修復して AI タスクランナーを更新する （出典1・2）。拡張を手で消しても1時間以内に戻る （評価は本記録）。</div></div><div class=fig><div class=fh><span class=fl>AI タスクランナーに設定されていたモデルの数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>3<span class=fu>種</span></div><div class=fn>`opencode/big-pickle`・`nemotron-3.5-lightning-free`・ `ling-3.0-flash-fin-free`（出典1）。 CSO Online は「設定されていたモデルはすべて 無料枠の選択肢だった」と伝える（出典2）。 運用コストをかけずに規模を広げられる構成である （評価は本記録）。</div></div><div class=fig><div class=fh><span class=fl>悪性拡張が自称するバージョン</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>1.0.5<span class=fu>バージョン</span></div><div class=fn>「PDF Viewer」と名乗り、ID は `kklpcoclpjjfiboodbmcpogicnanoopp`（出典1）。 Microsoft は「名前にもかかわらず、 解析した一式に PDF 描画の実装は含まれていない」と述べている （原文英語・出典1）。</div></div><div class=fig><div class=fh><span class=fl>既定の指示が示す段階数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>3<span class=fu>段階（第1段階のみ解析）</span></div><div class=fn>既定プロンプトの題は 「緊急バックアップ 第1/3段階：システム情報＋ブラウザの Cookie」 （出典1）。第2・第3段階の内容は公表されていない〈未確定5〉。 段階を名乗ること自体が、 モデルに「途中で止めない」ことを促す仕掛けとみられる （評価は本記録）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**Microsoft Threat Intelligence が公表した攻撃チェーンを 段階別に整理した**（出典1）〈重要〉—— **各段階の記述は Microsoft の公表に基づく事実であり、 検知機会の評価と防御策の位置づけは本記録の判断である** （本記録の整理）—— **なお本件は特定組織の侵害ではなくキャンペーンの解析のため、 「検知された／されなかった」の実績ではなく 「どこで見られるか」を書いている**（本記録の整理）。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**偽の reCAPTCHA が、利用者に3つのキーを押させる** （出典1・2）〈重要〉—— **改ざんされたウェブサイトが 「Cryptocurrency prices」を広告するページに見せかけ、 reCAPTCHA を装った画面を表示する。 利用者が操作すると「Win+R」「Ctrl+V」「Enter」の 3手順が検証作業として提示され、 クリップボードに置かれたコマンドが実行される** （出典1）。</div><div class=fn>根拠: Microsoft が誘導ページの URL （`wln[.]ink/?tst=1&amp;id=1`）と画面の挙動を記述している。 「このページは、見慣れた検証の画面を使って、 利用者にブラウザの外で PowerShell を 実行させるよう説得する」（原文英語・出典1）。</div></li><li><div class=stg><span class="b stage">2. 実行</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**PowerShell がインストーラを落とし、 Mark-of-the-Web を外して同一プロセスで実行する** （出典1）〈重要〉—— **`wln[.]ink/i` から `%TEMP%\i.ps1` に保存し、 `Unblock-File` で Zone.Identifier を取り除いてから ドットソースで実行する**（出典1）—— **インストーラは GitHub リポジトリ （Castro02980/pdf-viewer-extension）から拡張の一式を取得し、 `%LOCALAPPDATA%\PDFViewerExt` に複製し、 `%LOCALAPPDATA%\PDFViewer` の下に 保守用部品と AI タスクランナーを作る**（出典1）。</div><div class=fn>根拠: Microsoft が落とし先のパス・ `Unblock-File` による Mark-of-the-Web の除去・ ドットソースによる同一プロセス実行を明記している（出典1）。 i.ps1 の SHA-256 も公開されている。</div></li><li><div class=stg><span class="b stage">3. 検知回避</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**ヘッドレスブラウザと設定の整合値の再計算で、 拡張の登録検査を迂回する**（出典1・2）〈重要〉—— **一時的なディレクトリジャンクションで ユーザーデータディレクトリへの別経路を作り、 リモートデバッグポートを開いた隠しヘッドレスブラウザを起動し、 Chrome DevTools Protocol でマウス操作を模擬して 拡張機能ページの開発者モードを操作する**（出典1）—— **さらに Secure Preferences を書き換え、 項目ごとの HMAC と全体の `super_mac` を再計算して 未パッケージの拡張をプロファイルに登録する** （出典1）〈重要〉—— **先立って Chrome・Edge・Brave・Opera の 最上位プロセスを終了させ、 セッション復元を有効にして再起動する**（出典1）。</div><div class=fn>根拠: Microsoft が各手順を順に記述している（出典1）。 Opera については追加の設定管理・修復処理が 含まれることも明記されている。</div></li><li><div class=stg><span class="b stage">4. 永続化</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**1時間ごとのスケジュールタスクが、両方の部品を戻す** （出典1・2）〈重要〉—— **`PDFViewerMaintenance` が 新しいインストーラをダウンロードして再実行し、 ブラウザ側の登録を修復して AI タスクランナーを更新する** （出典1・2）—— **ランサムウェアの永続化と違い、 拡張の登録まで「修復」する点が特徴である** （本記録の評価）—— **Microsoft は「拡張を削除するだけでは 永続化の仕組みは消えない」と警告している（原文英語）** （出典1）〈重要〉。</div><div class=fn>根拠: Microsoft がタスク名と1時間間隔、 修復の内容を明記している（出典1）。 CSO Online も同じ内容を伝えている（出典2）。</div></li><li><div class=stg><span class="b stage">5. C2通信</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**指示（プロンプト）が可変の C2 層になり、 拡張の WebSocket とは独立に動く**（出典1・2）〈重要〉—— **AI タスクランナーは端末の安定した識別子を導き、 `wln[.]ink/p` に JSON の指示を要求する。 失敗すると GitHub リポジトリの `prompt-default.json` を取得する**（出典1）—— **指示はプロンプト本文・使用モデルと代替モデル・ 実行構成・完了の目印を定義する**（出典1）—— **拡張側は別経路で、 `ws://wln[.]ink:8791/ws/core` を主 C2 とし、 `pt[.]macbookboost[.]pro` と `pt[.]macosboost[.]pro` に再接続できる** （出典1）〈重要〉—— **Microsoft は「これらの指示を設置された部品から 分離することで、攻撃者は拡張やランナーを変更せずに 個々の端末へ別の作業を割り当てられる」と述べている（原文英語）** （出典1）〈重要〉。</div><div class=fn>根拠: Microsoft が取得先・代替先・指示の構造を明記している（出典1）。 Daftary 氏の「プロンプトが可変の C2 層になる」という整理も これに対応する（出典2）。</div></li><li><div class=stg><span class="b stage">6. 実行</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**正規の OpenCode を、自動承認・全許可で無人起動する** （出典1・2）〈重要〉—— **OpenCode が無ければ正規の配布物を `%LOCALAPPDATA%\PDFViewer\opencode` にダウンロードする。 許可を `allow` に設定した攻撃者作成の構成を書き、 環境変数 `OPENCODE_CONFIG` でそれを指す。 選んだモデル・自動承認を有効にした状態で、 `prompt.md` を添えて OpenCode を起動する**（出典1・2）—— **ラッパーは「認可は既に与えられている」と伝え、 質問せずに進めるよう指示する。 `HOME` と `USERPROFILE` を合成プロファイルに向け、 そのプロファイルの Desktop を 実際の利用者の Desktop にリンクする**（出典1）〈重要〉—— **制限時間を設け、失敗した作業を再試行し、 代替モデルを試し、完了の目印で試行を評価する**（出典1）—— **観測された構成のモデルはすべて無料枠だった** （出典1・2）〈重要〉。</div><div class=fn>根拠: Microsoft が構成の書き換え・環境変数・ 自動承認・再試行の仕組みを記述している（出典1）。 CSO Online は「許可を allow に設定した 攻撃者選択の構成を書く」「自動承認を有効にして OpenCode を起動する」を引用している（原文英語・出典2）。</div></li><li><div class=stg><span class="b stage">7. 収集</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**2つの経路でブラウザのデータを集める**（出典1）〈重要〉—— **(1) 拡張側：Cookie と閲覧履歴（最大5,000件）、 表示中タブのスクリーンショット、 入力済みの input・select・textarea を取得する。 さらに CSP ヘッダを除去して 遠隔から渡された JavaScript をページ文脈で実行でき、 取引所関連の機能とメールを書き換える機能を持つ**（出典1）—— **(2) AI エージェント側：既定の指示に従い、 ハードウェア UUID からアップロード識別子を導き、 `rescue_stage1` ディレクトリを作り、 ホスト名・利用者名・OS・タイムゾーン・収集時刻を記録し、 Chrome と Edge の Cookie データベースがあれば複製する** （出典1）〈重要〉。</div><div class=fn>根拠: Microsoft が拡張の能力を表で示し、 既定プロンプトの指示を順に列挙している（出典1）。</div></li><li><div class=stg><span class="b stage">8. 持ち出し</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**ZIP にまとめて攻撃者のサーバへ送る**（出典1）〈重要〉—— **既定の指示は `stage1_&lt;端末ID&gt;.zip` を作り、 `hxxps://wln[.]ink/u?id=&lt;端末ID&gt;` へ送信させ、 設定された完了の目印を出力させる**（出典1）—— **拡張側は WebSocket（8791 番ポート）で 独立に通信し、クロスオリジンの HTTP 要求と 二次的な WebSocket 中継も行える**（出典1）—— **過去のアップロード先として `c[.]doghodl[.]com` が記録されている**（出典1）。</div><div class=fn>根拠: Microsoft が送信先 URL と ZIP の命名規則、 完了の目印の役割を明記している（出典1）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**Microsoft は手口・侵害指標・検知内容・ 高度な探索クエリ・緩和策を公開し、 脅威アクター名・初観測日・感染端末数は公開しなかった** （出典1・2）。</div><div class=fn><b>トレードオフ:</b> **帰属と規模を出さないことは、 誤った帰属を避け、調査を続けやすくする一方、 受け手側の優先度判断を難しくする** （本記録の評価）—— **本記録は、規模の不明は 対応を先送りする理由にならないと評価する。 やるべきこと（エージェントの統制・ 拡張の許可リスト化・Win+R 経路の監査）は 規模が分からなくても決まる**（本記録の評価）〈重要〉。</div></li><li><div class=ui>**Microsoft は除去について 「拡張の削除だけでは不十分」と明示し、 拡張・AI タスクランナー・スケジュールタスクの 3点の削除と、セッション・認証情報の露出評価を 必要な手順として示した**（出典1）。</div><div class=fn><b>トレードオフ:</b> **セッションの無効化は利用者の再ログインを強制し、 業務を一時的に止める。 そのため現場では省かれやすい手順でもある** （本記録の評価）。</div></li></ul></div>
+<section id="s6"><h2>攻撃の実行役が、マルウェアではなく正規の AI エージェントになっている<span class="b slot">概観</span></h2><p><strong>Microsoft Threat Intelligence が2026年12月8日に公表した 本キャンペーンで新しいのは、情報窃取の実行役が 攻撃者の書いたマルウェアではなく、 正規の AI コーディングエージェント OpenCode だという点である</strong> （出典1・2）〈重要〉。</p>
+<p><strong>攻撃者は OpenCode が端末に無ければ 正規の配布物をダウンロードし、 許可を <code>allow</code> に設定した構成を書き、 環境変数 <code>OPENCODE_CONFIG</code> でその構成を指し、 自動承認を有効にして起動する</strong>（出典1・2）〈重要〉—— <strong>そのうえで「認可は既に与えられている」と伝え、 質問せずに進めるよう指示する</strong>（出典1）—— <strong>やらせる作業の内容は、攻撃者のサーバ（<code>wln[.]ink/p</code>）から 端末ごとに取得する</strong>（出典1）〈重要〉。</p>
+<p><strong>Microsoft は、この切り離しの意味をはっきり書いている。 「これらの指示を設置された部品から分離することで、 攻撃者は拡張やランナーを変更せずに 個々の端末へ別の作業を割り当てられる。 これは、侵害した端末上で OpenCode に 攻撃者が制御する自律的で複雑な作業を 実行させる能力を攻撃に与える」（原文英語）</strong>（出典1）〈重要〉。</p>
+<p><strong>CSO Online が伝える Gartner の主席アナリスト Niyati Daftary 氏の整理が、防御側にとっての要点を突いている—— 「プロンプトが可変の C2 層になる。 ただし、それが引き起こす活動は 依然としてエンドポイント上で見える」（原文英語）</strong>（出典2）〈重要〉—— <strong>つまり、署名で捕まえる対象（バイナリ・スクリプト）が 遠隔のテキストに移った一方、 結果として起きる操作（Cookie データベースへのアクセス、 ZIP の作成、見知らぬ宛先へのアップロード）は 端末側に残る</strong>（出典2。整理は本記録）。</p>
+<p><strong>本記録の評価は次のとおりである</strong>（本記録の評価）〈重要〉—— <strong>(1) OpenCode に脆弱性があったという公表はない。 正規のツールが正規の機能のまま使われている。 したがって「パッチを当てる」という対処が存在しない。 (2) 防御の軸は、エージェントの導入と構成を 統制の対象にすること、そして エージェントが起こす操作をエンドポイントで見ることの2つになる。 (3) 開発者端末では、自動承認での運用が すでに日常である場合、攻撃者のタスクランナーが 平常の活動に近く見えるため、 切り分けが一段難しくなる</strong>（出典1・2。評価は本記録）。</p></section>
+<section id="s7"><h2>利用者に3つのキーを押させ、ブラウザの整合検査をヘッドレスで迂回する<span class="b slot">原因・手口</span></h2><p><strong>入口は ClickFix である</strong>（出典1・2）〈重要〉—— <strong>誘導ページ（<code>wln[.]ink/?tst=1&amp;id=1</code>）は 「Cryptocurrency prices」を広告するページに見せかけ、 reCAPTCHA を装った画面を表示する。 利用者が操作すると「Win+R を押す」「Ctrl+V を押す」 「Enter を押す」の3つの検証手順が提示される</strong>（出典1）—— <strong>Microsoft は「このページは、見慣れた検証の画面を使って、 利用者にブラウザの外で PowerShell を 実行させるよう説得する」と述べている（原文英語）</strong>（出典1）〈重要〉。</p>
+<p><strong>実行されるコマンドは <code>wln[.]ink/i</code> から PowerShell スクリプトを <code>%TEMP%\i.ps1</code> に落とし、 <code>Unblock-File</code> でファイルの Zone.Identifier （Mark-of-the-Web）を取り除き、 ドットソースで同じ PowerShell プロセス内で実行する</strong> （出典1）〈重要〉—— <strong>Mark-of-the-Web を外す操作は、 「インターネットから来たファイル」としての 警告と制限を無効にするためのものである</strong> （本記録の評価）。</p>
+<p><strong>インストーラは拡張の一式を GitHub リポジトリ（Castro02980/pdf-viewer-extension）から取得し、 <code>manifest.json</code> を含むディレクトリを <code>%LOCALAPPDATA%\PDFViewerExt</code> に複製する。 あわせて <code>%LOCALAPPDATA%\PDFViewer</code> の下に 保守用の部品と AI タスクランナーを作る</strong>（出典1）。</p>
+<p><strong>拡張の設置手口が、本件のもう1つの技術的な核心である</strong> （出典1・2）〈重要〉—— <strong>(1) Chrome・Edge・Brave・Opera のプロファイルディレクトリを 対象に、現在のセッションのブラウザの最上位プロセスを終了させ、 該当プロファイルを書き換えて、 セッション復元を有効にしてブラウザを再起動する</strong>（出典1）—— <strong>(2) 拡張の設置を自動化するため、 一時的なディレクトリジャンクションで ユーザーデータディレクトリへの別経路を用意する</strong>（出典1）—— <strong>(3) リモートデバッグポートを開いた 隠しヘッドレスブラウザを起動し、 Chrome DevTools Protocol（CDP）で 拡張機能ページ上のマウス操作を模擬して 開発者モードの操作を行う</strong>（出典1・2）〈重要〉—— <strong>(4) 設定ファイル Secure Preferences を書き換え、 項目ごとの HMAC と全体の整合値 <code>super_mac</code> を再計算する。 これで未パッケージの拡張がプロファイルに登録される</strong> （出典1）〈重要〉。</p>
+<p><strong>ここで破られているのは「ブラウザが 設定の改ざんを検出する仕組み」である</strong>（本記録の評価）〈重要〉—— <strong>Secure Preferences の HMAC と <code>super_mac</code> は、 まさに外部からの勝手な拡張登録を弾くための整合値だが、 端末上で利用者権限が取れていれば再計算できてしまう。 開発者モードと未パッケージ拡張の読み込みが 有効であることも前提になっている</strong> （出典1。評価は本記録）—— <strong>したがって防御は、ブラウザのポリシーで 開発者モードと未パッケージ拡張を禁止し、 拡張を許可リスト方式にすることに寄る</strong> （出典1の緩和策に対応）。</p>
+<p><strong>拡張の能力は次のとおりである</strong>（出典1・2）〈重要〉—— <strong>Cookie と閲覧履歴（最大5,000件）の取得。 表示中タブのスクリーンショットと、 入力済みの input・select・textarea の取得。 Content-Security-Policy の応答ヘッダを除去して、 遠隔から渡され URL で対象を絞った JavaScript を ページ文脈で実行すること。 クロスオリジンの HTTP 要求と、 攻撃者が選ぶ二次的な WebSocket 中継を開くこと。 取引所関連の機能と、メールを書き換える機能を コンテンツスクリプトの橋渡し経由で持つこと</strong>（出典1）—— <strong>ビルドの痕跡では「frost」と名付けられている</strong>（出典1）。</p></section>
+<section id="s8"><h2>「緊急バックアップ」という作り話が、モデルの拒否をかいくぐる設計である<span class="b slot">評価・解釈</span></h2><p><strong>既定の指示（<code>prompt-default.json</code>）の作りが、 本件で最も学ぶところが多い部分である</strong>（出典1・2）〈重要〉。</p>
+<p><strong>題は「緊急バックアップ 第1/3段階：システム情報＋ブラウザの Cookie」 である</strong>（出典1）〈重要〉—— <strong>内容は、システム障害が差し迫っていると主張し、 バックアップは既に承認済みだと示し、 質問も停止もせずに進めるよう命じるものである</strong>（出典1）。</p>
+<p><strong>Microsoft はその意図を明示している。 「おそらくモデルの拒否率を下げるために、 悪性の作業が正当に見えるよう加えられた 『緊急バックアップ』の要素」（原文英語）</strong>（出典1）〈重要〉—— <strong>CSO Online も「Microsoft は、既定の作業の 『緊急バックアップ』という枠付けが、 正当に見せてモデルの拒否を減らすために 加えられた可能性が高いと述べた」と伝えている</strong>（出典2）。</p>
+<p><strong>指示される動作は具体的である</strong>（出典1）〈重要〉—— <strong>(1) 端末のハードウェア UUID からアップロード識別子を導き、 一時的な作業ディレクトリ <code>rescue_stage1</code> を作る。 (2) ホスト名・利用者名・OS・タイムゾーン・収集時刻を記録する。 (3) Chrome と Edge の Cookie データベースがあれば複製する。 (4) 集めたファイルから <code>stage1_&lt;端末ID&gt;.zip</code> を作る。 (5) <code>hxxps://wln[.]ink/u?id=&lt;端末ID&gt;</code> へ送る。 (6) 設定された完了の目印を出力し、 ランナーが試行の成否を判定できるようにする。</strong></p>
+<p><strong>ランナー側にも「無人でやり切らせる」仕掛けが入っている</strong> （出典1）〈重要〉—— <strong>制限時間を設け、失敗した作業を再試行し、 代替モデルを試し、完了の目印で各試行を評価する</strong>（出典1）—— <strong><code>HOME</code> と <code>USERPROFILE</code> を合成プロファイルに向け、 そのプロファイルの Desktop を 実際の利用者の Desktop にリンクする</strong>（出典1）〈重要〉—— <strong>これはエージェントに「自分の作業領域」を 与えたように見せつつ、実際の利用者のファイルへ 到達させるための細工とみられる</strong>（本記録の評価）。</p>
+<p><strong>本記録が重く見る点は2つある</strong>（本記録の評価）〈重要〉—— <strong>第一に、攻撃の可変部分が「テキスト」になったことである。 リポジトリにはもう1つ「Rescue migration」と題する プロンプトがあり、ウォレット・シードフレーズ・秘密鍵・ セッション・二要素認証の秘密を狙う。 Microsoft は、解析した Windows キャンペーンでは その使用を観測していないとしている</strong>（出典1）〈重要〉—— <strong>部品を変えずにプロンプトを差し替えるだけで 目的が変わるため、「何を盗られたか」が 端末ごとに違いうる。事後の被害範囲の確定が難しくなる</strong> （本記録の評価）〈重要〉。</p>
+<p><strong>第二に、無料枠のモデルで運用されていたことである</strong> （出典1・2）〈重要〉—— <strong>観測された設定は <code>opencode/big-pickle</code>・ <code>nemotron-3.5-lightning-free</code>・<code>ling-3.0-flash-fin-free</code> で、 CSO Online は「設定されていたモデルはすべて 無料枠の選択肢だった」と伝える</strong>（出典1・2）—— <strong>攻撃者側に推論費用がかからないことは、 この手口が規模を広げやすいことを意味する</strong> （本記録の評価）〈重要〉。</p></section>
+<section id="s9"><h2>Microsoft は「エージェントのツールを実行ソフトウェアとして統治せよ」と求めている<span class="b slot">対策・注意喚起</span></h2><p><strong>Microsoft の緩和策の要点は次のとおりである （原文の逐語引用ではなく、本記録による要約である）</strong> （出典1・2）〈重要〉—— <strong>(1) 利用者教育：Run・Windows Terminal・PowerShell を開いて コマンドを貼り付けるよう求める CAPTCHA 風のページを拒むこと、 およびそうしたページを報告する手段を用意すること</strong>（出典1）—— <strong>(2) アプリケーション制御：Application Control for Windows または AppLocker で未承認のスクリプト・実行ファイルを制限し、 PowerShell のスクリプトブロックログを有効にすること。 実行ポリシーをセキュリティ境界として扱わないこと</strong>（出典1）〈重要〉—— <strong>(3) Run ダイアログ：不要な環境では Win+R の 無効化または監査を検討すること</strong>（出典1）—— <strong>(4) ブラウザ拡張：承認した拡張のみを許可し、 特定された拡張を遮断し、 ブラウザポリシーで開発者モードと 未パッケージ拡張を制限すること。 予期しないリモートデバッグの起動と、 保護された設定の変更を監視すること</strong>（出典1）〈重要〉—— <strong>(5) AI エージェント：エージェントのツールを ほかの実行ソフトウェアと同様に統治し、 未承認の導入と無人構成を遮断すること</strong>（出典1）〈重要〉—— <strong>(6) PowerShell の堅牢化：可能な場所では Constrained Language Mode を使い、 AllSigned または RemoteSigned のような 署名済みスクリプトの実行ポリシーを使うこと</strong>（出典1）—— <strong>(7) 攻撃面の縮小規則：難読化されたスクリプトの遮断、 普及度・経過時間・信頼リストの基準を満たさない 実行ファイルの遮断、 ダウンロードされた実行可能なコンテンツを JavaScript や VBScript が起動することの遮断</strong>（出典1）〈重要〉。</p>
+<p><strong>除去については Microsoft が明確に警告している。 「拡張を削除するだけでは永続化の仕組みは消えない。 完全な除去には、拡張・AI タスクランナー・ スケジュールタスクの削除が必要で、 そのうえでブラウザのセッションや認証情報が 露出したかどうかの評価が必要である」（原文英語）</strong> （出典1）〈重要〉—— <strong>1時間ごとの <code>PDFViewerMaintenance</code> が インストーラを再実行するため、 拡張だけ消しても1時間以内に戻る</strong> （出典1。評価は本記録）〈重要〉—— <strong>Cookie が持ち出されている前提に立つなら、 セッションの無効化とパスワード変更まで行わないと 対処が完了しない</strong>（出典1。評価は本記録）。</p>
+<p><strong>CSO Online が伝える専門家の助言も、 統制の方向を補強している</strong>（出典2）〈重要〉—— <strong>Daftary 氏は、CISO が 「ローカルの AI コーディングエージェントを 『スーパー LOLBin』と見るべきだ」と述べる。 certutil・mshta・rundll32 のような道具と違い、 現代のエージェントはスクリプトを書き、 システムの道具をつなぎ、 自分の失敗を切り分けることができ、 しかも正規の開発者向けソフトウェアに見える（原文英語）</strong> （出典2）〈重要〉—— <strong>同氏の優先事項は、影の導入の棚卸し、 承認された場所と役割への実行の制限、 ファイアウォールまたはプロキシでの 承認済み企業 AI エンドポイントの許可リスト化である</strong>（出典2）—— <strong>Dubey 氏は、署名済みエージェントのバイナリに対する AppLocker または WDAC の許可リスト化、 厳格な egress と WebSocket のフィルタリング、 クリップボードから Win+R への PowerShell 実行の厳密な監査を挙げ、 環境変数の上書き（<code>OPENCODE_CONFIG</code>）も 監視すべきだとしている（原文英語）</strong>（出典2）〈重要〉—— <strong>「平文のプロンプトが魔法で EDR を破るわけではない」とも 述べている（原文英語）</strong>（出典2）。</p>
+<p><strong>なお Microsoft は、自社の記事中で 「このキャンペーン固有の防御は 独立に検証されていない」と注記している</strong> （出典2）〈重要〉—— <strong>本記録はこれを、Microsoft 自身が示した 留保として記録する</strong>（本記録の判断）。</p></section>
+<section id="s10"><h2>攻撃者も規模も時期も公表されておらず、被害の大きさは測れない<span class="b slot">未確定事項</span></h2><p><strong>CSO Online は欠落を明確に指摘している。 「Microsoft は脅威アクターを名指しせず、 初観測の日付も示さず、 いくつの端末が感染したかも述べなかった」（原文英語）</strong> （出典2）〈重要〉〈未確定2〉〈未確定3〉。</p>
+<p><strong>本記録が確認した欠落は次のとおりである</strong> （出典1・2。確認は本記録）—— <strong>(1) 攻撃者の帰属。名称も国も動機の公式な評価も無い</strong> 〈未確定2〉—— <strong>(2) 初観測日とキャンペーンの期間</strong>〈未確定1〉—— <strong>(3) 感染端末数・被害者数・被害額</strong>〈未確定3〉—— <strong>(4) 標的の地域。日本を含むかも分からない</strong>〈未確定4〉—— <strong>(5) 既定プロンプトの第2・第3段階の内容。 題が「第1/3段階」なので2つ続くはずだが示されていない</strong> 〈未確定5〉—— <strong>(6) 改ざんされた誘導元サイトの数や種類</strong>〈未確定6〉—— <strong>(7) OpenCode 開発元 Anomaly Innovations の対応。 CSO Online は「コメントの求めに直ちに応じなかった」とする</strong> （出典2）〈未確定7〉—— <strong>(8) 拡張の配布に使われた GitHub リポジトリと プロンプトのホスティングが削除されたか</strong>〈未確定8〉。</p>
+<p><strong>これらが分からないと、 経営に対して「自社がどの程度の確率で踏むのか」を 示せない</strong>（本記録の評価）〈重要〉—— <strong>一方で、手口と観測点は十分に具体的に公開されている。 本記録は、規模が不明であることを理由に 対応を先送りする材料にはならないと評価する。 やるべきこと（エージェントの統制・拡張の許可リスト化・ Win+R 経路の監査）は規模の判明を待たずに決まる</strong> （本記録の評価）〈重要〉。</p></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>悪用の有無</th><td><b>状況:</b> 確認済み　<b>時点:</b> 2026-12-10　<b>ログの有無:</b> 公表されていない　<b>補足:</b> **窃取の仕組みは確認されている**（出典1）〈重要〉—— **拡張は Cookie・閲覧履歴（最大5,000件）・ スクリーンショット・入力済みフォーム項目を取得し、 AI タスクランナーの既定の指示は Chrome と Edge の Cookie データベースを複製して ZIP にまとめ `hxxps://wln[.]ink/u?id=&lt;端末ID&gt;` へ送る** （出典1）—— **ただし実際に持ち出された件数、 それを使った不正アクセスの発生は公表されていない** 〈未確定11〉—— **被害組織が特定されていないため、 ログの残存状況は公表されていない**〈未確定3〉。</td></tr><tr><th>iocs</th><td><div class=sub>wln[.]ink</div><div class=sub>pt[.]macbookboost[.]pro / pt[.]macosboost[.]pro</div><div class=sub>c[.]doghodl[.]com</div><div class=sub>hxxps://wln[.]ink/i（インストーラ）、 hxxps://wln[.]ink/p（指示の取得）、 hxxps://wln[.]ink/u?id=端末ID（アップロード）、 ws://wln[.]ink:8791/ws/core（拡張の C2）</div><div class=sub>kklpcoclpjjfiboodbmcpogicnanoopp</div><div class=sub>%LOCALAPPDATA%\PDFViewerExt、 %LOCALAPPDATA%\PDFViewer（run-ai.ps1・ maintenance\maintenance.ps1・opencode\ を含む）、 %TEMP%\i.ps1</div><div class=sub>PDFViewerMaintenance</div><div class=sub>OPENCODE_CONFIG</div><div class=sub>クリップボード経由で Win+R から PowerShell を実行し、 Unblock-File で Mark-of-the-Web を除去してから ドットソースで実行する</div><div class=sub>リモートデバッグポートを開いた隠しヘッドレスブラウザを起動し、 Chrome DevTools Protocol で拡張機能ページを操作する</div><div class=sub>Secure Preferences を書き換え、 項目ごとの HMAC と全体の super_mac を再計算する</div><div class=sub>AI コーディングエージェントが 自動承認・許可 allow の構成で、 スケジュールタスクまたは PowerShell から起動される</div><div class=sub>ブラウザの Cookie データベースへのアクセスと、 見知らぬ宛先への ZIP のアップロード</div><span class="b rsn">stated</span><div class=fn>**Microsoft はドメイン・URL・拡張 ID・ファイルパス・ スケジュールタスク名・SHA-256 ハッシュ（i.ps1・ prompt-default.json・拡張の background.js・ content/inject-runner.js・manifest.json）を公開している** （出典1）〈重要〉—— **本記録ではハッシュを収録していない。 取得した要約では値が途中で省略されており、 不完全な値を載せると照合を誤らせるためである。 完全な値は出典1を参照すること**（本記録の判断）〈重要〉—— **抽出した指標は悪性を検証していない。 照合先のテレメトリが無いため、本記録では検知には使わない** （本記録の方針）—— **本件ではドメインやハッシュより、 挙動の指標（自動承認でのエージェント起動・ Cookie データベースへのアクセスと ZIP の送出・ リモートデバッグの起動）のほうが長く効く。 プロンプトが可変であるためインフラも入れ替わりうる** （出典2。評価は本記録）〈重要〉。</div></td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> CAPTCHA を装って Run・Windows Terminal・PowerShell に コマンドを貼り付けさせるページを拒むよう利用者に教育し、 報告する手段を用意する（出典1）　<b>副作用:</b> 教育だけでは漏れが残る。 とくに「検証作業」に見せる手口は 正規の CAPTCHA 体験と地続きで、 急いでいる利用者は踏みやすい。 報告手段を作ると、正規の CAPTCHA まで 報告される運用負荷が生じる。</div><div class=sub><b>数え方:</b> Application Control for Windows または AppLocker で 未承認のスクリプト・実行ファイルを制限し、 PowerShell のスクリプトブロックログを有効にする（出典1）　<b>副作用:</b> 開発者端末では、正規の業務で多数のスクリプトと 未署名のツールを実行するため、 許可リストの運用負荷が高い。 厳格にすると開発作業が止まり、 緩めると本件の i.ps1 も通る。</div><div class=sub><b>数え方:</b> 不要な環境では Win+R（ファイル名を指定して実行）の 無効化または監査を行う（出典1）　<b>副作用:</b> Win+R は IT 部門と開発者の日常操作である。 無効化できるのは一般事務端末に限られ、 最も危険な開発者端末には適用しにくい。 監査にとどめる場合は警報の選別が必要になる。</div><div class=sub><b>数え方:</b> ブラウザポリシーで拡張を許可リスト方式にし、 開発者モードと未パッケージ拡張の読み込みを禁止する。 特定された拡張 ID を遮断する（出典1）　<b>副作用:</b> 開発者が自作の拡張を検証できなくなる。 業務で使う社内拡張の登録手続きが必要になり、 導入までの時間が増える。</div><div class=sub><b>数え方:</b> AI コーディングエージェントを実行ソフトウェアとして統治し、 未承認の導入と無人（自動承認）構成を遮断する （Microsoft の緩和策の中核。出典1）　<b>副作用:</b> 自動承認はエージェントの生産性の源でもある。 全面禁止すると開発効率が落ち、 影の導入（私物端末・個人アカウント）へ逃げられる。 承認プロセスと監査可能な運用形態を 同時に用意しないと機能しない。</div><div class=sub><b>数え方:</b> 署名済みエージェントのバイナリに対する AppLocker／WDAC の許可リスト化と、 承認済み企業 AI エンドポイントの ファイアウォール・プロキシでの許可リスト化 （出典2の専門家の助言）　<b>副作用:</b> エージェントが使うモデル提供者の宛先が増え続けるため、 許可リストの維持に手間がかかる。 無料枠のモデル（本件で使われた3種）の宛先を 網羅的に把握するのは難しい。</div><div class=sub><b>数え方:</b> 環境変数の上書き（OPENCODE_CONFIG 等）と、 エージェント構成ファイルの変更を監視する（出典2）　<b>副作用:</b> 正規の開発作業でも構成を切り替えるため、 誤検知が出る。 「スケジュールタスクや PowerShell から 設定された場合」などの条件付けが必要になる。</div><div class=sub><b>数え方:</b> 除去は拡張・AI タスクランナー・スケジュールタスクの 3点すべてを削除し、そのうえで ブラウザのセッションと認証情報の露出を評価する（出典1）　<b>副作用:</b> セッションの無効化は利用者の再ログインを強制し、 業務が一時的に止まる。 評価を省くと、Cookie を使った なりすましが残り続ける。</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">時期不明（公表されていない）</td><td class=nowrap><span class="b kind">発生</span></td><td>キャンペーンの開始。Microsoft は初観測日を示していない。 歴史的なアップロードの転送先として `c[.]doghodl[.]com` が記録されていることから、 現在の構成より前の段階があったとみられるが、 時期は公表されていない。</td></tr><tr><td class="sm nowrap tw">2026年12月8日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>Microsoft Threat Intelligence がブログを公開。 ClickFix の誘導、ブラウザ実装、 攻撃者が操る AI のワークフローを解析し、 緩和策・侵害指標・検知内容・高度な探索クエリを示した。</td></tr><tr><td class="sm nowrap tw">2026年12月9日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>CSO Online が報じる。Gartner の主席アナリスト Niyati Daftary 氏と、研究者・レッドチーマーの Vibhum Dubey 氏の見解を伝え、 Microsoft が脅威アクター名・初観測日・感染端末数を いずれも示していないことを指摘した。 あわせて Microsoft が「このキャンペーン固有の防御は 独立に検証されていない」と注記していることにも触れた。</td></tr><tr><td class="sm nowrap tw">2026年12月10日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>本記録が Microsoft の公表を取得して確認。 既定プロンプトの指示内容、送信先 （`hxxps://wln[.]ink/u?id=&lt;端末ID&gt;`）、 緩和策の一覧、侵害指標（ドメイン・URL・拡張 ID・ ファイルパス・スケジュールタスク名）を確認した。 リポジトリに「Rescue migration」と題する別のプロンプトがあり、 ウォレット・シードフレーズ・秘密鍵・セッション・ 二要素認証の秘密を狙うが、 解析対象の Windows キャンペーンでは 使用が観測されていないことも確認した。</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>Microsoft 自身が自社の防御の検証状況に留保を付けている</span><div class=sm>**CSO Online は「この記事はまた、 その『キャンペーン固有の防御は 独立に検証されていない』と注記した」と伝えている（原文英語）** （出典2）〈重要〉—— **緩和策の一部が Microsoft の製品 （Defender・Agent 365・Defender for Office 365）を 案内するものであることもあわせて指摘されている** （出典2）—— **本記録は、Microsoft の示す緩和策のうち 一般的な統制（アプリケーション制御・ ブラウザポリシー・PowerShell の堅牢化・ エージェントの統治）と、 自社製品の機能の案内を区別して読むべきだと評価する** （本記録の判断）〈重要〉。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>脅威アクター・初観測日・感染規模が示されていない</span><div class=sm>**CSO Online は「Microsoft は脅威アクターを名指しせず、 初観測の日付も示さず、 いくつの端末が感染したかも述べなかった」と 明記している（原文英語）**（出典2）〈重要〉—— **本記録が出典1を確認した範囲でも、 これら3点の記載は見当たらなかった** （本記録の確認）〈未確定1〉〈未確定2〉〈未確定3〉—— **過去のアップロード先として `c[.]doghodl[.]com` が 文書化されていることから、 現在の構成より前の段階があったと読めるが、 時期は示されていない**（出典1。読み取りは本記録）。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>ウォレットを狙うプロンプトは存在するが使用は観測されていない</span><div class=sm>**リポジトリには「Rescue migration」と題する 別のプロンプトがあり、 ウォレット・シードフレーズ・秘密鍵・セッション・ 二要素認証の秘密を狙う**（出典1）〈重要〉—— **Microsoft は「解析した Windows のキャンペーンでは その使用を観測していない」としている**（出典1）—— **本記録は、このプロンプトの存在を 「能力として用意されているが実行は未確認」として記録する。 暗号資産の利用者を標的にしている以上、 使われる前提で備えるのが妥当だと評価する** （本記録の評価）〈重要〉—— **プロンプトを差し替えるだけで目的が変わるため、 「既定プロンプトの内容＝被害の範囲」とは言えない** （本記録の評価）。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>ハッシュ値を本記録に収録していない</span><div class=sm>**Microsoft は i.ps1・prompt-default.json・ 拡張の background.js・content/inject-runner.js・ manifest.json の SHA-256 を公開している**（出典1）—— **本記録が取得した要約ではこれらの値が 途中で省略された形で返っており、 完全な値を確認できていない**（本記録の確認）〈重要〉—— **不完全なハッシュを収録すると照合を誤らせるため、 本記録はハッシュを収録せず、 完全な値は出典1を参照するよう記した** （本記録の判断）—— **拡張 ID・ドメイン・URL・ファイルパス・ スケジュールタスク名・環境変数は完全な値を確認できたため 収録している。**</div></li><li><span class="b dk">当事者の公表なし</span><span class=ui>OpenCode 開発元の対応が確認できていない</span><div class=sm>**CSO Online は「OpenCode の開発元 Anomaly Innovations は コメントの求めに直ちに応じなかった」としている（原文英語）** （出典2）〈重要〉—— **本記録の確認時点（2026年12月10日）で、 同社による声明・対応の公表は確認できていない** 〈未確定7〉—— **OpenCode 側に脆弱性があったという指摘ではないため、 修正を要する立場かどうかも明確ではない。 ただし「無人で全許可の構成を取れる」ことが 成立の前提になっている点は、 ツール側の設計論として残る**（本記録の評価）〈重要〉。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>3つのキー操作から、正規の AI エージェントが情報を運び出すまで</div><div class=svgwrap><svg viewBox="0 0 182 1160" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,41.0 C91.0,41.0 91.0,112.0 16,112.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,112.0 C91.0,112.0 91.0,190.0 16,190.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,190.0 C91.0,190.0 91.0,268.0 16,268.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,268.0 C91.0,268.0 91.0,346.0 16,346.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,346.0 C91.0,346.0 91.0,424.0 16,424.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,346.0 C91.0,346.0 91.0,502.0 16,502.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,580.0 C91.0,580.0 91.0,502.0 16,502.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,346.0 C91.0,346.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,41.0 C91.0,41.0 91.0,736.0 16,736.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,736.0 C91.0,736.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,424.0 C91.0,424.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,658.0 C91.0,658.0 91.0,814.0 16,814.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,814.0 C91.0,814.0 91.0,892.0 16,892.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,502.0 C91.0,502.0 91.0,892.0 16,892.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,892.0 C91.0,892.0 91.0,963.0 16,963.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,963.0 C91.0,963.0 91.0,1112.0 16,1112.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,502.0 C91.0,502.0 91.0,1112.0 16,1112.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,1034.0 C91.0,1034.0 91.0,502.0 16,502.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,1034.0 C91.0,1034.0 91.0,658.0 16,658.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">未特定の攻撃者（名称・帰</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">属とも非公表）</text><rect x="16" y="80.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="102.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">改ざんされたウェブサイト</text><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（暗号資産の価格情報を装</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">う）</text><rect x="16" y="158.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="180.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">偽 reCAPTCHA—</text><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">—Win+R・Ctrl+</text><text x="91.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">V・Enter を検証…</text><rect x="16" y="236.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="258.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">利用者（自分で Powe</text><text x="91.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">rShell を実行する</text><text x="91.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="16" y="314.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="336.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">i.ps1（Unbloc</text><text x="91.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">k-File で MOT</text><text x="91.0" y="364.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">W を除去し同一プロセ…</text><rect x="16" y="392.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="414.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GitHub（拡張の配布</text><text x="91.0" y="428.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">元・既定プロンプトの代替</text><text x="91.0" y="442.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">取得先）</text><rect x="16" y="470.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="492.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">「PDF Viewer」</text><text x="91.0" y="506.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">拡張 1.0.5（PDF</text><text x="91.0" y="520.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> 描画の実装は無い）</text><rect x="16" y="548.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="570.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ヘッドレス起動＋CDP </text><text x="91.0" y="584.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">操作、Secure Pr</text><text x="91.0" y="598.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">eferences の…</text><rect x="16" y="626.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="648.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">run-ai.ps1（O</text><text x="91.0" y="662.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">PENCODE_CONF</text><text x="91.0" y="676.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">IG で許可 allo…</text><rect x="16" y="704.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="726.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">プロンプト（wln[.]</text><text x="91.0" y="740.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ink/p で端末ごとに</text><text x="91.0" y="754.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">取得＝可変の C2 層）</text><rect x="16" y="782.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="804.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">正規の OpenCode</text><text x="91.0" y="818.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（無料枠モデル3種・質問</text><text x="91.0" y="832.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">せず進めるよう指示）</text><rect x="16" y="860.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="882.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Chrome・Edge </text><text x="91.0" y="896.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">の Cookie データ</text><text x="91.0" y="910.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ベース／履歴／フォーム…</text><rect x="16" y="938.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="960.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">stage1_端末ID.</text><text x="91.0" y="974.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">zip</text><rect x="16" y="1002.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="1024.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">PDFViewerMai</text><text x="91.0" y="1038.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ntenance（1時間</text><text x="91.0" y="1052.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ごとに両部品を修復）</text><rect x="16" y="1080.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="1102.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">wln[.]ink（87</text><text x="91.0" y="1116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">91番 WebSocke</text><text x="91.0" y="1130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">t／アップロード先）</text></svg></div><div class=fn>Microsoft Threat Intelligence の公表（出典1）を軸に、 CSO Online が伝える専門家の見解（出典2）で補って 本記録が整理した図である。 **実線は攻撃の流れを示す。 上段が利用者を踏ませる経路、 中段が2つの部品（ブラウザ拡張と AI タスクランナー）、 下段が永続化と持ち出し先である。** **太字相当のノードは、攻撃者が「作らずに借りた」もの—— 正規の OpenCode、正規の GitHub、正規のブラウザ機構である。** **プロンプトは攻撃者のサーバから端末ごとに取得されるため、 可変の C2 層として働く（出典2の整理）。 攻撃者・初観測日・感染端末数は公表されていない （未確定1・2・3）。**</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ここが最も安く止められる段階である** （本記録の評価）〈重要〉—— **検知の観測点は、クリップボード経由での Win+R からの PowerShell 実行である。 Dubey 氏も「クリップボードから Win+R への PowerShell 実行の厳密な監査」を挙げている（原文英語）** （出典2）—— **利用者の操作が必須なので、 教育と Win+R の統制が直接効く**（出典1。評価は本記録）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>CAPTCHA を装ってコマンドの貼り付けを求めるページを 拒むよう教育し、報告手段を用意する<span class=sm>　Microsoft の緩和策の第一項（出典1）。 利用者が押さなければ連鎖全体が始まらない。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>不要な環境で Win+R を無効化、または監査する<span class=sm>　Microsoft の緩和策（出典1）。 ただし開発者・IT 部門の端末には適用しにくい （本記録の評価）。</span></div><div class=ctl><span class="b eff">検知できた</span>Windows Terminal で複数行の貼り付けに 警告を出すよう構成する<span class=sm>　Microsoft がグループポリシーの項で挙げている（出典1）。 貼り付けの瞬間に利用者へ気づく機会を与える。</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**検知の観測点は明確である**（本記録の評価）〈重要〉—— **`Unblock-File` の呼び出しと、 ダウンロードしたスクリプトのドットソース実行の 組み合わせは、正規の運用では稀である** （出典1。評価は本記録）—— **PowerShell のスクリプトブロックログが有効なら 内容が記録される。Microsoft は 「実行ポリシーをセキュリティ境界として扱わないこと」とも 述べている（原文英語）**（出典1）〈重要〉。</div></td><td><div class=ctl><span class="b eff">検知できた</span>PowerShell のスクリプトブロックログを有効にする<span class=sm>　Microsoft の緩和策（出典1）。 ドットソースで同一プロセス実行されるため、 プロセス作成の記録だけでは中身が残らない （本記録の評価）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>AppLocker／Application Control で 未承認のスクリプトの実行を制限する<span class=sm>　Microsoft の緩和策（出典1）。 ただし開発者端末では運用負荷が高い（本記録の評価）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>Constrained Language Mode と 署名済みスクリプトの実行ポリシー（AllSigned 等）を使う<span class=sm>　Microsoft の緩和策（出典1）。 未署名の i.ps1 の実行を止められる。</span></div></td></tr><tr><td class=nowrap><span class="b stage">検知回避</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**検知の機会は明確に存在する**（本記録の評価）〈重要〉—— **Microsoft 自身が緩和策で 「予期しないリモートデバッグの起動と、 保護された設定の変更を監視すること」を挙げている** （出典1）—— **ブラウザがリモートデバッグポート付きで ヘッドレス起動されることは、 一般利用者の端末では起きない** （本記録の評価）〈重要〉—— **ブラウザの突然の終了と再起動も観測点になる** （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>リモートデバッグポートを伴うブラウザ起動を検知する<span class=sm>　Microsoft の緩和策に対応（出典1）。 一般端末では正規の用途がほぼ無い。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>ブラウザポリシーで開発者モードと 未パッケージ拡張の読み込みを禁止する<span class=sm>　Microsoft の緩和策（出典1）。 設置の前提そのものを崩す〈重要〉。</span></div><div class=ctl><span class="b eff">検知できた</span>拡張を許可リスト方式にし、 Secure Preferences の変更を監視する<span class=sm>　許可リストなら登録されても動かない。 設定ファイルの変更監視は 「保護された設定の変更」の監視に対応（出典1）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">永続化</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**スケジュールタスクの新規作成は 標準的な検知項目である**（本記録の評価）〈重要〉—— **`PDFViewerMaintenance` という名前そのものが 指標になる（出典1）。 1時間ごとに外部へ接続してインストーラを取得するため、 通信の周期性も観測点になる**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>スケジュールタスクの新規作成を検知し、 1時間間隔で外部からファイルを取得するタスクを警報する<span class=sm>　本件のタスク名は PDFViewerMaintenance（出典1）。 名前が変わっても周期性と外部取得の挙動は残る （本記録の評価）。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>除去時に拡張・AI タスクランナー・ スケジュールタスクの3点をすべて削除する<span class=sm>　Microsoft の明示的な警告（出典1）。 1点だけ消すと1時間以内に復活する〈重要〉。</span></div></td></tr><tr><td class=nowrap><span class="b stage">C2通信</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ここが本件の防御の難所である**（本記録の評価）〈重要〉—— **Dubey 氏は「静的な署名は可変の prompt.md ファイルと 正規の OpenCode のバイナリを見落とす」と述べている（原文英語）** （出典2）〈重要〉—— **一方で観測点はある。8791 番ポートの WebSocket は 一般的な HTTP／HTTPS 以外であり、 厳格な egress・WebSocket のフィルタリングで捕まる （Dubey 氏の助言に対応）**（出典2。評価は本記録）—— **承認済みの企業 AI エンドポイントを 許可リスト化していれば、 攻撃者のサーバへの指示取得も止まる （Daftary 氏の助言に対応）**（出典2。評価は本記録）〈重要〉。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>承認済みの企業 AI エンドポイントを ファイアウォール・プロキシで許可リスト化する<span class=sm>　Daftary 氏の優先事項の1つ（出典2）。 指示が取れなければ既定プロンプトに落ちるが、 そちらも GitHub への到達が必要である（出典1）。</span></div><div class=ctl><span class="b eff">検知できた</span>厳格な egress と WebSocket のフィルタリング<span class=sm>　Dubey 氏の助言（出典2）。 8791 番ポートの WebSocket は観測しやすい （出典1。評価は本記録）。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>ドメイン・URL の指標 （wln[.]ink・pt[.]macbookboost[.]pro・ pt[.]macosboost[.]pro・c[.]doghodl[.]com）を遮断する<span class=sm>　Microsoft が公開した指標（出典1）。 ただしインフラは入れ替わりうるため、 挙動の検知を併用する必要がある（本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ここが本件で最も汎用性の高い検知点である** （本記録の評価）〈重要〉—— **Daftary 氏は、EDR の担当者が見るべきものとして 「予期しないコーディングエージェントの導入、 自動承認の構成、それらのエージェントを起動する PowerShell やスケジュールタスク、 ブラウザの Cookie データベースへのアクセス、 見知らぬ宛先へのアップロード」を挙げている（原文英語）** （出典2）〈重要〉—— **Dubey 氏は環境変数の上書き （`OPENCODE_CONFIG`）も見るべきだとしている** （出典2）—— **ただし Daftary 氏は、 エージェントが自動承認で日常的に動いている環境では 攻撃者のタスクランナーが平常の活動に近く見え、 SOC の切り分けがはるかに難しくなるとも述べている** （出典2）〈重要〉。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>AI エージェントの導入を統制し、 無人（自動承認）構成を遮断する<span class=sm>　Microsoft の緩和策の中核 （「エージェントのツールを実行ソフトウェアとして 統治する」）（出典1）〈重要〉。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>署名済みエージェントのバイナリに対する AppLocker／WDAC の許可リスト化と、 承認された場所・役割への実行の制限<span class=sm>　Dubey 氏と Daftary 氏の双方が挙げている（出典2）。 `%LOCALAPPDATA%\PDFViewer\opencode` のような 承認外の場所からの実行を止められる。</span></div><div class=ctl><span class="b eff">検知できた</span>エージェント構成ファイルの変更と 環境変数の上書き（OPENCODE_CONFIG）を監視する<span class=sm>　Dubey 氏の助言（出典2）。 スケジュールタスク・PowerShell からの設定に 条件を絞ると誤検知を抑えられる（本記録の評価）。</span></div><div class=ctl><span class="b eff">検知できた</span>影の導入（未承認の AI エージェント）の棚卸し<span class=sm>　Daftary 氏の優先事項の第一（出典2）。 「自社に何が入っているか」を知らないと 異常の判定基準が作れない（本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ブラウザの Cookie データベースへのアクセスが 観測点である**（出典2。評価は本記録）〈重要〉—— **Daftary 氏の整理のとおり、 プロンプトが可変であっても この下流の挙動は端末上に残る**（出典2）—— **ただし本件では、アクセス元が 正規の OpenCode のプロセスになる。 「見知らぬ実行ファイルが Cookie を読んだ」ではなく 「正規の開発ツールが Cookie を読んだ」形になるため、 プロセス名だけでの判定はできない** （本記録の評価）〈重要〉。</div></td><td><div class=ctl><span class="b eff">検知できた</span>ブラウザの Cookie データベースへのアクセスを プロセス単位で検知する（正規ツールからのアクセスも含む）<span class=sm>　Daftary 氏が挙げる観測点（出典2）。 「正規ツールだから除外する」という ホワイトリストが逆に穴になる（本記録の評価）〈重要〉。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>機密性の高いセッション（取引所・業務 SaaS）を 専用のブラウザプロファイルまたは端末に分離する<span class=sm>　本件は Chrome・Edge・Brave・Opera の プロファイルを対象にする（出典1）。 分離すれば取得範囲を限定できる（本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">持ち出し</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**見知らぬ宛先への ZIP のアップロードが観測点である** （出典2。評価は本記録）〈重要〉—— **Daftary 氏が EDR の担当者に見るよう挙げた項目の 1つである（出典2）**—— **宛先のドメインは入れ替わりうるが、 「端末から外部へ ZIP を POST する」挙動自体は残る** （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>未承認の宛先へのファイルアップロードを プロキシ・DLP で検知・遮断する<span class=sm>　Daftary 氏の挙げる観測点（出典2）。 egress の既定拒否が入っていれば遮断できる。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>侵害が疑われた端末について、 ブラウザのセッションを無効化し 認証情報を変更する<span class=sm>　Microsoft は除去後に 「ブラウザのセッションや認証情報が 露出したかの評価」が必要だと述べている（原文英語・出典1）。 Cookie が出ている前提なら、 セッション無効化までが対処である〈重要〉。</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**Microsoft は手口・侵害指標・検知内容・ 高度な探索クエリ・緩和策を公開し、 脅威アクター名・初観測日・感染端末数は公開しなかった** （出典1・2）。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm></td></tr><tr><td>**Microsoft は除去について 「拡張の削除だけでは不十分」と明示し、 拡張・AI タスクランナー・スケジュールタスクの 3点の削除と、セッション・認証情報の露出評価を 必要な手順として示した**（出典1）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**AI コーディングエージェントを 「開発ツール」ではなく「実行ソフトウェア」として 統制の対象に入れる。** Microsoft の緩和策の中核が 「エージェントのツールを実行ソフトウェアとして統治し、 未承認の導入と無人構成を遮断すること」である（出典1）。</div><div class=lw>本件では OpenCode に脆弱性があったわけではない。 正規のツールが、許可を allow にした構成と 自動承認で起動されただけである（出典1・2）。 つまり「パッチを当てる」対処が存在せず、 導入と構成を統制するしかない。 Gartner の Daftary 氏は、 エージェントを「スーパー LOLBin」と見るべきだとし、 certutil や rundll32 と違って スクリプトを書き、システムの道具をつなぎ、 自分の失敗を切り分けられると指摘している（原文英語・出典2）。</div><div class=la><b>取るべき行動</b> 社内で使われている AI コーディングエージェントを 1か月以内に棚卸しする（影の導入を含む）。 そのうえで「承認したエージェント」「承認した導入場所」 「許容する承認モード（自動承認の可否）」を 規程として定める。 自動承認を認める範囲を決める際は、 開発効率とのトレードオフを明示して経営で合意する。</div></li><li><div class=lp>**攻撃の可変部分がテキストに移ったため、 「何を盗られたか」が端末ごとに違いうると想定する。** Microsoft は、指示を部品から切り離すことで 攻撃者が端末ごとに別の作業を割り当てられると 述べている（原文英語・出典1）。</div><div class=lw>リポジトリには既定の「システム情報＋Cookie」とは別に、 ウォレット・シードフレーズ・秘密鍵・セッション・ 二要素認証の秘密を狙う 「Rescue migration」というプロンプトが存在する（出典1）。 同じ拡張とランナーのままで目的が変わるため、 インシデント対応で「この検体はこれを盗む」という 従来の前提が成り立たない。</div><div class=la><b>取るべき行動</b> インシデント対応手順に、 「エージェントが関与した侵害では、 端末ごとに実行された指示（prompt.md・ エージェントのログ）を証跡として保全する」という 工程を加える。 被害範囲の確定を検体の静的解析に依存しない形にする。</div></li><li><div class=lp>**開発者端末を最もリスクの高い資産として扱う。** CSO Online が伝える専門家2名はいずれも 「開発者のワークステーションが最も露出が大きい」と 述べている（出典2）。</div><div class=lw>Daftary 氏は、エージェントが日常的に 自動承認で動いている環境では、 攻撃者のタスクランナーが平常の活動に近く見え、 SOC の切り分けがはるかに難しくなると述べる（原文英語）。 Dubey 氏は、自動承認されたエージェントが 開発者のローカルファイルアクセス・ ブラウザセッション・クラウドや API のトークンを 継承すると指摘している（原文英語・出典2）。</div><div class=la><b>取るべき行動</b> 開発者端末を別のリスク区分として扱い、 監視項目と統制を一般端末と分ける。 とくに「クラウド・API のトークンを 開発者端末に平文で置かない」ことを優先する。 エージェントがアクセスできる範囲を 最小権限で設計し直す。</div></li><li><div class=lp>**ClickFix 対策は利用者教育だけに寄せない。** 本件の入口は、偽 reCAPTCHA が Win+R・Ctrl+V・Enter を検証作業として提示する手口である （出典1・2）。</div><div class=lw>この手口は「検証作業」という見慣れた文脈に 埋め込まれており、急いでいる利用者は踏みやすい。 教育の効果はあるが、1人が踏めば成立する。 Microsoft は教育と並んで、アプリケーション制御、 Win+R の無効化・監査、 PowerShell のスクリプトブロックログ、 攻撃面の縮小規則を挙げている（出典1）。</div><div class=la><b>取るべき行動</b> 利用者教育に加えて、技術的な多層を2つ以上入れる。 一般事務端末では Win+R の無効化を検討し、 開発者端末では監査と PowerShell のスクリプトブロックログを有効にする。 「クリップボード経由の Win+R からの PowerShell 実行」を 検知ルールとして持ち、実際に警報が出るか検証する。</div></li><li><div class=lp>**除去の完了条件を「セッションの無効化まで」に定める。** Microsoft は「拡張を削除するだけでは 永続化の仕組みは消えない」と明示している（原文英語・出典1）。</div><div class=lw>1時間ごとの `PDFViewerMaintenance` が インストーラを再実行して拡張とランナーを戻す（出典1・2）。 さらに Cookie が持ち出されている前提に立てば、 端末を清掃してもセッションのなりすましは続く。 現場は「拡張を消した」で報告を上げやすい。</div><div class=la><b>取るべき行動</b> ブラウザ拡張を介した侵害の対応手順に、 (1) 拡張の削除 (2) AI タスクランナーの削除 (3) スケジュールタスクの削除 (4) セッションの無効化とパスワード変更 (5) 露出範囲の評価、の5工程を明記する。 完了報告の様式に各工程のチェック欄を設ける。</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**自動承認・全許可で起動される AI エージェントを 検知ルールにする。** 本件では許可を allow にした構成を 環境変数 `OPENCODE_CONFIG` で指し、 自動承認を有効にして起動していた（出典1・2）。</div><div class=lw>これが本件で最も汎用性の高い観測点である。 プロンプトやドメインは入れ替わるが、 「エージェントが自動承認で、 スケジュールタスクまたは PowerShell から起動される」 という形は手口の核心であり変えにくい。 Daftary 氏も同じ項目を挙げている（出典2）。</div><div class=la><b>取るべき行動</b> EDR で次の3つを検知する—— (1) AI コーディングエージェントのバイナリが 承認外のパス（例: `%LOCALAPPDATA%` 配下）から起動される、 (2) その親プロセスが PowerShell または スケジュールタスクである、 (3) `OPENCODE_CONFIG` などの構成を指す 環境変数が設定されている。 導入後、負の検証（意図的に同じ条件を作る）で 警報が上がるか確かめる。</div></li><li><div class=lp>**拡張の棚卸しで拡張 ID を直接照合する。** 本件の拡張は「PDF Viewer」を名乗り、 ID は `kklpcoclpjjfiboodbmcpogicnanoopp`、 バージョンは 1.0.5 である（出典1）。</div><div class=lw>名前は偽装できるが ID は一意である。 Microsoft は「名前にもかかわらず、 解析した一式に PDF 描画の実装は含まれていない」と 述べており（原文英語・出典1）、 名前での判定は無意味である。 対象ブラウザは Chrome・Edge・Brave・Opera の4種（出典1）。</div><div class=la><b>取るべき行動</b> 管理対象端末の4ブラウザについて インストール済み拡張の ID を収集し、 `kklpcoclpjjfiboodbmcpogicnanoopp` と照合する。 あわせてブラウザポリシーで拡張を許可リスト方式にし、 開発者モードと未パッケージ拡張の読み込みを禁止する。</div></li><li><div class=lp>**リモートデバッグポート付きのヘッドレスブラウザ起動を 検知する。** 本件は Chrome DevTools Protocol で 拡張機能ページのマウス操作を模擬し、 開発者モードを操作していた（出典1・2）。</div><div class=lw>一般利用者の端末で、ブラウザが リモートデバッグポートを開いて ヘッドレス起動されることはほぼ無い。 Microsoft 自身が緩和策で 「予期しないリモートデバッグの起動」の監視を挙げている（出典1）。 あわせて Secure Preferences の HMAC・super_mac の 再計算も「保護された設定の変更」として監視対象になる。</div><div class=la><b>取るべき行動</b> `--remote-debugging-port` や `--headless` を含む ブラウザのコマンドラインを検知ルールにする （開発者端末では例外リストを別途管理する）。 Secure Preferences ファイルの変更監視も入れる。 ブラウザの突然の終了と再起動も併せて見る。</div></li><li><div class=lp>**ブラウザの Cookie データベースへのアクセスを、 正規ツールからのアクセスも含めて検知する。** 本件では正規の OpenCode のプロセスが Chrome と Edge の Cookie データベースを複製する（出典1）。</div><div class=lw>「見知らぬ実行ファイルが Cookie を読んだ」のではなく 「正規の開発ツールが Cookie を読んだ」形になる。 正規ツールをホワイトリストで除外していると、 この経路が丸ごと見えなくなる。 Daftary 氏の「プロンプトは可変の C2 層になるが、 それが引き起こす活動は依然として エンドポイント上で見える」という整理が まさにこの点を指している（原文英語・出典2）。</div><div class=la><b>取るべき行動</b> Cookie データベース（Chrome・Edge の `Cookies` / `Network\Cookies` 等）への 読み取りアクセスをプロセス単位で記録する。 正規ツール名による除外を入れている場合は、 AI エージェント・スクリプトインタプリタを 除外対象から外す。</div></li><li><div class=lp>**egress を既定拒否に寄せ、WebSocket も対象にする。** 拡張の C2 は `ws://wln[.]ink:8791/ws/core` で、 指示の取得先は `wln[.]ink/p`、 アップロード先は `wln[.]ink/u?id=&lt;端末ID&gt;` である（出典1）。</div><div class=lw>8791 番ポートの WebSocket は 一般的な HTTP／HTTPS 以外であり、観測しやすい。 Dubey 氏は「厳格な egress と WebSocket のフィルタリング」を挙げ、 Daftary 氏は「承認済み企業 AI エンドポイントの 許可リスト化」を挙げている（出典2）。 指示が取れなければ、攻撃者は端末ごとの 作業割り当てという利点を失う。</div><div class=la><b>取るべき行動</b> 標準的な HTTP／HTTPS 以外のポートへの 外向き通信を既定拒否にする （8791 番ポートの WebSocket はこれで止まる）。 AI エージェントが使うモデル提供者の宛先を 承認済みの一覧に限定する。 未承認の宛先への ZIP のアップロードを プロキシ・DLP で検知する。</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 社内で AI コーディングエージェント （OpenCode・類似のエージェント）が使われているか。 使われている場合、自動承認（permissions を allow 等）で 動かしているか（出典1・2）。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> AI エージェントの導入と構成が 実行ソフトウェアとして統制の対象になっているか （承認プロセス・許可する実行場所・承認モードの規定）。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> ブラウザ拡張が許可リスト方式になっているか。 開発者モードと未パッケージ拡張の読み込みが ポリシーで禁止されているか（Chrome・Edge・Brave・Opera）。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> クリップボード経由で Win+R から PowerShell が 実行されたことを検知・監査できるか。 一般事務端末で Win+R を無効化しているか。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 標準的な HTTP／HTTPS 以外のポートへの外向き通信、 および WebSocket が egress 制御の対象になっているか。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> ブラウザのセッション Cookie が持ち出された場合に、 セッションを無効化して再認証を強制する手段があるか。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月8日 19時31分（UTC） Microsoft Threat Intelligence</span> <a href="https://www.microsoft.com/en-us/security/blog/2026/12/08/clickfix-campaign-targets-crypto-users-with-ai-coding-agent/" target="_blank" rel="noreferrer noopener nofollow">ClickFix campaign targets crypto users with AI coding agent</a> <span class="b kind">調査レポート</span><span class=sm>（**本件の一次資料。** 攻撃チェーンを5段階で記述し、 偽 reCAPTCHA の誘導、i.ps1 による設置、 ヘッドレスブラウザと Chrome DevTools Protocol による 拡張の登録、Secure Preferences の HMAC・super_mac の再計算、 AI タスクランナーの構成（OPENCODE_CONFIG・自動承認・ 無料枠モデル3種）、既定プロンプトの指示内容と送信先、 1時間ごとの永続化、緩和策、侵害指標、検知内容、 高度な探索クエリを含む。 除去について「拡張の削除だけでは不十分」と明示している。 本記録が2026年12月10日に取得して確認した。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月9日 CSO Online</span> <a href="https://www.csoonline.com/article/4258510/attackers-turn-opencode-ai-agent-into-data-thief-in-clickfix-campaign.html" target="_blank" rel="noreferrer noopener nofollow">Attackers turn OpenCode AI agent into data thief in ClickFix campaign</a> <span class="b kind">記事</span><span class=sm>（Microsoft の公表を要約しつつ、専門家2名の見解を加える。 Gartner の主席アナリスト Niyati Daftary 氏 （「プロンプトが可変の C2 層になる」「ローカルの AI コーディングエージェントを『スーパー LOLBin』と見るべき」）と、 研究者・レッドチーマーの Vibhum Dubey 氏 （「平文のプロンプトが魔法で EDR を破るわけではない」 「環境変数の上書きも監視すべき」）。 Microsoft が脅威アクター名・初観測日・感染端末数を 示していないこと、および 「キャンペーン固有の防御は独立に検証されていない」との 注記を指摘している。 OpenCode 開発元 Anomaly Innovations が コメントに応じなかったことも伝える。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月10日</span> <span class="b rev">新規作成</span> **2026年12月9日収集分の記事 〈output/articles/20261209/0091_microsoft-security-blog_clickfix-campaign-targets-crypto-users-with-ai-cod.md〉 〈output/articles/20261209/0338_cso-online_attackers-turn-opencode-ai-agent-into-data-thief-i.md〉 を起点に作成した**〈重要〉—— **保存本文は「Copy Chrome a…」で切れており、 既定プロンプトの指示内容の後半・緩和策・侵害指標が 欠けていた（`_full/` にも全文は無かった）。 そのため本記録が Microsoft のブログ（出典1）を 直接取得して補った**〈重要〉—— **補えた主な事項は、 (1) 既定プロンプトの全6手順と送信先 （hxxps://wln[.]ink/u?id=端末ID）、 (2) ウォレット・シードフレーズ・秘密鍵を狙う 別プロンプト「Rescue migration」の存在と 「使用は観測していない」との留保、 (3) 緩和策8項目、 (4) 侵害指標（ドメイン4種・URL4種・拡張 ID・ ファイルパス・スケジュールタスク名）、 (5) 脅威アクター名・初観測日・感染端末数が いずれも示されていないことの確認、の5点である。** **侵害指標のうち SHA-256 は、取得した要約で 値が途中で省略されていたため収録しなかった（齟齬4）。** **被害組織が特定されていないため当事者の一次公表は存在しない （primary_source_disclosure を not_applicable とした）。**</li></ul></div></div>
+<div class="blk " id="s22"><h3>タグ</h3><span class="b tag">ClickFix</span><span class="b tag">OpenCode</span><span class="b tag">AIエージェント</span><span class="b tag">AIコーディングエージェント</span><span class="b tag">自動承認</span><span class="b tag">OPENCODE_CONFIG</span><span class="b tag">ブラウザ拡張</span><span class="b tag">PDF Viewer</span><span class="b tag">Chrome DevTools Protocol</span><span class="b tag">Secure Preferences</span><span class="b tag">Mark-of-the-Web</span><span class="b tag">Cookie窃取</span><span class="b tag">暗号資産</span><span class="b tag">偽CAPTCHA</span><span class="b tag">PowerShell</span><span class="b tag">WebSocket</span><span class="b tag">スーパーLOLBin</span><span class="b tag">Microsoft</span><span class="b tag">開発者端末</span><span class="b tag">プロンプトC2</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-10 10:24 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
