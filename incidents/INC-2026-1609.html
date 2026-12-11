@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Linux BPF 競合状態が KEV 収載 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1609</span>Linux BPF 競合状態が KEV 収載</h1>
+<header class="site-header">
+  <p class="subtitle">**CISA は2026年12月9日、Linux カーネルの BPF reuseport の競合状態
+（**CVE-2026-52910**・CVSS 3.1 で 7.8）を KEV カタログへ収載し、
+連邦機関に3日後（12月12日）という期限とフォレンジック・トリアージを課した。**
+**公開は2026年6月19日、上流の修正も同時期に stable カーネルへ入っている。**
+**収載の根拠として NVD が参照しているのは CrowdStrike の報告で、
+そこで観測されたのは Apereo CAS を狙った LLM 支援型キャンペーンの一環として
+10月4日に Ubuntu 24.04（カーネル 6.8.0-136-generic）へ3回試みられた
+コンテナ脱出・権限昇格の試行である。**
+**CrowdStrike は「悪用の試行が成功したことを示す証拠はない」としており、
+「悪用された脆弱性」として収載されながら公開された証拠は
+失敗した試行だけ、という構図になっている。**
+**本記録はこの食い違いを読者の判断材料として残す。**</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年6月19日（CVE の公開。KEV 収載は12月9日）</span>
+  <span>最終更新: 2026年12月11日</span>
+</div>
+
+<div class="lead"><p><strong>CISA は2026年12月9日、Linux カーネルの CVE-2026-52910 をKnown Exploited Vulnerabilities（KEV）カタログへ追加した</strong>（出典2・3）。<strong>KEV 項目の名称は「Linux Kernel BPF Reuseport Race Condition Vulnerability」、対処期限は2026年12月12日（追加から3日）で、フォレンジック・トリアージも「要」とされている</strong>（出典2）。<strong>脆弱性そのものは新しいものではない</strong>〈重要〉—— <strong>CVE の公開は2026年6月19日で、上流の修正は同時期に複数の stable カーネルツリーへ入っている</strong>（出典1・5）。<strong>内容は BPF reuseport 機構における競合状態である</strong>（出典1）—— <strong>「UDP の reuseport グループに取り付けられたクラシック BPF（cBPF）プログラムが、<code>setsockopt()</code> による取り外しまたは置換の際に即座に解放される。パケット受信経路の読み手はなお参照し得るため、解放済みメモリの使用に相当する領域外読み出しが生じる（KASAN が報告）。修正は cBPF プログラムの解放を1 RCU グレースピリオド後まで遅らせる」</strong>（出典1。原文英語・本記録が訳した）。<strong>CVSS 3.1 は NVD（CVE プログラム）が 7.8（<code>AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H</code>）、Red Hat が 6.4（<code>AV:L/AC:H/PR:H/...</code>）と、評価が分かれている</strong>（出典1）。<strong>ローカルの攻撃者がサービス拒否・権限昇格・root 権限でのコード実行に至り得るとされる</strong>（出典2・5）。<strong>収載の根拠は CrowdStrike の報告である</strong>—— <strong>NVD の CVE-2026-52910 の項目は、参照先に CrowdStrike のブログを含む</strong>（出典1）。<strong>そこで報告されているのは、Apereo CAS（シングルサインオン基盤）を狙ったLLM 支援型キャンペーン（2026年10月4〜9日・3組織・6ホスト）であり、CVE-2026-52910 が関係するのはそのうち1件（米国の物流企業のコンテナ化された CAS）だけである</strong>（出典4）。<strong>「攻撃者は Ubuntu 24.04 を標的とし、04:02 から 04:13 UTC の間に3回試みた。…悪用の試行が成功したことを示す証拠はない」</strong>（出典4。原文英語・本記録が訳した）〈重要〉—— <strong>CrowdStrike はこの試行を「おそらく失敗（Likely Failed）」と分類し、攻撃者のビルドはカーネル 6.8.0-136-generic を標的としていたとしている。</strong> <strong>したがって本件は、「悪用された脆弱性」として3日期限で収載されながら、公開されている証拠は失敗した試行だけ、という状態にある</strong>（本記録の整理）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s10" title="事案の詳細">事案の詳細</a></li><li><a href="#s11" title="経過">経過</a></li><li><a href="#s12" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s13" title="波及の構造">波及の構造</a></li><li><a href="#s14" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s15" title="対応の評価">対応の評価</a></li><li><a href="#s16" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s17" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s18" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s19" title="出典">出典</a></li><li><a href="#s20" title="この記録の更新履歴">この記録の更新履歴</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>5</span></div><ul><li><span class=ui>CISA が KEV 収載の根拠とした悪用の実体</span><span class="b rsn">公表されていない</span><div class=sm>**CISA は KEV 項目で悪用の具体（攻撃者・件数・標的・成否）を示していない**
+（出典2・3。本記録の確認）〈重要〉。
+**公開されている唯一の材料は CrowdStrike の報告（出典4）だが、
+そこで報告されているのは失敗したとみられる3回の試行である。**
+**CISA が他に非公開の観測を持っているのかどうかは分からない。**</div></li><li><span class=ui>試行の標的となったカーネルが未修正だったか</span><span class="b rsn">公表されていない</span><div class=sm>**CrowdStrike は攻撃者のビルドがカーネル 6.8.0-136-generic を
+標的としていたとしているが（出典4）、
+実際の環境のカーネルが修正済みだったかどうかは述べていない。**
+**本記録は「失敗の理由」を推定しない**（本記録の方針）——
+**修正済みだったのか、エクスプロイトの移植が不完全だったのか、
+環境の差で動かなかったのかは区別できない。**</div></li><li><span class=ui>本 CVE を悪用した成功事例の有無</span><span class="b rsn">探索したが未発見</span><div class=sm>**本記録は、CVE-2026-52910 の悪用が成功したとする公開報告を
+見つけられなかった**（本記録の確認）。
+**CrowdStrike の報告（出典4）は3回の試行をいずれも
+「おそらく失敗」と分類している。**
+**報道（出典5）も「試行はおそらく失敗した」と伝えている。**</div></li><li><span class=ui>キャンペーンの攻撃者（帰属）</span><span class="b rsn">公表されていない</span><div class=sm>**CrowdStrike は攻撃者を「不明な攻撃者」としており、
+国家背景・犯罪集団のいずれとも結び付けていない**（出典4。本記録の確認）。
+**示されているのは手口の性質（LLM 支援型と評価される運用パターン）と、
+使われたモデルの性能帯についての中程度の確度の推定だけである。**</div></li><li><span class=ui>日本国内での悪用・被害</span><span class="b rsn">公表されていない</span><div class=sm>**CrowdStrike が挙げた3組織は米国の物流企業1社と保険会社2社
+（うち1社は多国籍）で、日本の組織は含まれていない**（出典4）。
+**国内での試行・被害の報告は、本記録が収集した資料の範囲では
+確認できていない**（本記録の確認）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Linux カーネル開発コミュニティ（kernel.org stable ツリー）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CISA（米サイバーセキュリティ・インフラストラクチャセキュリティ庁）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CrowdStrike</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>米国の物流企業（名称非公表）</span><span class="b role">被害組織</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Apereo Foundation（Apereo CAS）</span><span class="b role">製品・部品の供給元</span><span class="b lc">推定</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVE-2026-52910 の悪用が試みられた回数（ケース1）</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>3<span class=fu>回</span></div></div><div class=fig><div class=fh><span class=fl>KEV 収載から連邦機関の対処期限までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>3<span class=fu>日</span></div></div><div class=fig><div class=fh><span class=fl>CVE 公開から KEV 収載までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>173<span class=fu>日</span></div></div><div class=fig><div class=fh><span class=fl>キャンペーンで侵害された組織の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>3<span class=fu>組織</span></div></div><div class=fig><div class=fh><span class=fl>侵害された CAS のホスト・コンテナの数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>6<span class=fu>台</span></div></div><div class=fig><div class=fh><span class=fl>ケース2で持ち出された TOTP シードの数</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>9,000<span class=fu>件</span></div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**本記録が扱うのは、CVE-2026-52910 の悪用が試みられた1件
+（CrowdStrike のケース1）である**（出典4。本記録の整理）。
+**「Apereo CAS の未認証リモートコード実行とみられる経路でコンテナ内に入る →
+逆方向シェルと道具を取得する → LDAP を抜き、SSO チケットを作る →
+コンテナ脱出・権限昇格の手として CVE-2026-52910 を3回試みる（失敗）→
+Docker ホストへの SSH 横展開とクラウドのメタデータ探索を試みる」。**
+**CVE-2026-52910 そのものの悪用手順は公表されておらず、
+本記録も再現手順にあたる記述は書かない。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">推定</span><span class=srcs></span></div><div>**攻撃者が、インターネットに公開された Apereo CAS の
+未認証リモートコード実行とみられる経路でコンテナ内の実行権限を得た**
+（出典4。本記録が訳した）。
+**本記録が扱うカーネルの脆弱性とは別の問題である。**</div><div class=fn>根拠: 出典4 の記述。初期侵入は直接観測されておらず、
+2026年9月8日に公開された Apereo CAS の Spring Expression Language
+インジェクション（CVE 未割り当て）の特徴に近い
+「unauthenticated remote code execution (RCE) vulnerability」とされる。</div></li><li><div class=stg><span class="b stage">2. 権限昇格</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**攻撃者が、コンテナ脱出と権限昇格の手段として
+CVE-2026-52910 の悪用を3回試みた（2026年10月4日 04:02〜04:13 UTC）**（出典4）。
+**標的は Ubuntu 24.04 で、攻撃者のビルドは
+カーネル 6.8.0-136-generic を対象としていた。**
+**CrowdStrike は「悪用の試行が成功したことを示す証拠はない」とし、
+「おそらく失敗」と分類している**（原文英語・本記録が訳した）〈重要〉。</div><div class=fn>根拠: 出典4 の記述「No evidence indicates the exploitation attempt succeeded.」
+および試行が3回・04:02〜04:13 UTC・Ubuntu 24.04・
+カーネル 6.8.0-136-generic 向けのビルドであったこと。
+出典5 も「attempts likely failed」と伝えている。</div></li><li><div class=stg><span class="b stage">3. 内部探索</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**権限昇格の試行と並行して、Docker ホストへの SSH 横展開と
+クラウドのメタデータサービスの探索が試みられた**（出典4）。
+**先立って LDAP ディレクトリがダンプされ、
+4アカウントのパスワードが上書きされ、
+下流6アプリケーション向けの SSO チケットが生成されている。**</div><div class=fn>根拠: 出典4 のケース1の記述（LDAP ダンプ、4アカウントのパスワード上書き、
+下流6アプリケーション向けの SSO チケット生成、Docker ホストへの SSH 横展開の試み、
+コンテナ脱出とクラウドメタデータの探索、約3時間の活動）。</div></li></ol></div>
+<section id="s5"><h2>「悪用された」の中身は、失敗した3回の試行だった<span class="b slot">原因・手口</span></h2><p><strong>本記録がこの事案で最も重要と見るのは、KEV 収載の根拠である</strong>〈重要〉。<strong>CISA は CVE-2026-52910 を「実際の悪用の証拠に基づいて」追加したとし、3日後の期限とフォレンジック・トリアージを課した</strong>（出典2・3）。<strong>しかし CISA は悪用の具体を示していない</strong>（本記録の確認）。<strong>NVD の項目が参照している唯一の分析資料は CrowdStrike のブログで（出典1）、そこに書かれているのは次の内容である</strong>（出典4）—— <strong>「攻撃者は Ubuntu 24.04 を標的とし、04:02 から 04:13 UTC の間に3回試みた。悪用の試行が成功したことを示す証拠はない」</strong>（原文英語・本記録が訳した）。<strong>CrowdStrike はこの試行を「おそらく失敗（Likely Failed）」と分類している。</strong> <strong>本記録はこれを矛盾として断じない</strong>（本記録の明示）—— <strong>KEV の収載基準は「実際の悪用の証拠」であり、試行の観測もその証拠に含まれ得る。</strong> <strong>また CISA が公開していない観測を持っている可能性も排除できない。</strong> <strong>だが読者が自組織の優先度を決めるときには、この差は無視できない</strong>（本記録の評価）—— <strong>「成功した侵害が多発している」のと「失敗した試行が1件観測された」のでは、パッチの緊急度も調査の範囲も変わる。</strong> <strong>本記録の立場は、KEV の期限には従うべきだが、その根拠の厚みは自分で確かめるべきである、というものである。</strong></p></section>
+<section id="s6"><h2>脆弱性の実体——RCU を待たずに解放する<span class="b slot">原因・手口</span></h2><p><strong>CVE-2026-52910 は Linux カーネルの BPF サブシステムの競合状態である</strong>（出典1）。<strong>公表された説明を整理すると次のようになる</strong>（出典1。本記録の整理）—— <strong>①UDP の reuseport グループ（同じポートを複数のソケットで共有する機構）にはクラシック BPF（cBPF）プログラムを取り付けて、どのソケットにパケットを渡すかを選ばせることができる。②<code>setsockopt()</code> でそのプログラムを取り外す／置き換えると、旧プログラムが即座に解放される。③ところがパケット受信経路の読み手はなお旧プログラムを参照し得る。④結果として解放済みメモリの使用に相当する領域外読み出しが起こる（KASAN が報告している）。</strong> <strong>修正は、解放を1 RCU（Read-Copy-Update）グレースピリオド後まで遅らせるというものである</strong>（出典1）—— <strong>読み手が参照を終えるのを待ってから解放する、という RCU の基本に戻す形である。</strong> <strong>影響は、ローカルの攻撃者によるサービス拒否・権限昇格・root としての任意コード実行である</strong>（出典2・5）。<strong>CVSS の評価は分かれている</strong>（出典1）〈重要〉—— <strong>NVD（CVE プログラム）が 7.8（<code>AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H</code>）、Red Hat が 6.4（<code>AC:H</code>・<code>PR:H</code>）で、攻撃条件の複雑さと必要な権限の見方が違う。</strong> <strong>本記録は両方を併記する</strong>—— <strong>競合状態の悪用可能性は環境（カーネル版・CPU 数・負荷）に依存するため、評価が割れること自体が性質を表している</strong>（本記録の読み）。</p></section>
+<section id="s7"><h2>試行が起きた文脈——AI 支援型の侵入の中の1手<span class="b slot">背景・過去事例</span></h2><p><strong>CVE-2026-52910 の試行は、単独の攻撃ではなくApereo CAS（シングルサインオン基盤）を狙ったキャンペーンの一局面である</strong>（出典4）。<strong>CrowdStrike の報告の骨格は次の通りである</strong>（出典4。本記録の整理）—— <strong>①2026年10月4〜9日に3組織・計6ホスト／コンテナが侵害された。米国の物流企業（コンテナ1台）、多国籍の保険会社（2台）、米国の保険会社（負荷分散された3ノード）。②初期侵入は直接観測されていないが、2026年9月8日に公開された Apereo CAS の脆弱性（Spring Expression Language のインジェクション・CVE 未割り当て）の特徴に近い未認証のリモートコード実行とみられる。</strong> <strong>③CVE-2026-52910 が関係するのはケース1（物流企業）だけで、BusyBox の <code>ssl_client</code> による逆方向シェル・Java ツールキットの取得・LDAP ディレクトリのダンプ・4アカウントのパスワード上書き・下流6アプリケーション向けの SSO チケット生成・Docker ホストへの SSH 横展開の試みと並んで、コンテナ脱出とクラウドのメタデータ探索が試みられた中の1手だった</strong>（出典4）。<strong>他の2件では、約9,000件の TOTP シード・Kerberos の keytab・SAML 鍵・OAuth / JWT の署名材料の持ち出し（ケース2）、独自クラス <code>S2Enc</code> を約6分で解析して JShell から呼び出し<code>casadmin</code> の LDAP バインドパスワードを復号、Active Directory への侵入・6つのサービスアカウントの Kerberoast・LAPS パスワードの取得・ワイルドカード TLS 秘密鍵の窃取（ケース3）が報告されている</strong>（出典4）。<strong>CrowdStrike の評価は「この活動はほぼ確実に、人間の支援を受けた自動化エージェントまたは LLM 支援のフレームワークを通じて実施された」である</strong>（出典4。原文英語・本記録が訳した）〈重要〉—— <strong>根拠として、コマンドが1秒未満の連射で届くこと、局面の切り替わりに8〜21分の間が空くこと、切り替え前に端末をクリアすること、失敗の後に道具を作り直して直していることを挙げている。</strong> <strong>本記録が注目するのは、キャンペーン全体では成果を上げている攻撃者が、カーネルの権限昇格については3回試して失敗している点である</strong>（本記録の評価）—— <strong>AI 支援は手数と速度を増やすが、エクスプロイトの成否そのものを保証しはしない。</strong></p></section>
+<section id="s8"><h2>読者が取るべき対応——期限より先に、前提を確かめる<span class="b slot">対策・注意喚起</span></h2><p><strong>本 CVE に対する公表された対処は、上流の修正を含むカーネルへの更新である</strong>（出典1・2）。<strong>CISA の要求は「ベンダーの指示に沿った緩和の適用」とBOD 26-04 の遵守、およびフォレンジック・トリアージである</strong>（出典2）。<strong>本記録が実務の順序として勧めるのは次の3段である</strong>（本記録の評価）—— <strong>①影響範囲の確定</strong>—— <strong>ローカル権限が前提（<code>AV:L</code>・<code>PR:L</code>）の脆弱性なので、「誰がそのホストでコードを実行できるか」が影響の実体を決める。</strong> <strong>共用の開発サーバ、マルチテナントのコンテナ基盤、外部からコードが届く経路（CI ランナー・関数実行環境）が優先される。</strong> <strong>②更新の実施</strong>—— <strong>ディストリビューションが提供するカーネル更新を適用する。</strong> <strong>Red Hat は独自に 6.4 と評価しており（出典1）、ディストリビューションごとに影響の有無と優先度が異なる。</strong> <strong>Siemens の ProductCERT も3件の勧告（SSA-019113・SSA-457936・SSA-784472）でこの CVE を扱っており（出典1）、組み込み・OT 製品では更新時期が別管理になることに注意が要る</strong>〈重要〉。<strong>③調査の範囲を決める</strong>—— <strong>CrowdStrike が示す痕跡は、カーネルの脆弱性そのものではなくキャンペーン側の推奨事項である</strong>（出典4）—— <strong>Apereo CAS を 7.3.8.3 以降へ更新する、CAS インスタンスからの外向き通信を許可リストで絞る、Java の CAS プロセスが生成する異常な子プロセスを監視する、最小構成のコンテナを使い、JShell や Python のようなインタプリタを不要なら無効化する。</strong> <strong>本記録の評価では、カーネルの権限昇格を追うより、この4点のほうが同種の侵入に対して効く</strong>—— <strong>権限昇格は侵入の後の段階であり、ケース1でも失敗したまま侵害は成立していた。</strong></p></section>
+<section id="s9"><h2>未確定事項<span class="b slot">未確定事項</span></h2><p><strong>本記録の時点（2026年12月11日）で公表されていない事項を挙げる。</strong> <strong>①CISA が KEV 収載の根拠とした悪用の実体</strong>〈重要〉—— <strong>公開されているのは失敗したとみられる3回の試行だけである。</strong> <strong>②試行の標的となった環境のカーネルが未修正だったか</strong>（出典4）。<strong>③本 CVE の悪用が成功した事例の有無</strong>—— <strong>本記録は見つけられなかった。</strong> <strong>④キャンペーンの攻撃者の帰属</strong>（出典4）。<strong>⑤試行が失敗した理由（修正済みだったのか、移植が不完全だったのか）。</strong> <strong>⑥日本国内での試行・被害。</strong></p></section>
+<div class="blk " id="s10"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>flaw_nature</th><td>**Linux カーネルの BPF reuseport 機構における競合状態。
+UDP の reuseport グループに取り付けられた cBPF プログラムが
+`setsockopt()` による取り外し・置換の際に RCU グレースピリオドを待たずに解放され、
+受信経路の読み手がなお参照することで解放済みメモリの使用（領域外読み出し）が生じる。**<div class=fn>**NVD の記述と、修正の内容（解放を1 RCU グレースピリオド後まで遅らせる）に基づく**
+（出典1）。
+**CWE の割り当ては情報源によって異なる**（出典1）〈重要〉——
+**NVD が主要として CWE-125（領域外読み出し）、
+CISA Coordinator が副として CWE-362（競合状態）と CWE-416（解放済みメモリの使用）、
+Red Hat が副として CWE-364（シグナルハンドラの競合）。**
+**CISA の KEV 項目は CWE-362 を採っている**（出典2）。
+**本記録は、現象（領域外読み出し）と原因（同期の欠陥）の
+どちらを採るかの違いと読む**（本記録の読み）。
+**なお Red Hat は深刻度の区分を「Important」とし、
+修正の題名を「bpf: Free reuseport cBPF prog after RCU grace period」と
+記している**（出典6）——
+**CVSS を 6.4（MEDIUM）と評価しながら区分は上から2番目であり、
+数値だけで優先度を決めないという扱いが読み取れる**（本記録の読み）。</div></td></tr><tr><th>flaw_nature_confidence</th><td>確認済み</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> ディストリビューションが提供する修正済みカーネルへ更新する　<b>副作用:</b> **カーネル更新は再起動を要し、
+稼働中のサービスの停止時間が発生する**（本記録の評価）。
+**コンテナ基盤ではホスト単位の更新となるため、
+退避先の確保が前提になる。**</div><div class=sub><b>数え方:</b> ホスト上でコードを実行できる主体を減らす（共用開発環境・CI ランナーの権限整理）　<b>副作用:</b> **ローカル権限が前提の脆弱性（`AV:L`・`PR:L`）であるため効果はあるが、
+開発者の作業効率を下げる**（本記録の評価）。</div><div class=sub><b>数え方:</b> Apereo CAS を 7.3.8.3 以降へ更新する（観測された侵入経路側の対処）　<b>副作用:</b> **シングルサインオン基盤の更新は全社の認証に影響し、
+計画停止の調整が要る**（本記録の評価）。</div><div class=sub><b>数え方:</b> CAS インスタンスからの外向き通信を許可リストで絞る　<b>副作用:</b> **外部 ID プロバイダ連携や更新の取得が止まる恐れがあり、
+例外の洗い出しが先に要る**（本記録の評価）。</div><div class=sub><b>数え方:</b> 最小構成のコンテナを使い、不要なインタプリタ（JShell・Python 等）を無効化する　<b>副作用:</b> **障害時の調査や運用スクリプトが動かなくなることがある**（本記録の評価）。</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s11"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年6月19日 15:16 UTC</td><td class=nowrap><span class="b kind">公表</span></td><td>**CVE-2026-52910 が公開された**（出典1。NVD の `published`）。
+**報道は、研究者 Eulgyu Kim が動作する再現用エクスプロイトとともに
+報告したと伝えている**（出典5。本記録は一次資料で未確認）。</td></tr><tr><td class="sm nowrap tw">2026年6月（上流の修正。コミット8件）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**上流の修正が複数の stable カーネルツリーへ入った**（出典1・5）。
+**NVD の参照先には kernel.org の stable コミットが8件挙げられている**（出典1）。
+**修正は cBPF プログラムの解放を1 RCU グレースピリオド後まで遅らせるもの。**
+**Red Hat の CSAF VEX 文書は、この修正の題名を
+「kernel: bpf: Free reuseport cBPF prog after RCU grace period」と記し、
+初版の公開日を2026年6月19日としている**（出典6）。</td></tr><tr><td class="sm nowrap tw">2026年10月4日 04:02〜04:13 UTC</td><td class=nowrap><span class="b kind">発生</span></td><td>**米国の物流企業のコンテナ化された Apereo CAS 環境で、
+CVE-2026-52910 の悪用が3回試みられた**（出典4）〈重要〉。
+**標的は Ubuntu 24.04、攻撃者のビルドはカーネル 6.8.0-136-generic 向け。**
+**CrowdStrike は「悪用の試行が成功したことを示す証拠はない」とし、
+「おそらく失敗」と分類している**（原文英語・本記録が訳した）。
+**この侵入自体は同日 02:26 UTC に始まり、約3時間続いた。**</td></tr><tr><td class="sm nowrap tw">2026年12月7日（出典5 による。本記録はブログ上の日付表記を確認していない）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**CrowdStrike が Apereo CAS を狙った LLM 支援型キャンペーンの報告を公開した**
+（出典4・5）。
+**3組織・6ホストの侵害を扱い、そのうち1件で
+CVE-2026-52910 の悪用試行が観測されたと述べている。**</td></tr><tr><td class="sm nowrap tw">2026年12月9日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**CISA が CVE-2026-52910 を KEV カタログへ追加した**（出典2・3）。
+**同日の追加は6件で、WhatsApp・Cisco Secure Email Gateway・
+Microsoft .NET Framework・F5 の2件（CVE-2026-144435・CVE-2026-145717）が
+併せて収載されている。**
+**フォレンジック・トリアージは「要」、
+ランサムウェアキャンペーンでの使用は「不明」。**</td></tr><tr><td class="sm nowrap tw">2026年12月12日</td><td class=nowrap><span class="b kind">行政対応（当局 → 組織の向き）</span></td><td>**米連邦民間行政機関（FCEB）の対処期限**（出典2）。
+**BOD 26-04 に基づき、追加から3日という短い期限が設定されている。**</td></tr><tr><td class="sm nowrap tw">2026年12月10日 15:48 UTC</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**NVD の CVE-2026-52910 の項目が更新された**（出典1。`lastModified`）。
+**参照先に CISA KEV と CrowdStrike のブログが含まれ、
+CISA Coordinator による CWE-362（競合状態）・CWE-416（解放済みメモリの使用）の
+付与も反映されている。**</td></tr><tr><td class="sm nowrap tw">2026年12月10日 14:28 UTC</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**報道が KEV 収載を伝え、3日期限・フォレンジック・トリアージ要求、
+および NVD が参照する CrowdStrike 報告の内容
+（10月の試行・Ubuntu 24.04・Apereo CAS 向け LLM 支援キャンペーン・
+試行はおそらく失敗）を併せて報じた**（出典5）。</td></tr></tbody></table></div></div>
+<div id="s12"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>「悪用された脆弱性」としての収載と、公開された証拠が失敗した試行であること</span><div class=sm>**CISA は CVE-2026-52910 を「実際の悪用の証拠に基づいて」KEV へ追加し、
+3日後の期限とフォレンジック・トリアージを課した**（出典2・3）。
+**一方、NVD が参照する唯一の分析資料（出典4）が報告しているのは、
+2026年10月4日 04:02〜04:13 UTC に3回試みられ、
+「悪用の試行が成功したことを示す証拠はない」として
+「おそらく失敗」と分類された事例である**〈重要〉。
+**報道も「試行はおそらく失敗した」と伝えている**（出典5）。
+**本記録はこれを矛盾と断じない**（本記録の明示）——
+**①KEV の収載基準は「実際の悪用の証拠」であり、
+試行の観測も証拠に含まれ得る。
+②CISA が公開していない観測を持っている可能性もある。**
+**本記録が残す論点はこうである**——
+**読者が自組織の緊急度を決めるとき、
+「成功した侵害が多発している」と
+「失敗した試行が1件観測された」では判断が変わる。**
+**KEV の期限には従うべきだが、
+全系統の緊急再起動のような重い措置を取るかどうかは、
+根拠の厚みと自組織の露出条件で決めるべきである**（本記録の評価）。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>CVSS の評価が 7.8 と 6.4 で分かれていること</span><div class=sm>**CVSS 3.1 の評価は、CVE プログラム（NVD 掲載）が 7.8（HIGH）、
+Red Hat が 6.4（MEDIUM）である**（出典1）。
+**差は2つの指標にある**——
+**①攻撃条件の複雑さ：`AC:L`（低）か `AC:H`（高）か。
+②必要な権限：`PR:L`（低）か `PR:H`（高）か。**
+**本記録の読みでは、これは競合状態という性質に由来する**——
+**成立にはタイミングを合わせる必要があり、
+その難しさはカーネル版・CPU 数・負荷に依存する。**
+**本記録は両方を併記し、
+優先度付けには自組織が使うディストリビューションの評価を
+採ることを勧める**（本記録の評価）。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>CWE の割り当てが機関によって異なること</span><div class=sm>**同一の CVE に対して4つの CWE が付けられている**（出典1）——
+**NVD が主要として CWE-125（領域外読み出し）、
+CISA Coordinator が副として CWE-362（競合状態）と
+CWE-416（解放済みメモリの使用）、
+Red Hat が副として CWE-364（シグナルハンドラの競合）。**
+**CISA の KEV 項目は CWE-362 を採っている**（出典2）。
+**本記録の読みでは、現象（領域外読み出し）を採るか
+原因（同期の欠陥・競合状態）を採るかの違いである。**
+**実務上の注意**——
+**CWE で脆弱性を分類・集計している組織では、
+同じ CVE が集計先によって別のカテゴリに入る**（本記録の評価）。</div></li><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>報告者（Eulgyu Kim）と再現用エクスプロイトの存在</span><div class=sm>**出典5 は「研究者 Eulgyu Kim が、動作する再現用エクスプロイトとともに
+この脆弱性を報告した」としている。**
+**本記録が取得した NVD の項目（出典1）には報告者名の記載がなく、
+再現用エクスプロイトの存在も確認できていない**（本記録の明示）。
+**これが事実であれば、公開時点から動作する攻撃コードが
+存在していたことになり、本記録の評価では
+10月の試行がそれを基にしていた可能性が高まる——
+ただし本記録はこれを推定として扱い、事実とはしない。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>CrowdStrike 報告の公開日</span><div class=sm>**出典5 は NVD の項目が「12月7日の CrowdStrike 報告」を参照していると述べ、
+本記録も NVD の参照先に当該ブログを確認した**（出典1）。
+**ただし本記録はブログ本文から公開日の表記を取得していない**
+（本記録の明示）——
+**取得の際に内容（期間・被害組織・試行の回数と成否・推奨事項）を
+優先して問い合わせたためである。**
+**したがって timeline の `T4`（2026年12月7日）は報道値に基づく。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s13"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>CVE-2026-52910 の悪用試行が起きた位置（CrowdStrike ケース1）</div><div class=svgwrap><svg viewBox="0 0 1202 160" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,80.0 C193.0,80.0 193.0,80.0 220,80.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,80.0 C397.0,80.0 397.0,80.0 424,80.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,80.0 C601.0,80.0 601.0,48.0 628,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,80.0 C601.0,80.0 601.0,119.0 628,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,80.0 C703.0,80.0 703.0,80.0 832,80.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,80.0 C805.0,80.0 805.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,80.0 C805.0,80.0 805.0,110.0 1036,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="55.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">不明な攻撃者（LLM 支</text><text x="91.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">援型と評価される運用）</text><rect x="220" y="48.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="295.0" y="70.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公開された Apereo</text><text x="295.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> CAS（コンテナ・米物</text><text x="295.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">流企業）</text><rect x="424" y="55.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">逆方向シェルと取得した </text><text x="499.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Java ツールキット</text><rect x="628" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">LDAP ディレクトリ（</text><text x="703.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">4アカウントのパスワード</text><text x="703.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">を上書き）</text><rect x="628" y="94.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">下流6アプリケーション向</text><text x="703.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">け SSO チケット</text><rect x="832" y="48.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="70.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Linux カーネル 6</text><text x="907.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.8.0-136-gen</text><text x="907.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">eric（Ubuntu…</text><rect x="1036" y="25.0" width="150" height="46" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1111.0" y="47.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Docker ホスト</text><rect x="1036" y="85.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1111.0" y="107.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">クラウドのメタデータサー</text><text x="1111.0" y="121.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ビス</text></svg></div><div class=fn>**実線は観測された行動、二重線（compromise）は成立した侵害、
+点線は試みられたが成功の証拠がない手を表す**（出典4）。
+**本記録の主題であるカーネルの権限昇格は、
+侵入の成立後に試みられて失敗した位置にある。**</div></div></div>
+<div class="blk " id="s14"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**CrowdStrike は推奨事項として
+「Java の CAS プロセスが生成する異常な子プロセスを監視する」ことを挙げている**
+（出典4。本記録が訳した）〈重要〉——
+**逆方向シェルや外部ツールの取得は、
+この1点の監視で見える種類の挙動である。**
+**本記録が「機会はあったが検知できなかった」と評価したのは、
+3組織のいずれも侵害が成立し、
+ケース2では約80回の後片付けコマンドまで実行されている（出典4）ためである。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>Apereo CAS を 7.3.8.3 以降へ更新する<span class=sm>　**CrowdStrike が示した推奨事項である**（出典4）。</span></div><div class=ctl><span class="b eff">検知できた</span>Java の CAS プロセスが生成する子プロセスを監視する<span class=sm>　**CrowdStrike が示した推奨事項である**（出典4）。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>CAS インスタンスからの外向き通信を許可リストで絞る<span class=sm>　**CrowdStrike が示した推奨事項である**（出典4）。
+**逆方向シェルの確立と道具の取得の両方に効く**（本記録の読み）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">公表されていない</span><div class=sm>**カーネルの権限昇格の試行をどのログで捉えられるかは公表されていない**
+（出典1・2・4。本記録の確認）。
+**本記録の評価では、公開された材料から言えるのは
+「失敗した試行が痕跡として残り、後から事後分析で見つかった」ことだけである**——
+**リアルタイムに検知して止めた、という記述はない。**
+**CISA がフォレンジック・トリアージを課している（出典2）のは、
+この種の痕跡を後から探す作業を指していると読める**（本記録の読み）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>ディストリビューションが提供するカーネル更新を適用する（上流修正は2026年6月）<span class=sm>　**恒久対処である**（出典1・2）。
+**Red Hat は独自に CVSS 6.4 と評価しており、
+ディストリビューションごとに優先度の判断が異なる**（出典1）。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>最小構成のコンテナを使い、JShell や Python 等のインタプリタを不要なら無効化する<span class=sm>　**CrowdStrike が示した推奨事項である**（出典4）。
+**ケース3では JShell が復号の実行に使われている。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>コンテナに不要な権限（特権モード・ホストの名前空間の共有）を与えない<span class=sm>　**本記録の評価による対策である。**
+**コンテナ脱出の試みが成立する余地は、
+与えた権限の広さで決まる。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">内部探索</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**SSO 基盤での大量のチケット発行とアカウントのパスワード上書きは、
+認証基盤側のログに現れる種類の変更である**（本記録の評価）〈重要〉。
+**本記録が「機会はあったが検知できなかった」と評価したのは、
+約3時間にわたる活動が止められていないことに基づく**（出典4）。
+**ただし CrowdStrike は被害組織側の検知体制について述べていない。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>SSO 基盤でのアカウント変更・チケット発行の異常を検知する仕組みを持つ<span class=sm>　**本記録の評価による対策である。**
+**4アカウントのパスワード上書きと6アプリケーション分の
+チケット生成は、量としては小さいが性質として異常である。**</span></div><div class=ctl><span class="b eff">復旧を早められた</span>CAS が保持する署名鍵・バインドパスワード・TOTP シードの交換手順を用意しておく<span class=sm>　**本記録の評価による対策である。**
+**ケース2・3では SAML 鍵・OAuth / JWT の署名材料・
+LDAP バインドパスワード・ワイルドカード TLS 秘密鍵が持ち出されている**（出典4）——
+**これらは交換しない限り侵害が続く。**</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s15"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class="absent">対応の巧拙を評価できる材料が公表資料から得られていません。</div></div>
+<div id="s16"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>KEV の期限には従うが、根拠の厚みは自分で確かめる</div><div class=lw>**CISA は3日期限とフォレンジック・トリアージを課した**（出典2）。
+**一方、公開されている悪用の証拠は
+「おそらく失敗」と分類された3回の試行だけである**（出典4）〈重要〉。
+**本記録の評価では、この差は対応の設計に影響する**——
+**「成功した侵害が多発している」と
+「失敗した試行が1件観測された」では、
+緊急の再起動を全系統に強いるかどうかの判断が変わる。**</div><div class=la><b>取るべき行動</b> **KEV 収載を受けた緊急対応の様式に
+「悪用の公開証拠（出所・成否・観測規模）」の欄を1行作る。**
+**欄が埋まらない場合も期限は守るが、
+計画停止の規模と範囲は自組織の露出条件で決める。**</div></li><li><div class=lp>ローカル権限が前提の脆弱性は、「誰がそのホストで実行できるか」で危険度が変わる</div><div class=lw>**本 CVE は `AV:L`・`PR:L`（ローカル・低権限）が前提である**（出典1）。
+**本記録の評価では、同じ CVE が
+単一利用者の専用サーバではほぼ無害で、
+マルチテナントのコンテナ基盤や共用 CI では重大になる。**</div><div class=la><b>取るべき行動</b> **ホストを「そこでコードを実行できる主体の数と性質」で分類し、
+カーネル脆弱性の適用優先度をその分類に紐づける規則を作る。**
+**外部から到達するコードを動かす環境（CI・関数実行・顧客提供コード）を最上位にする。**</div></li><li><div class=lp>AI 支援型の侵入は、手数と速度で守りの前提を崩す</div><div class=lw>**CrowdStrike は「この活動はほぼ確実に、
+人間の支援を受けた自動化エージェントまたは
+LLM 支援のフレームワークを通じて実施された」と評価し、
+「この種の攻撃の技能的な障壁は実質的に崩壊した」と述べている**
+（出典4。原文英語・本記録が訳した）〈重要〉。
+**ケース3では独自クラスの解析から鍵の復号までが約6分で行われている。**</div><div class=la><b>取るべき行動</b> **侵入後の封じ込めに要する時間（検知から隔離まで）を実測し、
+「数時間」を前提にした手順があれば見直す。**
+**とくに認証基盤については、
+鍵・シードの一括交換を数時間以内に実行できるかを机上で確認する。**</div></li><li><div class=lp>認証基盤の侵害は、鍵とシードを交換するまで終わらない</div><div class=lw>**同じキャンペーンでは、約9,000件の TOTP シード・Kerberos の keytab・
+SAML 鍵・OAuth / JWT の署名材料・LDAP バインドパスワード・
+ワイルドカード TLS 秘密鍵が持ち出されている**（出典4）。
+**本記録の評価では、これらは「流出した情報」ではなく
+「攻撃者が今後も使える道具」である。**</div><div class=la><b>取るべき行動</b> **シングルサインオン基盤が保持する鍵・シード・バインド資格情報の一覧と、
+それぞれの交換手順・所要時間・影響範囲を文書化する。**
+**TOTP シードの再登録は利用者全員の作業を伴うため、
+その段取りまで含めて用意しておく。**</div></li></ul></div></div>
+<div id="s17"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>修正は6月に入っている——「新しい脆弱性」として扱わない</div><div class=lw>**CVE の公開は2026年6月19日、上流の stable 修正も同時期である**（出典1・5）。
+**KEV 収載は約半年後の12月9日で、
+公開から収載までは173日ある**（本記録の算出）〈重要〉。
+**つまり多くの環境では、通常のカーネル更新を続けていれば
+既に閉じている可能性が高い。**</div><div class=la><b>取るべき行動</b> **まず現行カーネルの版が修正を含むかを確認する
+（ディストリビューションのセキュリティ告知で CVE-2026-52910 を検索する）。**
+**閉じていれば緊急の停止は不要で、
+次に確認すべきは組み込み・OT 製品側である。**</div></li><li><div class=lp>組み込み・OT 製品では同じ CVE が別の時間軸で動く</div><div class=lw>**NVD の参照先には Siemens ProductCERT の勧告3件
+（SSA-019113・SSA-457936・SSA-784472）が含まれている**（出典1）。
+**本記録の評価では、こうした製品は更新の提供も適用も
+サーバ系とは別の周期で進む。**</div><div class=la><b>取るべき行動</b> **Linux を内蔵する装置（産業用機器・ネットワーク機器・アプライアンス）について、
+ベンダー勧告での本 CVE の扱いを個別に確認する。**
+**更新が提供されない装置は、ローカル実行の経路を絞る側で対処する。**</div></li><li><div class=lp>CVSS が割れているときは、割れている理由を見る</div><div class=lw>**NVD が 7.8、Red Hat が 6.4 と評価し、
+差は攻撃条件の複雑さ（`AC:L` か `AC:H` か）と
+必要な権限（`PR:L` か `PR:H` か）にある**（出典1）。
+**競合状態の悪用可能性は、カーネル版・CPU 数・負荷に依存する**（本記録の読み）。</div><div class=la><b>取るべき行動</b> **優先度付けに使う値を1つに決めるのではなく、
+自組織の環境に近い評価（使用しているディストリビューションの
+セキュリティチームの値）を採る規則にする。**</div></li><li><div class=lp>失敗した権限昇格の試行も、痕跡として残る</div><div class=lw>**CrowdStrike は3回の試行を時刻（04:02〜04:13 UTC）まで特定しているが、
+それは事後の分析によるものである**（出典4）。
+**リアルタイムに検知して止めたという記述はない**（本記録の確認）。</div><div class=la><b>取るべき行動</b> **カーネルのクラッシュ・KASAN の警告・
+異常終了したプロセスのログを保持期間内に残す設定にしておく。**
+**フォレンジック・トリアージ（出典2）で実際に見るのはこうした記録である。**</div></li><li><div class=lp>侵入経路側の4つの推奨事項のほうが、同種の攻撃には効く</div><div class=lw>**CrowdStrike の推奨は CAS の更新・外向き通信の許可リスト・
+Java プロセスの子プロセス監視・インタプリタの無効化である**（出典4）。
+**本記録の評価では、ケース1は権限昇格が失敗したまま
+LDAP のダンプと SSO チケットの生成に成功している**〈重要〉——
+**被害は権限昇格の成否とは独立に発生した。**</div><div class=la><b>取るべき行動</b> **カーネル更新とは別の作業として、
+公開されている認証基盤（CAS・IdP・リバースプロキシ）について
+①版の更新、②外向き通信の制限、③アプリプロセスの子プロセス監視、
+④不要なインタプリタの削除を点検する。**</div></li></ul></div></div>
+<div class="blk " id="s18"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **影響を受けるバージョンの Linux カーネルを使っており、
+そのホスト上で第三者（社外の利用者・顧客提供コード・
+CI の外部ジョブ）がコードを実行できるか。**</td><td class=sm>**本 CVE はローカル権限が前提である**（出典1）。
+**「ローカル」の範囲が広い環境ほど、危険度は実質的に上がる**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **現行のカーネルが2026年6月の上流修正を含んでいるか。
+ディストリビューションのセキュリティ告知で
+CVE-2026-52910 の状態を確認できるか。**</td><td class=sm>**修正は半年前に提供されており、
+通常の更新を続けていれば既に閉じている可能性が高い**（出典1・5）。
+**確認を先に行えば、不要な緊急停止を避けられる**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **Linux を内蔵する装置（産業用機器・ネットワーク機器・アプライアンス）があり、
+ベンダーが本 CVE について勧告を出しているか。**</td><td class=sm>**Siemens ProductCERT の勧告3件が NVD の参照先に含まれている**（出典1）。
+**組み込み製品の更新は別の時間軸で進むため、
+サーバ側の対応が済んでも残る**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **コンテナに特権モードやホストの名前空間の共有を与えていないか。
+コンテナ内に JShell・Python 等のインタプリタが残っていないか。**</td><td class=sm>**観測された試行はコンテナ脱出の手段としてのものだった**（出典4）。
+**CrowdStrike は最小構成のコンテナとインタプリタの無効化を推奨している。**</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **シングルサインオン基盤（Apereo CAS 等）をインターネットに公開しており、
+そこが保持する署名鍵・バインド資格情報・TOTP シードの
+交換手順が用意されているか。**</td><td class=sm>**同じキャンペーンでは、権限昇格の成否とは独立に
+認証材料が大量に持ち出されている**（出典4）〈重要〉。
+**交換しなければ侵害は継続する。**</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **カーネルのクラッシュ・KASAN の警告・異常終了の記録を
+フォレンジックに使える期間だけ保持しているか。**</td><td class=sm>**CISA はフォレンジック・トリアージを要求している**（出典2）。
+**失敗した悪用の試行は、こうした記録の中にしか残らない**（本記録の評価）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s19"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[6]</span> <span class=sm>2026年6月19日（初版）／2026年12月10日（改訂2・3） Red Hat（CSAF VEX 文書）</span> <a href="https://security.access.redhat.com/data/csaf/v2/vex/2026/cve-2026-52910.json" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-52910 — kernel: bpf: Free reuseport cBPF prog after RCU grace period（Red Hat CSAF VEX）</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**ディストリビューション側（カーネルを配布する供給元）の公表として取得した**。
+**本記録が確認した事項**——
+**①上流の修正の題名「kernel: bpf: Free reuseport cBPF prog after RCU grace period」。
+②Red Hat の深刻度区分は「Important」。
+③文書の初版公開は2026年6月19日、改訂2・3はいずれも2026年12月10日
+（KEV 収載の翌日）。
+④製品ツリーに Red Hat Enterprise Linux 6〜10、
+RHEL for NVIDIA 26、OpenShift Container Platform 4・5 と
+多数の kernel パッケージが列挙されている。**
+**本記録が確認できなかった事項**——
+**製品ごとの影響状態（affected / not affected / fixed）の割り当て。
+文書が236,074文字あり、取得できたのは先頭100,000文字までだったため**
+（本記録の明示）〈重要〉。
+**読者が自組織の製品の状態を確認する場合は、
+この URL の該当製品の項、または Red Hat の CVE ページを直接参照する必要がある。**
+**なお本記録は上流（kernel.org）のコミットの取得も試みたが、
+`git.kernel.org` は Anubis によるボット対策（Proof of Work）の背後にあり、
+HTTP 200 を返すものの本文に到達できなかった**（2026年12月11日。本記録の確認）——
+**そのため修正コミットの本文（KASAN の報告内容・`Reported-by`・`Fixes` タグ）は
+確認していない。**）</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年6月19日 15:16 UTC（公表）／2026年12月10日 15:48 UTC（最終更新） NIST NVD（CVE プログラムおよび各ベンダーの評価を収録）</span> <a href="https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2026-52910" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-52910（NVD REST API 2.0 の該当エントリ）</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**本記録の中核の出典**〈重要〉。
+**本記録が確認した事項**——
+**①脆弱性の記述（UDP reuseport グループの cBPF プログラムが
+`setsockopt()` での取り外し・置換時に即座に解放され、
+受信経路の読み手がなお参照して領域外読み出しが生じる。KASAN が報告。
+修正は解放を1 RCU グレースピリオド後まで遅らせる）。
+②CVSS 3.1：CVE プログラムが 7.8（HIGH・
+`AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H`）、
+Red Hat が 6.4（MEDIUM・`AV:L/AC:H/PR:H/UI:N/S:U/C:H/I:H/A:H`）。
+③公表 2026-06-19T15:16:35、最終更新 2026-12-10T15:48:41。
+④CWE：NVD が主要として CWE-125、
+CISA Coordinator が副として CWE-362・CWE-416、
+Red Hat が副として CWE-364。
+⑤参照先：kernel.org の stable コミット8件（Patch）、
+Red Hat のセキュリティ情報と Bugzilla、
+Siemens ProductCERT の勧告3件（SSA-019113・SSA-457936・SSA-784472）、
+CISA KEV、CrowdStrike のブログ。**
+**本記録が NVD の API を選んだ理由**——
+**CVSS の複数評価と CWE の複数割り当てを、
+どの機関が付けたかまで含めて機械可読に取得できるため。**）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月9日（KEV への追加日） CISA</span> <a href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog?field_cve=CVE-2026-52910" target="_blank" rel="noreferrer noopener nofollow">Known Exploited Vulnerabilities Catalog — CVE-2026-52910（Linux Kernel BPF Reuseport Race Condition）</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**本記録が確認した事項**——
+**①ベンダー「Linux」、製品「Kernel」、
+名称「Linux Kernel BPF Reuseport Race Condition Vulnerability」。
+②追加日 2026年12月9日、対処期限 2026年12月12日。
+③要約（cBPF プログラムの取り外し時の同期の不備による競合状態で、
+解放済みメモリの使用とメモリ破壊に至り得る。
+ローカルの攻撃者が root までの権限昇格に悪用し得る）。CWE-362。
+④必要な対応はベンダー指示に沿った緩和の適用と BOD 26-04 の遵守。
+緩和が利用できない場合は製品の使用を中止すること。
+⑤フォレンジック・トリアージ：要（Yes）。
+⑥ランサムウェアキャンペーンでの使用：不明。
+⑦参照先として kernel.org のコミットと NVD。**
+**悪用の具体（攻撃者・件数・成否）は示されていない**（本記録の確認）〈重要〉。）</span></li><li><span class=rid>[3]</span> <span class=sm>2026年12月9日 12:00 UTC CISA</span> <a href="https://www.cisa.gov/news-events/alerts/2026/12/09/cisa-adds-six-known-exploited-vulnerabilities-catalog" target="_blank" rel="noreferrer noopener nofollow">CISA Adds Six Known Exploited Vulnerabilities to Catalog</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**同日に追加された6件の一覧。
+CVE-2026-52910 は「Linux Kernel BPF Reuseport Race Condition Vulnerability」として
+収載され、WhatsApp（CVE-2026-23871）・
+Cisco Secure Email Gateway（CVE-2026-131530）・
+Microsoft .NET Framework（CVE-2026-142748）・
+F5 の2件（CVE-2026-144435・CVE-2026-145717）と並んでいる。**
+**F5 の2件については本記録の別項（INC-2026-1607）で扱った。**）</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月7日（出典5 による。本記録はブログ上の日付表記を確認していない） CrowdStrike</span> <a href="https://www.crowdstrike.com/en-us/blog/crowdstrike-observed-llm-assisted-campaign-against-apereo-cas" target="_blank" rel="noreferrer noopener nofollow">LLM-Assisted Campaign Against Apereo CAS Demonstrates Iterative AI Capabilities</a> <span class="b kind">調査レポート</span><span class=sm>（**本 CVE の悪用（試行）を報告した唯一の公開情報源**〈重要〉。
+**本記録が確認した事項**——
+**①期間 2026年10月4〜9日、3組織・計6ホスト／コンテナ
+（米物流企業1台、多国籍保険会社2台、米保険会社3ノード）。
+②初期侵入は直接観測されておらず、
+2026年9月8日公開の Apereo CAS の SpEL インジェクション
+（CVE 未割り当て）の特徴に近いとされる。
+③CVE-2026-52910 はケース1のみに関係。
+Ubuntu 24.04 を標的に 04:02〜04:13 UTC の間に3回試行、
+攻撃者のビルドはカーネル 6.8.0-136-generic 向け。
+「No evidence indicates the exploitation attempt succeeded.」
+分類は「Likely Failed」。
+④ケース1の他の行動（BusyBox ssl_client の逆方向シェル、Java ツールキットの取得、
+LDAP ダンプ、4アカウントのパスワード上書き、
+下流6アプリ向け SSO チケット生成、Docker ホストへの SSH 横展開の試み、
+クラウドメタデータの探索。約3時間）。
+⑤ケース2（約9,000件の TOTP シード・Kerberos keytab・SAML 鍵・
+OAuth / JWT 署名材料の持ち出し、SSH 鍵による永続化、約80回の後片付けコマンド）。
+⑥ケース3（独自クラス S2Enc を約6分で解析し JShell から反射的に呼び出して
+`casadmin` の LDAP バインドパスワードを復号、Active Directory への侵入、
+6サービスアカウントの Kerberoast、LAPS パスワード取得、
+ワイルドカード TLS 秘密鍵の窃取。C2 も永続化も使わず）。
+⑦評価「almost certainly conducted via a human-assisted automated agent or
+LLM-assisted framework」、根拠（1秒未満の連射、局面間の8〜21分の間、
+切り替え前の端末クリア、失敗後の道具の作り直し）。
+⑧モデルについて中程度の確度で
+「MiMo-V2.6-Flash や GLM-5.3 に匹敵する独自または微調整されたモデル」と推定。
+「the skill barrier for this class of attack has effectively collapsed」。
+⑨推奨事項（Apereo CAS を 7.3.8.3 以降へ、
+CAS からの外向き通信の許可リスト、
+Java の CAS プロセスの異常な子プロセスの監視、
+最小構成のコンテナとインタプリタの無効化）。**
+**引用はいずれも原文英語で、本記録が訳した。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[5]</span> <span class=sm>2026年12月10日 14:28 UTC SecurityWeek</span> <a href="https://www.securityweek.com/linux-kernel-flaw-targeted-in-llm-assisted-attacks-added-to-cisa-kev/" target="_blank" rel="noreferrer noopener nofollow">Linux Kernel Flaw Targeted in LLM-Assisted Attacks Added to CISA KEV</a> <span class="b kind">記事</span><span class=sm>（**本記録が引いた事項**——
+**①KEV 収載と3日期限、フォレンジック・トリアージの要求。
+②研究者 Eulgyu Kim が動作する再現用エクスプロイトとともに報告したこと
+（本記録は一次資料で未確認）。
+③6月の公開と上流 stable ツリーでの修正。
+④NVD の項目が12月7日の CrowdStrike 報告を参照していること。
+⑤攻撃が Ubuntu 24.04 を標的とし、
+Apereo CAS を狙った LLM 支援キャンペーンの一環であったこと。
+⑥「CrowdStrike によれば、試行はおそらく失敗した」との記述。
+⑦同日 KEV に追加された他の5件。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s20"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm></span> <span class="b rev">新規作成</span> **2026年12月10日に収集した記事（SecurityWeek・CISA）を起点に新規作成した。**
+**一次公表として NVD の CVE-2026-52910 の項目（出典1）、
+CISA の KEV 項目（出典2）と追加告知（出典3）を取得し、
+悪用の唯一の公開情報源である CrowdStrike の報告（出典4）も原典で確認した。**
+**供給元側の公表としては Red Hat の CSAF VEX 文書（出典6）を取得した**——
+**上流（kernel.org）のコミットはボット対策の背後にあり取得できなかった。**
+**本記録の主眼は、「悪用された脆弱性」としての収載と
+公開された証拠（失敗した3回の試行）の差を読者に示すことに置いた。**</li></ul></div></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-11 09:24 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
