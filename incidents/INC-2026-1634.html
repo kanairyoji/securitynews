@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Vite 脆弱性の悪用で Havoc 展開 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1634</span>Vite 脆弱性の悪用で Havoc 展開</h1>
+<header class="site-header">
+  <p class="subtitle">Vite 開発サーバの重大な脆弱性 CVE-2026-140097 が実際に悪用—— Rust 製の読み込み器が電池データを装ってシェルコードを隠し、 Havoc の implant を展開。CISA は2026年12月11日に悪用済み一覧へ追加した</p>
+  <div><span class="b type">脆弱性</span><span class="b type2">脅威・攻撃キャンペーン</span><span class="b st">続報が続いている</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">既知の脆弱性の悪用</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年11月10日（アドバイザリの公開）</span>
+  <span>最終更新: 2026年12月12日</span>
+</div>
+
+<div class="lead"><p><strong>フロントエンドのビルド道具 Vite の開発サーバに、 重大な脆弱性 CVE-2026-140097（CVSS 4.0 で 9.1・CWE-116）がある</strong> （出典1。本記録が公式のアドバイザリを取得して確認）〈重要〉—— <strong>「開発サーバへ HTTP 要求を送ることで、任意のコード実行が可能だった」 （原文英語）。</strong> <strong>アドバイザリ（GHSA-p4f5-76q4-ffq7）は2026年11月10日に公開され、 修正版は Vite 6.4.6 / 7.3.8 / 8.1.7 / 8.2.5 / 8.3.7、 vite-plus 1.5.1 である。</strong> <strong>影響するのは、開発サーバを明示的にネットワークへ公開している場合に限られる （<code>--host</code> または <code>server.host</code> の指定）</strong>（出典1）。 <strong>Palo Alto Networks の Unit 42 は2026年12月10日、 この脆弱性の実際の悪用を観測したと公表した</strong>（出典3・4。原文英語）〈重要〉—— <strong>「インターネットに面した脆弱な ViteJS の開発サーバにおいて、 CVE-2026-140097 の実際の悪用を観測した」 「悪用の成功は、OS 標準の実行ファイルを用いたペイロードの配置につながった」 「第2段の、改変された Havoc の Demon implant が C2 を確立し、 第3段の DLL の展開を準備した」。</strong> <strong>攻撃の連鎖は、<code>curl.exe</code>・PowerShell・<code>certutil.exe</code> で <code>cellbudget.exe</code> を取得して実行する形である</strong>（出典4）—— <strong>この実行ファイルは「CellBudget」v1.6.2 を装った Rust 製の読み込み器で、 電池のデータ表を装った領域に暗号化した次段のシェルコードを隠し、 Blake2b と Argon2 で鍵を導出し、Blowfish-OFB で復号してメモリ上で実行する。</strong> <strong>第2段の Havoc Demon は、C2 通信を Kubernetes の API 呼び出し （<code>/api/v1/pods</code>）に見せかけ、<code>dllhost.exe</code> への process hollowing を準備する</strong>（出典4）。 <strong>CISA は2026年12月11日、本件を悪用が確認された脆弱性の一覧（KEV）へ追加した</strong> （出典2。本記録が同カタログを取得して確認）〈重要〉—— <strong>連邦機関の対応期限は2026年12月14日で、 「フォレンジックの初動（forensic triage）」の対象にも指定されている。</strong> <strong>攻撃者の帰属は公表されていない</strong>（出典4）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="公表・報道からわかったこと（4件）">公表・報道からわかったこと（4件）</a></li><li><a href="#s9" title="経過">経過</a></li><li><a href="#s10" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s11" title="波及の構造">波及の構造</a></li><li><a href="#s12" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s13" title="対応の評価">対応の評価</a></li><li><a href="#s14" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s15" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s16" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s17" title="出典">出典</a></li><li><a href="#s18" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s19" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>悪用がいつから始まっていたか</span><span class="b rsn">公表されていない</span><div class=sm>**Unit 42 は「観測した」と述べるだけで、 最初の悪用の時期を公表していない**（出典3・4。本記録の確認）〈重要〉—— **アドバイザリの公開（2026年11月10日）から 悪用の公表（12月10日）まで31日あるが、 この期間のどこから悪用が始まったかは分からない。** **本記録は推測しない**（本記録の明示）。</div></li><li><span class=ui>被害組織・件数・地域・業種</span><span class="b rsn">公表されていない</span><div class=sm>**「インターネットに面した脆弱な ViteJS の開発サーバ」という記述だけで、 被害組織は1件も名指しされていない**（出典4。本記録の確認）〈重要〉—— **件数・地域・業種も公表されていない。** **CISA の KEV は悪用の事実を認定するが、被害の規模は示さない。**</div></li><li><span class=ui>攻撃者の帰属</span><span class="b rsn">公表されていない</span><div class=sm>**既知の攻撃者・集団への帰属は行われていない**（出典4。事実）〈重要〉—— **Havoc は公開されている C2 フレームワークであり、 使用者が限定されない**（本記録の整理）—— **「改変された Havoc の Demon」という記述は、 手口の特徴であって帰属の根拠にはならない。**</div></li><li><span class=ui>第3段（DLL の展開）で何が行われたか</span><span class="b rsn">調査中</span><div class=sm>**Unit 42 の記述は「第3段の DLL の展開を準備した」までである** （出典4。原文英語）〈重要〉—— **実際に展開された DLL の内容・目的は公表されていない。** **配置に使われたホストには、 ドライバの投下器（`80.exe`）と隠された GodPotato の道具も 置かれていたと伝えられている（出典4）—— **権限昇格の準備とみられるが、 本記録はその用途を断定しない**（本記録の明示）。</div></li><li><span class=ui>ランサムウェアのキャンペーンでの使用</span><span class="b rsn">公表されていない</span><div class=sm>**CISA の KEV は「不明（Unknown）」と記載している** （出典2。本記録がカタログで確認）—— **使われていないという意味ではなく、確認されていないという意味である** （本記録の明示）。</div></li><li><span class=ui>日本国内での悪用・注意喚起</span><span class="b rsn">探索したが未発見</span><div class=sm>**本記録は2026年12月12日時点で、 国内の公的機関による注意喚起を確認できていない**（本記録の確認）—— **「存在しない」ではなく「本記録が見つけられなかった」である。**</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Vite（vitejs オープンソースプロジェクト）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Unit 42（Palo Alto Networks）</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CISA（米国サイバーセキュリティ・インフラセキュリティ庁）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVSS 基本値（CVSS 4.0）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9.1<span class=fu>点</span></div><div class=fa>2026年11月10日 時点</div><div class=fn>**アドバイザリの記載値である**（出典1。本記録が取得して確認）〈重要〉—— **評価ベクタは `CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N`。** **`AT:P`（攻撃の前提条件あり）が入っているのは、 開発サーバがネットワークに公開されている必要があるためとみられる （本記録の読み）。** **深刻度の区分は Critical。**</div></div><div class=fig><div class=fh><span class=fl>アドバイザリの公開から KEV 追加までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>31<span class=fu>日</span></div><div class=fa>2026年12月12日 時点</div><div class=fn>**2026年11月10日（T1）から12月11日（T4）までを本記録が数えた値である** （本記録の算出）〈重要〉—— **この間に修正版は5系統すべて公開されていた。** **「修正が出ていた期間」と「悪用が始まるまでの期間」は別である** （本記録の明示）—— **悪用の開始時期は公表されていない〈未確定1〉。**</div></div><div class=fig><div class=fh><span class=fl>KEV 追加から連邦機関の対応期限までの日数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>3<span class=fu>日</span></div><div class=fa>2026年12月11日 時点</div><div class=fn>**2026年12月11日の追加に対し、期限は12月14日である** （出典2。本記録がカタログで確認）〈重要〉—— **KEV の期限は通常3週間程度が多く、3日は短い。** **併せて「フォレンジックの初動」の対象に指定されている （BOD 26-04 に基づく追加の要求）。** **これは「もう侵入されている前提で調べよ」という指定である**（本記録の読み）。</div></div><div class=fig><div class=fh><span class=fl>影響する版の系統数（npm パッケージ vite）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>5<span class=fu>件</span></div><div class=fa>2026年11月10日 時点</div><div class=fn>**アドバイザリが挙げる影響範囲は5つの区間である** （出典1。本記録が取得して確認）〈重要〉—— **`&gt;=4.0.0,&lt;=6.4.5` / `&gt;=7.0.0,&lt;=7.3.7` / `&gt;=8.0.0,&lt;=8.1.6` / `&gt;=8.2.0,&lt;=8.2.4` / `&gt;=8.3.0,&lt;=8.3.6`。 別パッケージ vite-plus は `&lt;=1.5.0`。** **4系から8系までが対象であり、 「古い版だけの問題」ではない**（本記録の整理）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**この脆弱性の要点は「開発サーバが本番と同じ危険度を持っていた」ことである** （本記録の評価）〈重要〉—— **要求から取り出した文字列を、生成するコードへエスケープせずに埋め込んでいたため、 HTTP 要求1本で Node.js のプロセス内にコードを置けた。** **影響の条件は「ネットワークへの公開」だけで、 認証も利用者の操作も要らない**（出典1・5）。 **悪用の側の特徴は、配置に OS 標準の実行ファイルを使い、 次段を「電池のデータ表」に見せかけて隠し、 C2 通信を Kubernetes の API 呼び出しに似せた点である**（出典4）〈重要〉—— **いずれも、開発環境・コンテナ環境で日常的に見える通信や 実行ファイルに紛れることを狙っている**（本記録の読み）。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class=srcs>[1] [5]</span></div><div>**インターネットに面した Vite の開発サーバへ HTTP 要求を送る** （出典1・5。事実）〈重要〉—— **`/@id/` 配下に細工した識別子を置くと、 解決器が作る仮想モジュール （`__vite-browser-external:` / `__vite-optional-peer-dep:`）の 生成コード中の文字列・テンプレートリテラルを閉じられ、 攻撃者の文字列がそのまま実行されるコードになる（出典5）。** **結果は2つ**（出典5）—— **①注入した import により、 本来の公開範囲の外にあるファイルがモジュールの一覧と 許可リストへ入り、後続の `/@fs/` 要求で読み出せる。 ②Vite が `new Worker` や `import.meta.glob` の処理のために モジュールのコードを評価するため、 注入したコードから Node.js のプロセスへ到達できる。** **認証は不要で、利用者の操作も要らない（出典1）。**</div></li><li><div class=stg><span class="b stage">2. 実行</span><span class=srcs>[4]</span></div><div>**OS 標準の実行ファイルを使って次段を取得・実行する** （出典4。Unit 42 の観測）〈重要〉—— **「悪用の成功は、OS 標準の実行ファイルを用いた ペイロードの配置につながった」（原文英語）。** **使われたのは `curl.exe`・PowerShell・`certutil.exe` で、 取得されたのは `cellbudget.exe`。** **宿主の確認（ホストのチェック）を経てから配置が行われる。** **`echo ALIVE` の疎通確認も指標として挙げられている。**</div></li><li><div class=stg><span class="b stage">3. 検知回避</span><span class=srcs>[4]</span></div><div>**`cellbudget.exe` は「CellBudget」v1.6.2 を装った Rust 製の読み込み器で、 電池のデータ表を装った領域に暗号化した次段のシェルコードを隠す** （出典4。Unit 42 の解析）〈重要〉—— **鍵の導出に Blake2b と Argon2 を使い、 Blowfish-OFB で復号して、メモリ上で実行する。** **ディスクに次段を書かない形である。** **報道の見出しは「電池の化学データ（battery chemistry data）」と表現しており、 技術解説では「電池のデータ表（battery data tables）」である〈差異2〉。**</div></li><li><div class=stg><span class="b stage">4. C2通信</span><span class=srcs>[4]</span></div><div>**第2段は改変された Havoc の Demon implant で、 C2 を確立し、第3段の DLL の展開を準備する**（出典4。原文英語）〈重要〉—— **C2 通信は Kubernetes の API 呼び出し（`/api/v1/pods`）に見せかけ、 `dllhost.exe` への process hollowing を用意する。** **配置用のホストには、ドライバの投下器（`80.exe`）と 隠された GodPotato の道具も置かれていた。** **Havoc は公開されている C2 フレームワークであり、 使用者は限定されない**（本記録の整理）—— **帰属は公表されていない〈未確定3〉。**</div></li><li><div class=stg><span class="b stage">5. 影響（暗号化・破壊・改ざん）</span><span class=srcs>[1] [2] [4] [5]</span></div><div>**公表された範囲では、第3段の DLL の展開は「準備した」までである** （出典4。本記録の整理）〈重要〉—— **実際に展開された DLL の内容・目的は公表されていない〈未確定4〉。** **影響の重さは、脆弱性の性質から読める**（出典1・5。本記録の評価）—— **開発サーバのプロセスは、 ソースコード・環境変数・資格情報・ プロジェクト外のファイル（`/@fs/` 経由）へ到達できる。** **CISA が「フォレンジックの初動」の対象に指定したことは、 「侵入されている前提で調べよ」という要求である（出典2。本記録の読み）。**</div></li></ol></div>
+<section id="s5"><h2>HTTP 要求1本で開発サーバのプロセスにコードが置けた——原因はエスケープ漏れ<span class="b slot">原因・手口</span><span class=srcs>出典 [1] [5]</span></h2><p><strong>アドバイザリの記述は短い</strong>（出典1。本記録が取得して確認）〈重要〉—— <strong>「開発サーバへ HTTP 要求を送ることで、任意のコード実行が可能だった」（原文英語）。</strong></p>
+<p><strong>仕組み</strong>（出典5。技術解説）——<br />
+- <strong>Vite の解決器は、要求から取り出したモジュール識別子を仮想モジュール（<code>__vite-browser-external:</code> / <code>__vite-optional-peer-dep:</code>）の生成コードへ埋め込む</strong></p>
+<ul>
+<li>
+<p><strong>その際のエスケープ処理が無いため、<code>/@id/</code> 配下に細工した識別子を置くと、生成コード中の文字列やテンプレートリテラルを閉じられる</strong></p>
+</li>
+<li>
+<p><strong>閉じた先に書いた文字列は、Vite が信頼するコードとして扱われる</strong></p>
+</li>
+</ul>
+<p><strong>そこから2つの結果が出る</strong>（出典5）〈重要〉——<br />
+- <strong>①注入した import により、公開範囲の外のファイルがモジュールの一覧と許可リストに入り、後続の <code>/@fs/</code> 要求で読み出せる（<code>server.fs</code> の制限の回避）</strong></p>
+<ul>
+<li><strong>②Vite は <code>new Worker</code> や <code>import.meta.glob</code> の処理のためにモジュールのコードを評価するため、注入したコードから Node.js のプロセスへ到達できる</strong></li>
+</ul>
+<p><strong>影響する版と修正版</strong>（出典1）——<br />
+- <strong>影響：vite <code>&gt;=4.0.0,&lt;=6.4.5</code> / <code>&gt;=7.0.0,&lt;=7.3.7</code> / <code>&gt;=8.0.0,&lt;=8.1.6</code> / <code>&gt;=8.2.0,&lt;=8.2.4</code> / <code>&gt;=8.3.0,&lt;=8.3.6</code>、vite-plus <code>&lt;=1.5.0</code></strong></p>
+<ul>
+<li><strong>修正：vite 6.4.6 / 7.3.8 / 8.1.7 / 8.2.5 / 8.3.7、vite-plus 1.5.1</strong></li>
+<li><strong>Vite 8 系では脆弱なコードが Rolldown のバイナリ側にも存在するため、修正版は Rolldown 1.2.17 / 1.1.7 に依存する（出典5）</strong></li>
+</ul>
+<p><strong>影響の条件</strong>（出典1・5）〈重要〉—— <strong>開発サーバを明示的にネットワークへ公開している場合に限られる （<code>--host</code> または <code>server.host</code> の指定）。</strong> <strong>Vite は既定で localhost に束縛される。</strong> <strong><code>vite build</code> で作った本番の成果物と <code>vite preview</code> は影響を受けない。</strong> <strong>コンテナのポート公開の設定で意図せず公開される場合がある（出典5）。</strong></p></section>
+<section id="s6"><h2>悪用は12月10日に公表された——配置は OS 標準の道具、次段は「電池データ」の中<span class="b slot">原因・手口</span><span class=srcs>出典 [3] [4]</span></h2><p><strong>Unit 42 の観測</strong>（出典3・4。2026年12月10日。原文英語）〈重要〉——<br />
+- <strong>「インターネットに面した脆弱な ViteJS の開発サーバにおいて、CVE-2026-140097 の実際の悪用を観測した」</strong></p>
+<ul>
+<li>
+<p><strong>「悪用の成功は、OS 標準の実行ファイルを用いたペイロードの配置につながった」</strong></p>
+</li>
+<li>
+<p><strong>「第2段の、改変された Havoc の Demon implant が C2 を確立し、第3段の DLL の展開を準備した」</strong></p>
+</li>
+</ul>
+<p><strong>連鎖</strong>（出典4）——<br />
+- <strong>宿主の確認の後、<code>curl.exe</code>・PowerShell・<code>certutil.exe</code> で<code>cellbudget.exe</code> を取得して実行</strong></p>
+<ul>
+<li>
+<p><strong><code>cellbudget.exe</code> は「CellBudget」v1.6.2 を装った Rust 製の読み込み器。電池のデータ表を装った領域に暗号化した次段のシェルコードを隠す</strong></p>
+</li>
+<li>
+<p><strong>鍵の導出に Blake2b と Argon2、復号に Blowfish-OFB。次段はメモリ上で実行される（ディスクに書かない）</strong></p>
+</li>
+<li>
+<p><strong>第2段は改変された Havoc の Demon。C2 通信を Kubernetes の API 呼び出し（<code>/api/v1/pods</code>）に見せかけ、<code>dllhost.exe</code> への process hollowing を準備</strong></p>
+</li>
+<li>
+<p><strong>配置用のホストには、ドライバの投下器（<code>80.exe</code>）と隠された GodPotato の道具も置かれていた</strong></p>
+</li>
+</ul>
+<p><strong>公表された指標</strong>（出典4）—— <strong>攻撃者側の IP <code>185.189.160[.]75</code>、 配置用ホスト <code>167.254.242[.]39</code>、 C2 <code>verify.windows-upgrade[.]app</code>、 <code>cellbudget.exe</code> の SHA-256 <code>ed8381e7d14b8df61dc73133c030d1cce3e51c867853f192792cf5f1518516f0</code>、 <code>echo ALIVE</code> の疎通確認。</strong></p>
+<p><strong>本記録の評価</strong>〈重要〉—— <strong>隠し方の選び方が、置かれる場所（開発環境・コンテナ環境）に合わせられている。</strong> <strong>①配置に使うのは開発端末に必ずある実行ファイル。 ②次段は業務データ（電池の計測値）に見える形で埋める。 ③C2 はコンテナ基盤の API 呼び出しに似せる。</strong> <strong>いずれも「その環境で自然に見えるもの」を選んでいる。</strong> <strong>なお、帰属は公表されていない</strong>〈未確定3〉—— <strong>Havoc は公開されたフレームワークであり、 使用者を絞る材料にはならない。</strong></p></section>
+<section id="s7"><h2>CISA は追加から3日の期限を付け、「フォレンジックの初動」の対象にした<span class="b slot">当局対応</span><span class=srcs>出典 [2]</span></h2><p><strong>本記録が CISA のカタログ（JSON）を直接取得して確認した内容</strong> （出典2。2026年12月12日）〈重要〉——<br />
+- <strong>追加日：2026年12月11日（カタログの版 2026.12.11・収録1,826件）</strong><br />
+- <strong>名称：「Vite Improper Encoding or Escaping of Output Vulnerability」</strong><br />
+- <strong>連邦機関の対応期限：2026年12月14日（追加から3日）</strong><br />
+- <strong>フォレンジックの初動（forensic triage）の対象：該当</strong><br />
+- <strong>ランサムウェアのキャンペーンでの使用：不明</strong><br />
+- <strong>CWE-116</strong></p>
+<p><strong>記載された要求</strong>（出典2。原文英語の要旨）—— <strong>ベンダーの指示に従って緩和策を適用し、 BOD 26-04（リスクに基づくセキュリティ更新の優先順位付け）と 「フォレンジックの初動の要求」に従うこと。 クラウドサービスについては該当する指針に従い、 緩和策が無い場合は製品の使用を中止すること。 各資産のインターネットへの露出を評価する責任は利用者側にある。</strong></p>
+<p><strong>注記</strong>（出典2）〈重要〉—— <strong>「この脆弱性は、さまざまな製品で使われる オープンソースの部品・第三者ライブラリ・プロトコル・ 独自実装に影響する可能性がある」。</strong></p>
+<p><strong>本記録の評価</strong>〈重要〉—— <strong>期限3日は短い。</strong> <strong>さらに「フォレンジックの初動」の指定は、 「パッチを当てる」では終わらせないという要求である （既に侵入されている前提で痕跡を調べる）。</strong> <strong>日本の組織に法的な拘束は無いが、 判断の目安としては読める</strong>（本記録の整理）—— <strong>開発サーバを公開していた期間があるなら、 更新だけでなく資格情報の更新とログの保全まで必要になる。</strong></p></section>
+<section id="s8"><h2>「悪用は報告されていない」と書かれた資料がある——読む時点を確かめる<span class="b slot">未確定事項</span><span class=srcs>出典 [2] [3] [4] [5]</span></h2><p><strong>資料の時点の違いが、正反対の記述になっている</strong>（本記録の整理）〈重要〉——<br />
+- <strong>技術解説（出典5）は「実際の悪用は報告されていない」「CISA の KEV にも入っていない」と記す（確認時点は2026年12月1日・別途12月10日の確認の記述もある）</strong></p>
+<ul>
+<li><strong>Unit 42 は2026年12月10日に悪用の観測を公表（出典3・4）</strong></li>
+<li><strong>CISA は2026年12月11日に KEV へ追加（出典2）</strong></li>
+</ul>
+<p><strong>これは資料間の矛盾ではなく、時点の違いである</strong>（本記録の判断）〈重要〉—— <strong>脆弱性の情報は、同じ URL のまま内容が更新される。</strong> <strong>出典5のページは12月12日に KEV への追加を追記している。</strong></p>
+<p><strong>本記録の評価</strong>〈重要〉—— <strong>「悪用は確認されていない」という記述は、 書かれた時点の状態であって性質ではない。</strong> <strong>本件は、アドバイザリの公開（11月10日）から31日後に 悪用が公表されている。</strong> <strong>公開された開発サーバを持つ組織にとって、 この31日は「猶予があった期間」ではなく 「悪用が始まっていたかもしれない期間」である</strong>（本記録の整理）—— <strong>悪用の開始時期は公表されていない〈未確定1〉。</strong></p>
+<p><strong>確定していないこと</strong>——<br />
+- <strong>悪用がいつから始まったか〈未確定1〉</strong><br />
+- <strong>被害組織・件数・地域・業種〈未確定2〉</strong><br />
+- <strong>攻撃者の帰属〈未確定3〉</strong><br />
+- <strong>第3段の DLL で何が行われたか〈未確定4〉</strong></p></section>
+<div class="blk " id="s9"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年11月10日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**Vite が GHSA-p4f5-76q4-ffq7 を公開し、 CVE-2026-140097 として5系統の修正版を出した** （出典1。本記録がアドバイザリを取得して確認。事実）〈重要〉—— **「開発サーバへ HTTP 要求を送ることで、任意のコード実行が可能だった」（原文英語）。** **CVSS 4.0 で 9.1（Critical）、CWE-116。**</td></tr><tr><td class="sm nowrap tw">2026年12月1日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**第三者の技術解説は、この時点で「実際の悪用は報告されていない」としていた** （出典5。事実）〈重要〉—— **同資料は、CISA の KEV にも入っていないと記している（確認時点は2026年12月1日・ 別途12月10日の確認の記述もある）。** **悪用の公表（T3）より前の時点の記述であり、資料間の矛盾ではない**（本記録の整理）。</td></tr><tr><td class="sm nowrap tw">2026年12月10日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**Unit 42 が実際の悪用の観測を公表した**（出典3・4。事実）〈重要〉—— **「インターネットに面した脆弱な ViteJS の開発サーバにおいて、 CVE-2026-140097 の実際の悪用を観測した」（原文英語）。** **攻撃の連鎖（OS 標準の実行ファイルによる配置 → Rust 製の読み込み器 `cellbudget.exe` → 改変された Havoc Demon → `dllhost.exe` への process hollowing）と 指標が示された。** **悪用がいつから始まっていたかは公表されていない〈未確定1〉。**</td></tr><tr><td class="sm nowrap tw">2026年12月11日 20:18 UTC</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**CISA が CVE-2026-140097 を KEV（悪用が確認された脆弱性の一覧）へ追加した** （出典2。本記録がカタログを取得して確認。事実）〈重要〉—— **カタログの版は 2026.12.11（収録1,826件）。** **名称は「Vite Improper Encoding or Escaping of Output Vulnerability」、 連邦機関の対応期限は2026年12月14日、 「フォレンジックの初動」の対象に指定。** **ランサムウェアでの使用の有無は「不明」。**</td></tr><tr><td class="sm nowrap tw">2026年12月11日 16:41 UTC</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**報道が悪用を広く伝えた**（出典6。事実）—— **The Hacker News が「攻撃者が Vite の重大な欠陥を悪用し、 電池の化学データに隠したシェルコードで Havoc を展開」と報じた。** **本記録は本文を取得できなかった（Cloudflare の遮断）ため、 収集済みの記事ファイルの冒頭部分と出典4で内容を確認している。**</td></tr><tr><td class="sm nowrap tw">2026年12月12日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録が一次資料を確認した**（出典1・2。本記録の観測）〈重要〉—— **①GitHub Security Advisory（GHSA-p4f5-76q4-ffq7）で CVE 番号・CVSS・CWE・影響する版・修正版・公開日を確認。 ②CISA の KEV のカタログ（JSON）を取得し、 追加日（2026年12月11日）・期限（12月14日）・ フォレンジックの初動の指定・注記の内容を確認。 ③Unit 42 の公開記事の一覧を調べたが、 本件の記事は見つけられなかった（最新は12月11日の別の CVE に関する記事）。**</td></tr></tbody></table></div></div>
+<div id="s10"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">参照先が変更された</span><span class=ui>悪用の有無に関する記述</span><div class=sm>**技術解説（出典5）は2026年12月1日時点で 「実際の悪用は報告されていない」「CISA の KEV にも入っていない」と 記していたが、12月10日に Unit 42 が悪用を公表し、 12月11日に KEV へ追加された**（本記録の整理）〈重要〉—— **出典5のページは12月12日に KEV への追加を追記している。** **これは資料間の矛盾ではなく、時点の違いである**（本記録の判断）—— **脆弱性の情報は同じ URL のまま更新されるため、 「悪用は確認されていない」という記述は、 書かれた時点の状態として読む必要がある。**</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>次段のシェルコードを隠した場所の呼び方</span><div class=sm>**報道の見出しは「電池の化学データ（battery chemistry data）」、 技術解説は「電池のデータ表（battery data tables）」である** （出典4・6。本記録の確認）〈重要〉—— **出典4は「この記事は『電池の化学』と書いていないため、 その表現は本ページでは裏付けられない」と注記している。** **本記録は、Unit 42 の原文を取得できていないため、 どちらが原文の表現かを確認できていない〈差異3〉—— **本文では「電池のデータ表を装った領域」という表現を用いた。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>Unit 42 の脅威概況の原文</span><div class=sm>**本記録は Unit 42 の発信（出典3）そのものを取得できていない** （本記録の明示）〈重要〉—— **X への投稿は取得できず（HTTP 402）、 Unit 42 の公開記事の一覧（2026年12月12日時点）にも 本件の記事は見当たらなかった。** **攻撃の連鎖・指標・引用は、 いずれも出典4が伝えた内容に依拠している。** **本記録が直接確認したのは、 公式のアドバイザリ（出典1）と CISA の KEV のカタログ（出典2）、 技術解説（出典5）である。** **「存在しない」ではなく「本記録が原文を参照できていない」である。**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>被害の実態</span><div class=sm>**悪用が公表された一方、被害組織・件数・地域・業種、 第3段の DLL の内容は公表されていない** （出典3・4。本記録の確認）〈重要〉—— **CISA の KEV は悪用の事実を認定するが、被害の規模は示さない（出典2）。** **本記録は、影響の重さを脆弱性の性質から述べるにとどめ、 被害の規模を推測しない**（本記録の明示）。</div></li><li><span class="b dk">本記録による推定</span><span class=ui>本記録が事案タイプを「脆弱性」とし、従に「脅威・攻撃キャンペーン」を置いたこと</span><div class=sm>**本記録は主の型を脆弱性（`vulnerability`）とした**（本記録の判断）〈重要〉—— **理由は、①公表の中心が脆弱性とその悪用の事実であり、 ②被害組織が1件も特定されていないためである。** **一方、Unit 42 が観測したのは一連の攻撃活動であるため、 従の性格に攻撃キャンペーンを置いた。** **「特定の攻撃集団のキャンペーン」という意味ではない**（本記録の明示）—— **帰属は公表されていない〈未確定3〉。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s11"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>HTTP 要求1本から Havoc まで——公開された開発サーバが入口になる</div><div class=svgwrap><svg viewBox="0 0 2018 238" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,119.0 C193.0,119.0 193.0,119.0 220,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,119.0 C397.0,119.0 397.0,119.0 424,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,119.0 C601.0,119.0 601.0,80.0 628,80.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,119.0 C601.0,119.0 601.0,158.0 628,158.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,158.0 C805.0,158.0 805.0,80.0 832,80.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,80.0 C907.0,80.0 907.0,158.0 832,158.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,158.0 C1009.0,158.0 1009.0,80.0 1036,80.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,80.0 C1111.0,80.0 1111.0,158.0 1036,158.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,158.0 C1213.0,158.0 1213.0,80.0 1240,80.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,80.0 C1315.0,80.0 1315.0,158.0 1240,158.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,80.0 C1417.0,80.0 1417.0,87.0 1444,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1594,87.0 C1519.0,87.0 1519.0,158.0 1444,158.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,80.0 C1213.0,80.0 1213.0,119.0 1648,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,158.0 C1213.0,158.0 1213.0,119.0 1648,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M2002,48.0 C1213.0,48.0 1213.0,119.0 424,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M2002,119.0 C1111.0,119.0 1111.0,119.0 220,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M2002,190.0 C1111.0,190.0 1111.0,119.0 220,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="87.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="109.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（帰属は未公表・I</text><text x="91.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">P 185.189.16</text><text x="91.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">0[.]75）</text><rect x="220" y="87.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="295.0" y="109.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ネットワークへ公開された</text><text x="295.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">開発サーバ（--host</text><text x="295.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> / server.h…</text><rect x="424" y="87.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="109.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CVE-2026-140</text><text x="499.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">097（仮想モジュールへ</text><text x="499.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">の埋め込みでエスケープ…</text><rect x="628" y="48.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="70.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公開範囲外のファイルの読</text><text x="703.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">み出し（/@fs/ 経由</text><text x="703.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="628" y="126.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="148.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Node.js プロセス</text><text x="703.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">でのコード実行（new </text><text x="703.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Worker / im…</text><rect x="832" y="48.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="70.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">OS 標準の実行ファイル</text><text x="907.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">による配置（curl.e</text><text x="907.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">xe / PowerS…</text><rect x="832" y="126.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="907.0" y="148.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">配置用ホスト 167.2</text><text x="907.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">54.242[.]39（</text><text x="907.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">80.exe・GodP…</text><rect x="1036" y="48.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1111.0" y="70.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">cellbudget.e</text><text x="1111.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">xe（CellBudge</text><text x="1111.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">t v1.6.2 を装…</text><rect x="1036" y="126.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="148.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">電池のデータ表を装った領</text><text x="1111.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">域に隠した次段（Blak</text><text x="1111.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">e2b / Argon…</text><rect x="1240" y="48.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1315.0" y="70.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">改変された Havoc </text><text x="1315.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Demon（メモリ上で実</text><text x="1315.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">行）</text><rect x="1240" y="126.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1315.0" y="148.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">C2 verify.wi</text><text x="1315.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ndows-upgrad</text><text x="1315.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">e[.]app（/ap…</text><rect x="1444" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1519.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">dllhost.exe </text><text x="1519.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">への process h</text><text x="1519.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ollowing（準備）</text><rect x="1444" y="133.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1519.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">第3段の DLL（内容は</text><text x="1519.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">未公表）</text><rect x="1648" y="94.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1723.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ソースコード・環境変数・</text><text x="1723.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">資格情報</text><rect x="1852" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1927.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正版 6.4.6 / </text><text x="1927.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">7.3.8 / 8.1.</text><text x="1927.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">7 / 8.2.5 /…</text><rect x="1852" y="94.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1927.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">localhost へ束</text><text x="1927.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">縛し直す（公開をやめる）</text><rect x="1852" y="158.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="1927.0" y="180.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CISA KEV 収載（</text><text x="1927.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2026-12-11・期</text><text x="1927.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">限 12-14・フォレ…</text></svg></div><div class=fn>**左が攻撃者、中央が脆弱性の位置と悪用の段階、右が到達先と対策である** （出典1・2・4・5。構造の整理は本記録）。 **太い線が Unit 42 が観測した経路、 破線が対策（修正版への更新と公開の停止）を示す。** **点線の枠（第3段の DLL）は「準備された」までで、 内容は公表されていない。**</div></div></div>
+<div class="blk " id="s12"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ログに手がかりは残る**（出典5。本記録の整理）〈重要〉—— **`__vite-browser-external` または `__vite-optional-peer-dep` への要求で、 末尾に `%22`・`%60`・`%3B`・`%0A` のような符号化文字を含むもの。 また、一度拒否された後に成功する プロジェクト外のパスへの `/@fs/` 要求。** **ただし、開発サーバのアクセスログを 収集・監視している組織は少ない**（本記録の評価）—— **出典5自身も「これらは手がかりであって証拠ではない」と注記している。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**開発サーバをネットワークへ公開しない （`--host` を外し、`server.host` を既定のまま localhost に戻す）**<span class=sm>　**アドバイザリが示す条件そのものである**（出典1）〈重要〉—— **Vite は既定で localhost に束縛される。 公開は明示的な指定か、 コンテナのポート公開の設定で起こる（出典5）。**</span></div><div class=ctl><span class="b eff">侵入を防げた</span>**修正版へ更新する（6.4.6 / 7.3.8 / 8.1.7 / 8.2.5 / 8.3.7、 vite-plus は 1.5.1）**<span class=sm>　**Vite 8 系では脆弱なコードが Rolldown のバイナリ側にもあるため、 修正版の依存（Rolldown 1.2.17 / 1.1.7）まで含めて更新する必要がある** （出典5）〈重要〉。</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">検知した</span><div class=sm>**Unit 42 が観測・公表している**（出典4）〈重要〉—— **検知の手がかりは、Node.js のプロセスが `curl.exe` / PowerShell / `certutil.exe` を起動する親子関係である （本記録の整理）。** **開発端末・CI では、これらの実行ファイルの使用自体が 日常的に起こるため、親プロセスを見ないと分離できない。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>**開発サーバのプロセスからの子プロセス生成を監視・制限する**<span class=sm>　**本記録の評価**〈重要〉—— **`node` が `certutil.exe` を起動する組み合わせは、 正常な開発作業では通常現れない。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>**開発サーバを動かす環境の外向き通信を許可制にする**<span class=sm>　**本記録の評価**—— **取得先（配置用のホスト）への接続を止められれば、 次段に進めない。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">検知回避</span></td><td><span class="b do">公表されていない</span><div class=sm>**この段での検知の可否について、公表資料は触れていない** （本記録の確認）〈重要〉—— **メモリ上での復号・実行は、 ファイルの検査では捉えられない**（本記録の評価）—— **実行ファイルのハッシュ （`ed8381e7d14b8df61dc73133c030d1cce3e51c867853f192792cf5f1518516f0`）は 公表されているため、配置の段では照合できる。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>**公表されたハッシュと配置用ホストの IP を照合・遮断する**<span class=sm>　**指標は公表されている**（出典4）—— **攻撃者側の IP `185.189.160[.]75`、 配置用ホスト `167.254.242[.]39`、 C2 `verify.windows-upgrade[.]app`。** **ただし指標は変わる**（本記録の明示）—— **遮断は時間を稼ぐ措置であり、対策の本体は公開をやめることである。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">C2通信</span></td><td><span class="b do">検知した</span><div class=sm>**C2 のホスト名が公表されている**（出典4）〈重要〉—— **一方、通信の見せかけ方（Kubernetes の API への要求）は、 コンテナ基盤を使う環境では紛れやすい**（本記録の評価）—— **宛先が自社のクラスタ外である点が手がかりになる。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>**開発・ビルド環境からの外向き通信を宛先ごとに許可制にし、 Kubernetes の API への要求が自社クラスタ内に限られているか確認する**<span class=sm>　**本記録の評価**—— **公表資料に対応する記述はない。**</span></div><div class=ctl><span class="b eff">検知できた</span>**`dllhost.exe` の異常な生成・注入を検知する（EDR の規則）**<span class=sm>　**本記録の評価**—— **process hollowing は一般的な手口であり、 既存の検知規則が流用できる場合がある。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">公表されていない</span><div class=sm>**被害の内容が公表されていないため、 この段での検知について評価できる材料がない**（本記録の明示）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**開発環境に本番の資格情報を置かない （環境変数・`.env`・クラウドの認証情報）**<span class=sm>　**本記録の評価**〈重要〉—— **開発サーバのプロセスが読めるものが、 そのまま攻撃者の取り分になる。**</span></div><div class=ctl><span class="b eff">復旧を早められた</span>**公開されていた期間があるなら、 資格情報の更新とログの保全を行う**<span class=sm>　**CISA の指定（フォレンジックの初動）と整合する** （出典2。本記録の整理）。</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s13"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class="absent">対応の巧拙を評価できる材料が公表資料から得られていません。</div></div>
+<div id="s14"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**開発環境を「本番ではないから後回し」の対象から外す**</div><div class=lw>**本件で狙われたのは開発サーバである**（出典1・4。事実）〈重要〉—— **開発サーバのプロセスは、ソースコード・環境変数・ 資格情報・プロジェクト外のファイルへ到達できる。** **CISA は追加から3日の期限を付け、 「フォレンジックの初動」の対象にも指定した（出典2）。**</div><div class=la><b>取るべき行動</b> **①脆弱性管理の対象資産に開発端末・開発サーバ・CI の実行環境を含める。 ②開発環境に本番の資格情報を置かない方針を明文化する。 ③開発環境の侵害を前提とした手順（資格情報の更新・ログの保全）を インシデント対応計画に入れる。**</div></li><li><div class=lp>**「悪用は確認されていない」を据え置きの根拠にしない**</div><div class=lw>**アドバイザリの公開（2026年11月10日）から31日後に悪用が公表された** （本記録の算出・出典1・3）〈重要〉—— **12月1日時点の技術解説は「実際の悪用は報告されていない」と 記していた（出典5）。** **悪用がいつ始まったかは公表されていない〈未確定1〉—— **「報告されていない期間」は「安全だった期間」ではない。**</div><div class=la><b>取るべき行動</b> **CVSS 9 以上かつ認証不要・遠隔から到達可能な脆弱性については、 悪用の報告の有無に関わらず適用期限を定める運用にする。 「悪用の報告が出たら急ぐ」という運用では、 本件のように数日しか猶予がない。**</div></li><li><div class=lp>**公開範囲（どのサービスがインターネットから到達できるか）を、 設定ではなく実測で把握する**</div><div class=lw>**本件の影響条件は「開発サーバをネットワークへ公開していること」だけである** （出典1）〈重要〉—— **公開は明示的な指定（`--host`）に限らず、 コンテナのポート公開の設定でも起こる（出典5）。** **CISA も「各資産のインターネットへの露出を評価する責任は 利用者側にある」と記している（出典2。原文英語）。**</div><div class=la><b>取るべき行動</b> **①自組織の IP 範囲とクラウドのアカウントに対して 外部からの到達性を定期的に走査する。 ②開発用のポートが開いていないかを検査項目に入れる。 ③コンテナのポート公開の設定を審査の対象にする。**</div></li><li><div class=lp>**KEV の「フォレンジックの初動」の指定を、対応の分岐として扱う**</div><div class=lw>**本件は KEV への追加時に「フォレンジックの初動」の対象に指定された** （出典2。本記録がカタログで確認）〈重要〉—— **これは「パッチを当てる」では終わらせないという要求であり、 既に侵入されている前提で痕跡を調べることを求めている。**</div><div class=la><b>取るべき行動</b> **脆弱性対応の手順に、 「適用のみ」と「適用＋痕跡調査＋資格情報の更新」の 2つの経路を用意し、分岐の条件を定める （KEV 収載・露出の有無・悪用の公表）。 本件では、公開していた期間があれば後者を選ぶ。**</div></li></ul></div></div>
+<div id="s15"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**開発サーバを localhost に戻す（`--host` と `server.host` を点検する）**</div><div class=lw>**影響するのは、開発サーバを明示的にネットワークへ 公開している場合に限られる**（出典1。事実）〈重要〉—— **Vite は既定で localhost に束縛される。** **公開の原因は、`--host` の指定、`server.host` の設定、 コンテナのポート公開の設定である（出典5）。**</div><div class=la><b>取るべき行動</b> **①`package.json` のスクリプトと `vite.config.*` を検索して `--host` / `server.host` を洗い出す。 ②必要な場合は `127.0.0.1` に束縛し、 遠隔からの利用は SSH の転送や VPN 経由にする。 ③`docker-compose` のポート公開を `127.0.0.1:` 付きに直す。**</div></li><li><div class=lp>**修正版へ更新する際、Vite 8 系では Rolldown の版も確認する**</div><div class=lw>**Vite 8 系では脆弱なコードが Rolldown のバイナリ側にも存在する** （出典5）〈重要〉—— **修正版 8.3.7 / 8.2.5 は Rolldown 1.2.17、 8.1.7 は Rolldown 1.1.7 に依存する。**</div><div class=la><b>取るべき行動</b> **①`vite` を 6.4.6 / 7.3.8 / 8.1.7 / 8.2.5 / 8.3.7 のいずれかへ、 `vite-plus` を 1.5.1 へ更新する。 ②ロックファイルで実際に解決された `rolldown` の版を確認する。 ③monorepo では複数の版が同居しがちなので、 依存ツリー全体（`npm ls vite`）を確認する。**</div></li><li><div class=lp>**公開していた期間があるなら、ログで悪用の痕跡を探す**</div><div class=lw>**検知の手がかりは公表されている**（出典4・5）〈重要〉—— **要求の側：`__vite-browser-external` または `__vite-optional-peer-dep` への要求で末尾に `%22`・`%60`・`%3B`・`%0A` を含むもの。 一度拒否された後に成功するプロジェクト外のパスへの `/@fs/` 要求。 実行の側：`node` の子として `curl.exe` / PowerShell / `certutil.exe` が起動する親子関係。**</div><div class=la><b>取るべき行動</b> **①開発サーバのアクセスログ（残っていれば）を上記の条件で検索する。 ②EDR で `node` を親とする疑わしい子プロセスを遡って調べる。 ③公表された指標（IP `185.189.160[.]75`・ `167.254.242[.]39`、C2 `verify.windows-upgrade[.]app`、 SHA-256 `ed8381e7...`）を照合する。 ④痕跡があれば、その端末で使っていた資格情報をすべて更新する。**</div></li><li><div class=lp>**開発環境の外向き通信を既定で許可しない**</div><div class=lw>**本件の連鎖は、外部からの取得（`cellbudget.exe`）と C2 通信に依存している**（出典4。事実）〈重要〉—— **C2 通信は Kubernetes の API 呼び出し（`/api/v1/pods`）に 見せかけられており、 コンテナ基盤を使う環境では宛先を見ないと分離できない**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **①開発・CI の実行環境からの外向き通信を宛先の許可制にする （パッケージレジストリ・自社のサービスに限る）。 ②Kubernetes の API への要求が自社クラスタ内に向いているかを確認する。 ③`certutil.exe` のような OS 標準の取得手段の使用を監視する。**</div></li><li><div class=lp>**開発環境の秘密情報を、侵害された前提で棚卸しする**</div><div class=lw>**この脆弱性は、プロジェクト外のファイルの読み出しと Node.js プロセスでのコード実行の両方を許す**（出典1・5。事実）〈重要〉—— **読めるものは、`.env`・クラウドの認証情報・SSH 鍵・ ブラウザのセッションに及び得る**（本記録の整理）。</div><div class=la><b>取るべき行動</b> **①開発端末に置いている長命の資格情報を洗い出し、 短命のもの（一時トークン・OIDC 連携）へ移す。 ②`.env` を含むファイルを開発サーバの提供範囲外へ移す。 ③本件で公開していた期間があれば、 該当端末の資格情報を更新する。**</div></li></ul></div></div>
+<div class="blk " id="s16"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **Vite（または vite-plus）を使っており、 版が修正版より前か （vite 4.0.0〜6.4.5 / 7.0.0〜7.3.7 / 8.0.0〜8.1.6 / 8.2.0〜8.2.4 / 8.3.0〜8.3.6、vite-plus 1.5.0 以前）**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **開発サーバをネットワークへ公開しているか （`--host`・`server.host`・コンテナのポート公開）**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **Vite 8 系を使っている場合、 依存している Rolldown の版が修正版（1.2.17 / 1.1.7）以降か**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> **開発端末・開発サーバに本番の資格情報や長命のトークンを置いていないか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **開発サーバのアクセスログを残しているか。 `node` の子プロセスを EDR で追えるか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> **脆弱性対応の手順に「適用のみ」と 「適用＋痕跡調査＋資格情報の更新」の分岐があるか**</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s17"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年11月10日 Vite（GitHub Security Advisory）</span> <a href="https://github.com/vitejs/vite/security/advisories/GHSA-p4f5-76q4-ffq7" target="_blank" rel="noreferrer noopener nofollow">Remote code execution using `__vite-browser-external` virtual module（GHSA-p4f5-76q4-ffq7 / CVE-2026-140097）</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**開発元による一次資料**（本記録が2026年12月12日に取得して確認）〈重要〉—— **確認した内容は、 ①CVE 番号 CVE-2026-140097、 ②CVSS 4.0 で 9.1（Critical）、ベクタ `CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N`、 ③CWE-116（出力のエンコード・エスケープの不備）、 ④影響する版（vite の5区間と vite-plus `&lt;=1.5.0`）、 ⑤修正版（6.4.6 / 7.3.8 / 8.1.7 / 8.2.5 / 8.3.7、vite-plus 1.5.1）、 ⑥公開日（2026年11月10日・公開者 sapphi-red）、 ⑦「開発サーバへ HTTP 要求を送ることで任意のコード実行が可能だった」、 ⑧影響は開発サーバをネットワークへ公開した場合に限られること、である。**）</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月11日 20:18 UTC（カタログの公開時刻） CISA（Known Exploited Vulnerabilities Catalog）</span> <a href="https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-140097 の KEV 収載（Vite Improper Encoding or Escaping of Output Vulnerability）</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**悪用の事実を当局が認定した一次資料** （本記録がカタログの JSON を直接取得して該当項目を確認）〈重要〉—— **確認した内容は、 ①追加日 2026年12月11日、 ②カタログの版 2026.12.11（収録1,826件）、 ③連邦機関の対応期限 2026年12月14日、 ④フォレンジックの初動の対象に該当、 ⑤ランサムウェアでの使用は「不明」、 ⑥CWE-116、 ⑦概要（「細工したモジュール識別子を通じて 認証なしの遠隔の攻撃者がコードを注入でき、 悪用が成功すると任意のコード実行に至る」。原文英語）、 ⑧注記（オープンソースの部品として さまざまな製品に影響し得る／参照先は GHSA と NVD）、である。**）</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月10日 Unit 42（Palo Alto Networks）</span> <a href="https://x.com/Unit42_Intel/status/2131166587918913958" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-140097 の実際の悪用に関する脅威概況（threat brief）</a> <span class="b kind">調査レポート</span><span class=sm>（**悪用を最初に公表した調査主体の発信**（本記録の整理）〈重要〉—— **本記録はこの投稿そのものを取得できていない（齟齬3）。** **引用した文面は出典4が伝えたものである （「インターネットに面した脆弱な ViteJS の開発サーバにおいて、 CVE-2026-140097 の実際の悪用を観測した」 「悪用の成功は、OS 標準の実行ファイルを用いた ペイロードの配置につながった」 「第2段の、改変された Havoc の Demon implant が C2 を確立し、 第3段の DLL の展開を準備した」。原文英語）。** **本記録は Unit 42 の公開記事の一覧も調べたが、 本件の記事を見つけられなかった（2026年12月12日時点）。**）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[5]</span> <span class=sm>2026年12月1日（2026年12月12日に追記） Ostorlab</span> <a href="https://blog.ostorlab.co/vite-dev-server-rce-cve-2026-140097.html" target="_blank" rel="noreferrer noopener nofollow">Vite Dev Server RCE on Network-Exposed Hosts (CVE-2026-140097)</a> <span class="b kind">記事</span><span class=sm>（**悪用の仕組みを具体的に解説した技術記事** （本記録が本文を取得して確認）〈重要〉—— **本記録が依拠した点は、 ①注入の仕組み（`/@id/` 配下の細工した識別子で 生成コードの文字列・テンプレートリテラルを閉じる）、 ②2つの結果（公開範囲外のファイルが許可リストへ入り `/@fs/` で読める／`new Worker` と `import.meta.glob` の評価を通じて Node.js のプロセスへ到達）、 ③影響する版と修正版、 ④Vite 8 系では Rolldown のバイナリ側にも脆弱なコードがあり、 修正版が Rolldown 1.2.17 / 1.1.7 に依存すること、 ⑤本番の成果物と `vite preview` は影響を受けないこと、 ⑥検知の手がかり（符号化文字を含む要求・ 一度拒否された後に成功する `/@fs/` 要求）と 「手がかりであって証拠ではない」という注記、 ⑦Docker のポート公開で意図せず公開され得ること、である。** **本記事は2026年12月1日時点で「実際の悪用は報告されていない」と 記していた（齟齬1）。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月11日（12月12日に追記） SecurityOnline.info</span> <a href="https://securityonline.info/cve-2026-140097-vite-dev-server-rce-exploited/" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-140097: Vite RCE Actively Exploited, Patch Now</a> <span class="b kind">記事</span><span class=sm>（**Unit 42 の発信を引用し、攻撃の連鎖と指標を整理した記事** （本記録が本文を取得して確認）〈重要〉—— **本記録が依拠した点は、 ①Unit 42 の3つの引用、 ②連鎖（宿主の確認 → `curl.exe` / PowerShell / `certutil.exe` で `cellbudget.exe` を取得 → Rust 製の読み込み器が 電池のデータ表に隠した次段を Blake2b・Argon2 と Blowfish-OFB で復号してメモリ上で実行 → 改変された Havoc Demon が Kubernetes の API（`/api/v1/pods`）を装って C2 → `dllhost.exe` への process hollowing を準備）、 ③配置用ホストにあったドライバの投下器（`80.exe`）と GodPotato、 ④指標（IP 2件・C2 のホスト名・`cellbudget.exe` の SHA-256・ `echo ALIVE`）、 ⑤Unit 42 の公表日（2026年12月10日）と KEV の追加日（12月11日）、 ⑥「電池のデータ表」という表現（報道の見出しの 「電池の化学データ」とは異なる）、である。**）</span></li><li><span class=rid>[6]</span> <span class=sm>2026年12月11日 16:41 UTC The Hacker News</span> <a href="https://thehackernews.com/2026/12/hackers-exploit-critical-vite-flaw-to.html" target="_blank" rel="noreferrer noopener nofollow">Hackers Exploit Critical Vite Flaw to Deploy Havoc via Shellcode Hidden in Battery Chemistry Data</a> <span class="b kind">記事</span><span class=sm>（**本件を広く伝えた報道**（本記録の確認）〈重要〉—— **本記録は本文を取得できなかった（Cloudflare の遮断・403）。** **確認できたのは、収集済みの記事ファイルの冒頭部分 （「Rust 製のシェルコード読み込み器で Havoc の C2 を展開」 「CVE-2026-140097（CVSS 9.1）は Vite の エスケープ不備の脆弱性」）だけである。** **見出しの「電池の化学データ（battery chemistry data）」という表現は、 技術解説の「電池のデータ表」と異なる〈差異2〉。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s18"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月12日</span> <span class="b rev">新規作成</span> **The Hacker News の報道（出典6・2026年12月11日）を起点に作成した** （本記録の整理）—— **一次資料として、①GitHub Security Advisory （GHSA-p4f5-76q4-ffq7）を取得し、 CVE 番号・CVSS 4.0 の値とベクタ・CWE-116・ 影響する版の5区間・修正版・公開日（2026年11月10日）・ 「開発サーバへ HTTP 要求を送ることで任意のコード実行が可能だった」という 記述を確認、 ②CISA の KEV のカタログ（JSON）を直接取得し、 追加日（2026年12月11日）・期限（12月14日）・ フォレンジックの初動の指定・ランサムウェアでの使用（不明）・ 注記を確認した。** **悪用の内容（連鎖・指標・引用）は、 Unit 42 の発信を伝えた記事（出典4）に依拠している—— **Unit 42 の原文（X への投稿・公開記事）には到達できず、 齟齬3に明示した。** **The Hacker News の本文も取得できなかった（403）ため、 収集済み記事の冒頭部分のみを確認した。** **技術的な仕組みと検知の手がかりは、 独立した技術解説（出典5）で裏を取った。 同記事が12月1日時点で「悪用は報告されていない」と 記していた点は、時点の違いとして齟齬1に残した。** **被害組織・件数・攻撃者の帰属・第3段の内容はいずれも公表されておらず、 未確定1〜4に残した。**</li></ul></div></div>
+<div class="blk " id="s19"><h3>タグ</h3><span class="b tag">Vite</span><span class="b tag">CVE-2026-140097</span><span class="b tag">開発サーバ</span><span class="b tag">Havoc</span><span class="b tag">C2</span><span class="b tag">Rust</span><span class="b tag">CISA KEV</span><span class="b tag">Unit 42</span><span class="b tag">エスケープ不備</span><span class="b tag">サプライチェーン</span><span class="b tag">process hollowing</span><span class="b tag">実際の悪用</span><span class="b tag">海外</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-12 14:53 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
