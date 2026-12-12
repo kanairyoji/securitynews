@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>orjson に未修正の RCE・JWT 偽造 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1629</span>orjson に未修正の RCE・JWT 偽造</h1>
+<header class="site-header">
+  <p class="subtitle">Trail of Bits と OpenAI は2026年12月10日、Python の高速 JSON ライブラリ **orjson に未修正の脆弱性が複数ある**と共同で公表した。 **直列化（dumps）側ではヒープ領域の境界外書き込みが起き、 逆直列化（loads）側ではキーのキャッシュの弱いハッシュを突いて 「JWT の `admin` を false から true に読ませる」ことができる。** **影響は orjson 3.10.6（2024年7月）から最新の 3.13.0 まで及び、修正版は存在しない。** **直接依存するパッケージは約3,000、間接依存は約17,000、 ダウンロードは1日あたり約800万回**（Trail of Bits の数値）。 CERT/CC は2026年12月8日に Vulnerability Note **VU#691395**（CVE-2026-120505・ CVE-2026-120506）を公表し、**「開発者は複数回の連絡に応答せず、パッチも出していない」**と 記載した（原文英語）。JPCERT/CC も12月9日に **JVNVU#94173034** として国内へ流した。 **OpenAI は CNA として CVE-2026-111182・CVE-2026-111186・CVE-2026-111189 を割り当てた。** **Trail of Bits は2026年8月6日の最初の連絡から4か月以上やり取りを試みたが、 開発者からの返信は1回のみで、脆弱性の確認も脅威モデルの提示もなかった。 その間に orjson 3.12.0 と 3.13.0 が公開されたが、いずれも本件を修正していない。** **回避策は標準ライブラリの `json` か `pydantic_core` への移行、 または Trail of Bits のフォーク `meteorjson`（2027年5月31日まで維持）である。**</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">日本に波及した海外事案</span><span class="b cause">設計・実装上の不備</span><span class="b cause">ガバナンス・組織文化（ガイドライン理解不足・丸投げ等）</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月8日（CERT/CC の VU#691395 公表）</span>
+  <span>最終更新: 2026年12月12日</span>
+</div>
+
+<div class="lead"><p><strong>この事案の肝は「修正版が無い」ことである。</strong> Trail of Bits と OpenAI が2026年12月10日に公表した orjson の脆弱性は、 <strong>影響範囲が 3.10.6（2024年7月）から最新 3.13.0 まで</strong>で、 <strong>上流に修正版は存在しない</strong>（出典1。事実）。 <strong>古い版に下げる回避策も使えない</strong>（「それ以前の版も影響を受ける可能性があるため ダウングレードを回避策にしないこと」。出典1）。 <strong>技術的な中身は2方向ある</strong>（出典1・2・3）。 <strong>①直列化（<code>dumps</code>）側のヒープ境界外書き込み。</strong> バッファ残量の検査が <code>debug_assert!</code> で書かれており、リリースビルドでは消える。 CERT/CC は「報告者がリモートコード実行の可能性を実証した」と記載している（原文英語）。 <strong>②逆直列化（<code>loads</code>）側のキャッシュ汚染。</strong> キーのキャッシュが暗号学的に安全でないハッシュで引かれ、 衝突を起こすと別のキーの値が読み出される。 <strong>PyJWT を使った実演では、署名検証が成功したうえで <code>{"admin": False, "group:&lt;攻撃者が選べる文字列&gt;": True}</code> が <code>{"admin": True}</code> として読み出された</strong>（出典1。事実）〈重要〉—— <strong>署名は正しいのに、解析結果が書き換わる。</strong> <strong>しかもキャッシュはワーカー内で操作をまたいで残るため、 先の要求で汚した内容が、後の無関係な利用者の要求にも効く</strong>（出典1）。 <strong>読者（日本の CISO・技術者）にとっての意味</strong> —— <strong>やることは「更新」ではなく「移行」である</strong>（本記録の評価）。 <strong>まず自社のどのサービスが orjson を含むかを（間接依存も含めて）数え、 認可に関わる処理と多テナントのワーカーを先に直す。</strong> <strong>Trail of Bits のフォーク <code>meteorjson</code> は API 互換だが、 維持期限が2027年5月31日と明示されている</strong>（出典1）—— <strong>橋渡しとして使う場合は、期限より前の移行予定日を同時に決めること。</strong></p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s10" title="経過">経過</a></li><li><a href="#s11" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s12" title="波及の構造">波及の構造</a></li><li><a href="#s13" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s14" title="対応の評価">対応の評価</a></li><li><a href="#s15" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s16" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s17" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s18" title="出典">出典</a></li><li><a href="#s19" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s20" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>5</span></div><ul><li><span class=ui>開発者の見解・脅威モデル</span><span class="b rsn">公表されていない</span><div class=sm>**開発者は脆弱性を確認せず、脅威モデルも示していない**（出典1・2。事実）〈重要〉—— **CERT/CC のベンダー状況は Unknown、ベンダー声明は無し。** **したがって「どこまでを設計上の信頼境界と考えているか」が分からない**（本記録の整理）—— **Trail of Bits は meteorjson に「プロジェクトが前提としている明示的な信頼境界に基づく 脅威モデル」を追加したと述べており、 上流にそれが無かったことが争点の一つである。**</div></li><li><span class=ui>実際に悪用された事例の有無</span><span class="b rsn">公表されていない</span><div class=sm>**OpenAI が CNA として公表した3件の CVE 記録には 「実際の悪用を示す証拠は把握していない」と明記されている**（出典3。原文英語）—— **CERT/CC は「報告者がリモートコード実行の可能性を実証した」と書いており、 これは研究室内での実証であって実地の悪用ではない**（出典2。本記録の整理）。 **「悪用されていない」ことの確認ではなく「把握していない」である**（本記録の明示）。</div></li><li><span class=ui>影響を受ける下流パッケージの一覧</span><span class="b rsn">公表されていない</span><div class=sm>**直接約3,000・間接約17,000という数のみで、 どのパッケージが該当するかの一覧は公表されていない**（出典1。本記録の確認）—— **各利用者が `uv tree --frozen --invert --package orjson` や `pip show orjson` の `Required-by` で自分の依存を調べる形になっている**（出典1）。</div></li><li><span class=ui>CVSS 基本値</span><span class="b rsn">公表されていない</span><div class=sm>**5件の CVE のいずれにも CVSS 基本値が付いていない** （2026年12月12日時点。本記録が NVD で確認）〈重要〉—— **NVD の状態は `Received`（未分析）である。** **「深刻度の点数が無いから軽い」とは読めない**（本記録の明示）—— **CERT/CC はリモートコード実行の可能性の実証を記載している。**</div></li><li><span class=ui>国内での利用状況</span><span class="b rsn">公表されていない</span><div class=sm>**ダウンロード数の国別内訳も、国内サービスでの利用実態も公表されていない** （本記録の確認）—— **JPCERT/CC の JVNVU#94173034 は CERT/CC への参照のみで、 国内の影響評価を含まない**（出典4）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>orjson（開発者 ijl）</span><span class="b role">製品・部品の供給元</span><span class="b lc">関係未公表</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Trail of Bits</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>OpenAI</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CERT/CC（カーネギーメロン大学 CERT Coordination Center）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>JPCERT/CC（一般社団法人 JPCERT コーディネーションセンター）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Python Software Foundation（Seth Larson 氏）</span><span class="b role">発見・通報した主体</span><span class="b lc">推定</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>orjson に直接依存するパッケージ数</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>3,000<span class=fu>個</span></div><div class=fa>2026年12月10日 時点</div><div class=fn>**「約3,000のパッケージが orjson に直接依存し、 17,000が間接的に依存している」（Trail of Bits。原文英語）**（出典1）—— **算出方法は公表されていない**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>orjson に間接依存するパッケージ数</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>17,000<span class=fu>個</span></div><div class=fa>2026年12月10日 時点</div><div class=fn>**出典1の記述による**〈重要〉—— **「自分で選んでいないのに入っている」形の依存がこの規模にあることが、 本件の対応を難しくしている**（本記録の評価）。</div></div><div class=fig><div class=fh><span class=fl>1日あたりのダウンロード回数</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>8,000,000<span class=fu>回/日</span></div><div class=fa>2026年12月10日 時点</div><div class=fn>**「1日あたり約800万回ダウンロードされている」（Trail of Bits。原文英語）**（出典1）—— **国別の内訳は公表されていない**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>月間ダウンロード回数（報道見出しの値）</span><span class="b conf">約</span><span class="b org">報道値</span></div><div class=fv>238,000,000<span class=fu>回/月</span></div><div class=fa>2026年12月10日 時点</div><div class=fn>**The Hacker News の見出しが「月2億3,800万ダウンロード」としている**（出典5）〈重要〉—— **Trail of Bits の「1日約800万回」を30日で換算すると約2億4,000万回であり、 ほぼ同じ母数を別の単位で示したものと読める**（本記録の整理）—— **2つの数字を足したり並列に扱ってはならない（同じ対象の別表現である）。**</div></div><div class=fig><div class=fh><span class=fl>公表された CVE の件数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>5<span class=fu>件</span></div><div class=fa>2026年12月12日 時点</div><div class=fn>**CERT/CC 採番の CVE-2026-120505・CVE-2026-120506 と、 OpenAI（CNA）採番の CVE-2026-111182・CVE-2026-111186・CVE-2026-111189 の計5件** （出典2・3。本記録が確認）—— **このうち CVE-2026-120505 は、2026年12月12日時点で NVD にも MITRE の CVE API にも記録が無い（齟齬2）。** **CVSS 基本値はいずれの CVE 記録にも付いていない（NVD の状態は `Received`）。**</div></div><div class=fig><div class=fh><span class=fl>報告後に公開されたが本件を修正していない版の数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>2<span class=fu>版</span></div><div class=fa>2026年12月10日 時点</div><div class=fn>**2026年8月14日の 3.12.0 と、その後の 3.13.0 である**（出典1・6）〈重要〉—— **CSO Online は専門家の評価として 「最初の報告の後に2つの版が出たのに欠陥は開いたままだった。 これは『最終リリース日』が、深刻な脆弱性への向き合い方について CISO にほとんど何も伝えないことを示している」を伝えている**（出典6。原文英語）。</div></div><div class=fig><div class=fh><span class=fl>最初の開示連絡から本記録作成時点までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>128<span class=fu>日</span></div><div class=fa>2026年12月12日 時点</div><div class=fn>**2026年8月6日（最初の開示メール）から2026年12月12日までを本記録が数えた値である** （出典1）〈重要〉—— **この間、修正版は公開されていない。**</div></div><div class=fig><div class=fh><span class=fl>orjson の標準ライブラリ json に対する速度比（移行判断の背景値）</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>10<span class=fu>倍</span></div><div class=fa>2026年12月10日 時点</div><div class=fn>**「orjson は Python の標準 JSON ライブラリより約10倍速く、 NumPy 型への対応も組み込みで持つ（他のライブラリには無い）」（Trail of Bits。原文英語）** （出典1）—— **標準 `json` への移行が一律の答えにならない理由がこの数字である**（本記録の整理）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**本件は実際の被害事例ではなく、未修正のまま公表された欠陥の記録である** （本記録の位置づけ）。 **以下の連鎖は、公表資料に記載された成立条件と実演から導ける経路であり、 観測された攻撃ではない**（本記録の明示）。 **成立の分岐は2つある。①攻撃者が影響を与えられるデータが `orjson.dumps()` に渡る（境界外書き込み → クラッシュ・情報露出・コード実行）。 ②攻撃者が制御するキー名を含む JSON が `orjson.loads()` に渡る （キャッシュ汚染 → 認可情報の書き換え）。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 偵察</span><span class=srcs>[1]</span></div><div>**攻撃者は、対象サービスが orjson を使っていること（版を含む）を知る必要がある** （本記録が公表された条件から導いた経路）—— **公開リポジトリのロックファイル・依存一覧・コンテナイメージ、 あるいはエラー応答の形から読めることがある**（本記録の一般的理解。 出典1〜3は偵察に触れていない）。</div></li><li><div class=stg><span class="b stage">2. 初期侵入</span><span class=srcs>[1] [2] [3]</span></div><div>**経路①（直列化）: 攻撃者が影響を与えられるデータが `orjson.dumps()` に渡る処理を狙う**（出典2・3。事実）—— **成立条件は3通り。(a) 深い入れ子の配列（閉じ括弧の書き込みでバッファ超過。 検査は `debug_assert!` でリリースビルドでは消える）、 (b) NumPy の float64 配列（`OPT_SERIALIZE_NUMPY` 使用時。 要素あたり8バイトしか確保しないが JSON 表記は最大24バイト要る）、 (c) 文字列の後に数値が続くリスト／タプル（文字列が数値ぶんの確保領域を食う）。** **経路②（逆直列化）: 攻撃者がキー名の一部または全部を制御できる JSON を `orjson.loads()` に渡す**（出典1・3。事実）—— **キーのキャッシュが安全でないハッシュ（XXH3・WyHash・AHash）で引かれ、 ハッシュ一致時に文字列を比較せずキャッシュを再利用するため、 衝突するキーを与えると別フィールドの値として読ませられる。**</div></li><li><div class=stg><span class="b stage">3. 権限昇格</span><span class=srcs>[1] [3]</span></div><div>**経路②が成立すると、認可に使うフィールドが書き換わる**（出典1・3。事実）—— **Trail of Bits の実演では、`{&quot;admin&quot;: false, &quot;group:&lt;攻撃者が選べる文字列&gt;&quot;: true}` という正当な署名付き JWT のペイロードが、 標準 `json` では期待どおりに読まれるのに対し、 orjson では `{&quot;admin&quot;: True}` として読み出された。** **CVE 記録の記述では「アプリケーションが JWT のようにバイト列に対する署名を 先に検証していても、アクセス制御を回避されうる」**（出典3。原文英語）。</div></li><li><div class=stg><span class="b stage">4. 実行</span><span class=srcs>[1] [2] [3]</span></div><div>**経路①が成立すると、ヒープのバッファ超過によりプロセスのクラッシュ、 先行要求のデータの混入、条件が揃えば任意コード実行に至りうる** （出典2・3。事実）—— **CERT/CC は「報告者がリモートコード実行の可能性を実証した」と記載し、 CVE-2026-111186 の記録は 「適切なヒープ配置があれば、破損したオブジェクトの後続利用によって 攻撃者が任意のコードを実行できる」と述べている**（原文英語）。 **CVE-2026-111189（解放済み memoryview の読み出し）と CVE-2026-111186 には、応答 JSON に先行要求のデータが混ざる 情報露出の経路も記載されている**（出典3）。</div></li><li><div class=stg><span class="b stage">5. 収集</span><span class=srcs>[1] [3] [6]</span></div><div>**逆直列化のキャッシュはワーカー内で操作をまたいで残るため、 先の要求で汚した内容が後の無関係な利用者の要求の解析結果にも効く** （出典1・3。事実）—— **「あるワーカーで処理された先の要求が置いたキャッシュは、 同じワーカーが処理する後の要求のデータを変えうる」（Trail of Bits。原文英語）。** **経路①では応答 JSON に先行要求のデータが混ざりうる**（出典3）。 **つまり、攻撃者が自分の要求だけでなく他者の要求の処理結果に干渉できる。**</div></li></ol></div>
+<section id="s5"><h2>署名検証が成功したうえで「admin: false」が「admin: true」として読まれる<span class="b slot">原因・手口</span></h2><p><strong>逆直列化側の欠陥（CVE-2026-111182）の性質は、 「JSON の解析結果が静かに別物になる」ことである</strong>（出典1・3。事実）。</p>
+<p><strong>仕組み</strong>（出典3。CVE 記録の記述）〈重要〉—— <strong><code>orjson.loads()</code> は JSON オブジェクトのキーを64ビットのハッシュでキャッシュする。 3.10.6 以降は XXH3、それ以前は WyHash または AHash を使うが、 いずれも暗号学的に安全なハッシュではない。 そして復号側は、ハッシュが一致するとキーの文字列そのものを比較せずに キャッシュされたキーを再利用する。</strong></p>
+<p><strong>Trail of Bits の実演（PyJWT を使った例）</strong>（出典1。事実）——<br />
+- <strong>ペイロードは <code>{"admin": False, "group:tkim2bobgfja6gmln7n": True}</code></strong><br />
+- <strong>攻撃者は <code>group:</code> の後ろの文字列を選べる立場にあるだけでよい</strong><br />
+- <strong>このトークンは正当に署名されており、署名検証は成功する</strong><br />
+- <strong>標準 <code>json</code> で解析すると <code>{'admin': False, 'group:tkim2bobgfja6gmln7n': True}</code></strong><br />
+- <strong>orjson で解析すると <code>{'admin': True}</code></strong></p>
+<p><strong>CVE 記録の表現はこうである</strong>（出典3。原文英語）—— <strong>「アプリケーションが JWT のようにバイト列に対する署名を先に検証していても、 アクセス制御を回避されうる」。</strong></p>
+<p><strong>さらに影響が広がる点</strong>（出典1・3。事実）〈重要〉—— <strong>キャッシュは操作をまたいで残る。 先の要求で汚したキャッシュが、 同じワーカーが処理する後の無関係な利用者の要求の解析結果を変えうる。</strong></p>
+<p><strong>専門家の評価</strong>（出典6）—— <strong>「トークンのシナリオは非常に現実的だ。 署名検証が成功しても、その直後、orjson が署名済みクレームを解析し、 アプリケーションが通常の利用者に管理者権限を与えてしまうところで壊れる」 （Security Brigade の Yash Kadakia 氏。原文英語）。</strong></p>
+<p><strong>本記録の評価</strong> —— <strong>これは「入力検査で防ぐ」類の欠陥ではない。 入力は正しい JSON であり、署名も正しい。 防ぐ手段は解析器を替えること（移行）であり、 当座の緩和策（入れ子の深さ制限など）はこの経路には効かない</strong>（出典2の緩和策は 直列化側のみを対象にしている）。</p></section>
+<section id="s6"><h2>直列化側は「リリースビルドでは検査が消える」形の境界外書き込みである<span class="b slot">原因・手口</span></h2><p><strong>直列化（<code>dumps</code>）側の欠陥は3つの入り口を持つ</strong>（出典2・3。事実）。</p>
+<p><strong>① 入れ子配列の閉じ括弧（CERT/CC の整理では CVE-2026-120505）</strong><br />
+- <strong>compact serializer は閉じ括弧 <code>]</code> を書く前にバッファ残量を検査しているが、その検査が <code>debug_assert!</code> で書かれている</strong>〈重要〉</p>
+<ul>
+<li>
+<p><strong><code>debug_assert!</code> はリリースビルドではコンパイル時に消えるため、実運用のビルドでは何の保護にもならない</strong>（出典3。CVE-2026-120506 の記録の記述）</p>
+</li>
+<li>
+<p><strong>CVE 記録によれば、該当箇所は 3.11.9 までが <code>Formatter::end_array</code>、3.12.0 と 3.13.0 が <code>CompactFormatter::array_close</code></strong></p>
+</li>
+<li>
+<p><strong>対象は 3.10.6〜3.13.0 の全プラットフォームに加え、PyPI 上の一部 3.8.x ホイール（macOS / manylinux は 3.8.4〜3.8.9、musllinux は 3.8.4〜3.8.6、Windows は 3.8.4 と 3.8.6）。これらは容量検査そのものを欠いている</strong></p>
+</li>
+</ul>
+<p><strong>② NumPy の float64 配列（CERT/CC の整理では CVE-2026-120506）</strong><br />
+- <strong><code>NumpyF64Array::write</code> は要素あたり8バイトを確保するが、float64 の JSON 表記は最大24バイトを要する</strong></p>
+<ul>
+<li><strong>容量検査も無く、<code>OPT_SERIALIZE_NUMPY</code> 使用時に境界を越えて書き込む</strong></li>
+</ul>
+<p><strong>③ 文字列の後に数値が続くリスト／タプル（CVE-2026-111186）</strong><br />
+- <strong>リスト／タプルの出力領域を先に確保するが、符号化された文字列が後続の数値ぶんの領域を食い潰す</strong></p>
+<ul>
+<li><strong>リリースビルドでは残量を再確認せずに数値を書く</strong></li>
+<li><strong>CVE 記録の記述では「プロセスのクラッシュ、返却 JSON への先行要求のデータの露出、適切なヒープ配置があれば任意コード実行」</strong></li>
+</ul>
+<p><strong>CERT/CC の記載</strong>（出典2。原文英語）—— <strong>「<code>orjson.dumps()</code> に渡されるデータに影響を与えられる攻撃者は、 ヒープメモリを破壊し、クラッシュやサービス不能を引き起こしうる。 報告者はリモートコード実行の可能性を実証した。」</strong></p>
+<p><strong>本記録の評価</strong>〈重要〉—— <strong>「JSON を出力するだけの処理」が攻撃面になる点が、この欠陥の実務的な意味である。</strong> <strong>専門家も「利用者が制御するデータがどこで JSON として書き出されているかを 監査すべきで、解析される場所だけを見てはいけない」と述べている</strong>（出典6。原文英語）。</p></section>
+<section id="s7"><h2>報告から4か月、開発者の応答は1回のみ。その間に2つの新版が出たが修正はされていない<span class="b slot">組織の対応</span></h2><p><strong>開示の経過は Trail of Bits が時系列で公開している</strong>（出典1。事実）。</p>
+<table>
+<thead>
+<tr>
+<th>日付</th>
+<th>出来事</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2026年7月25日</td>
+<td>Trail of Bits が問題を発見</td>
+</tr>
+<tr>
+<td>2026年8月6日</td>
+<td>開発者へ最初の開示メール</td>
+</tr>
+<tr>
+<td>2026年8月14日</td>
+<td><strong>orjson 3.12.0 公開（リファクタリングあり・本件は未修正）</strong></td>
+</tr>
+<tr>
+<td>2026年8月19日</td>
+<td>OpenAI が独自に発見。Rust Foundation と PSF に調整を依頼／Seth Larson 氏が開発者へ連絡し脅威モデルを要求</td>
+</tr>
+<tr>
+<td>2026年8月24日</td>
+<td>Seth Larson 氏が追いの連絡</td>
+</tr>
+<tr>
+<td>2026年8月26日</td>
+<td><strong>開発者から唯一の返信。脆弱性の確認も脅威モデルの提示も無し</strong></td>
+</tr>
+<tr>
+<td>2026年10月19日</td>
+<td>CERT/CC が開発者へ通知</td>
+</tr>
+<tr>
+<td>2026年12月8日</td>
+<td>CERT/CC が VU#691395 を公表（ベンダー状況 Unknown）</td>
+</tr>
+<tr>
+<td>2026年12月9日</td>
+<td>JPCERT/CC が JVNVU#94173034 を公表</td>
+</tr>
+<tr>
+<td>2026年12月10日</td>
+<td>Trail of Bits / OpenAI が技術詳細を公表。meteorjson 公開</td>
+</tr>
+</tbody>
+</table>
+<p><strong>CERT/CC の記載</strong>（出典2。原文英語）—— <strong>「ベンダーは複数回の連絡に応答せず、これらの脆弱性に対処するパッチも公開していない。」</strong> <strong>ベンダー声明は無し。</strong></p>
+<p><strong>その間に出た版</strong>（出典1）〈重要〉—— <strong>3.12.0（8月14日）と 3.13.0 の2つで、いずれも報告された問題を修正していない。</strong></p>
+<p><strong>CISO にとっての読み方</strong>（出典6の専門家評価。本記録が整理）—— <strong>「最初の報告の後に2つの版が出たのに欠陥は開いたままだった。 これは『最終リリース日』が、 深刻な脆弱性への向き合い方について CISO にほとんど何も伝えないことを示している」 （Yash Kadakia 氏。原文英語）。</strong> <strong>同氏はさらに「顧客データやアクセス制御の経路にある依存について、 保守者が不在のとき誰が修正を出せるのか、 どれだけ速く代替へ移れるのかを把握しておくべきだ。 最終的にその答えを持つのは、そのソフトウェアを採用した企業自身である」と述べている。</strong></p>
+<p><strong>本記録の評価</strong> —— <strong>依存の評価軸に「保守者が1人かどうか」「報告への応答実績があるか」を 加えるべき事例である。</strong> <strong>ダウンロード数（1日800万回）と依存数（直接3,000・間接17,000）は、 その評価軸では何も保証しない。</strong></p></section>
+<section id="s8"><h2>回避策は移行であり、meteorjson には2027年5月31日という期限が付いている<span class="b slot">対策・注意喚起</span></h2><p><strong>修正版が無いため、対処は移行になる</strong>（出典1・2。事実）。</p>
+<p><strong>① 第一推奨: 標準ライブラリの <code>json</code> または <code>pydantic_core</code></strong>（出典1）—— <strong>ただし orjson は標準 <code>json</code> より約10倍速く、NumPy 型への対応を組み込みで持つ。 性能と API の要件が許す場合に限る、と Trail of Bits は条件を付けている。</strong></p>
+<p><strong>② 橋渡し: <code>meteorjson</code>（Trail of Bits のフォーク）</strong>（出典1。事実）〈重要〉——<br />
+- <strong>orjson 3.13 と同じ API。主要な下流依存に対して試験済みと説明されている</strong><br />
+- <strong>変更は本件の修正と CI の改善に限定。明示的な信頼境界に基づく脅威モデルを追加</strong><br />
+- <strong>Trail of Bits は2027年5月31日まで、確認された脆弱性を修正すると約束している（自ら発見したものか外部からの報告かを問わず）</strong></p>
+<ul>
+<li><strong>期限後の保守継続・他組織への移管は保証されていない</strong></li>
+<li>
+<p><strong>移行には <code>import orjson</code> → <code>import meteorjson as orjson</code> の置換、依存の書き換え（<code>uv add meteorjson</code> / <code>uv remove orjson</code>）、推移的依存の確認（<code>uv tree --frozen --invert --package orjson</code>、<code>pip show orjson</code> の <code>Required-by</code>）が必要</strong></p>
+</li>
+<li>
+<p><strong>下流が orjson を要求する場合の互換シム（<code>meteorjson[orjson]</code>）もあるが、読み込み順やほかのインポートフックとの干渉で失敗しうると注記されている</strong></p>
+</li>
+</ul>
+<p><strong>③ CERT/CC の暫定緩和策</strong>（出典2。原文英語）——<br />
+- <strong><code>orjson.dumps()</code> に渡すデータ（とくに信頼できない出所のもの）の厳格な検査とサニタイズ</strong></p>
+<ul>
+<li><strong>直列化前に入れ子の深さを制限（200段未満を強制）</strong></li>
+<li><strong><code>OPT_SERIALIZE_NUMPY</code> を使う場合は、渡す前に配列の大きさと値を検査</strong></li>
+<li>
+<p><strong>パッチが出るまで、同種のメモリ安全性の問題に対処済みの別の JSON ライブラリへの切り替えを検討</strong></p>
+</li>
+<li>
+<p><strong>最小権限・サンドボックス環境での実行</strong></p>
+</li>
+</ul>
+<p><strong>本記録の注意</strong>〈重要〉—— <strong>③の緩和策はいずれも直列化（<code>dumps</code>）側を対象にしている。 逆直列化側のキャッシュ汚染（CVE-2026-111182）には効かない</strong>（本記録の評価）—— <strong>JWT のクレームや認可情報を <code>orjson.loads()</code> で読んでいる箇所は、 緩和策ではなく移行が必要である。</strong></p>
+<p><strong>専門家の助言</strong>（出典6）—— <strong>「いま本番で動いているものから始め、どのパッケージが orjson を引き込んでいるかを辿り、 認可サービスとマルチテナントのワーカーを優先せよ。いま移行を始めよ。 meteorjson は一時的な橋渡しとしてのみ使い、 その保守期限より十分前に移行日を決めておけ」（Yash Kadakia 氏。原文英語）。</strong></p></section>
+<section id="s9"><h2>開発者の見解・悪用の有無・CVSS・下流一覧は公表されていない<span class="b slot">未確定事項</span></h2><p><strong>本件で公表されていないことを列挙する</strong>（出典1〜4。本記録の確認）。</p>
+<p><strong>① 開発者の見解と脅威モデル。</strong> <strong>確認も反論も示されていない。</strong> <strong>CERT/CC のベンダー状況は Unknown、ベンダー声明は無し</strong>〈重要〉—— <strong>「どこまでを信頼できる入力と考えて実装しているか」が分からないため、 利用者側で「安全な使い方」を特定できない。</strong></p>
+<p><strong>② 実際の悪用の有無。</strong> <strong>OpenAI の CVE 記録は 「実際の悪用を示す証拠は把握していない」と明記している。</strong> <strong>CERT/CC が書いているのは「報告者がリモートコード実行の可能性を実証した」であり、 研究室内の実証である。</strong></p>
+<p><strong>③ CVSS 基本値。</strong> <strong>5件の CVE のいずれにも付いていない （NVD の状態は <code>Received</code>・2026年12月12日時点で本記録が確認）。</strong> <strong>点数が無いことを軽さと読んではならない。</strong></p>
+<p><strong>④ 影響を受ける下流パッケージの一覧。</strong> <strong>直接約3,000・間接約17,000という数のみである。</strong> <strong>自組織の該当は各自が依存ツリーを辿って調べる形になっている。</strong></p>
+<p><strong>⑤ 国内の利用状況。</strong> <strong>JPCERT/CC の JVNVU#94173034 は CERT/CC への参照のみで、 国内の影響評価も日本語の技術説明も含まない。</strong></p>
+<p><strong>本記録はこれらを推測で埋めない</strong>（本記録の明示）。</p></section>
+<div class="blk " id="s10"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2024年7月（orjson 3.10.6 の公開）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**影響が確認されている最も古い版の目安**（出典1。事実）—— **「少なくとも 3.10.6（2024年7月公開）まで遡る版が影響を受ける。 それ以前の版も影響を受ける可能性があるため、 ダウングレードを回避策にしないこと」（Trail of Bits。原文英語）。** **CVE-2026-120506 の CVE 記録では、 PyPI 上の一部の 3.8.x ホイールも対象として個別に列挙されている**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年7月25日</td><td class=nowrap><span class="b kind">判明</span></td><td>**Trail of Bits が orjson の問題を発見した**（出典1。事実）。</td></tr><tr><td class="sm nowrap tw">2026年8月6日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Trail of Bits が開発者へ最初の開示メールを送った**（出典1。事実）。</td></tr><tr><td class="sm nowrap tw">2026年8月14日</td><td class=nowrap><span class="b kind">発生</span></td><td>**orjson 3.12.0 が公開された**（出典1。事実）—— **コードのリファクタリングを含むが、報告された問題は修正されていない。**</td></tr><tr><td class="sm nowrap tw">2026年8月19日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**OpenAI が独自に orjson の問題を発見し、 Jacob Finkelman 氏（Rust Foundation）と Seth Larson 氏（PSF）に 調整の協力を求めた**（出典1。事実）—— **同日、Seth Larson 氏が開発者へ最初の連絡を行い、脅威モデルの提示を求めた。**</td></tr><tr><td class="sm nowrap tw">2026年8月26日</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>**Seth Larson 氏が開発者から返信を受けた（唯一の返信）**（出典1。事実）〈重要〉—— **「ただし開発者は脆弱性を確認せず、脅威モデルも共有しなかった」（Trail of Bits）。**</td></tr><tr><td class="sm nowrap tw">2026年10月19日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**CERT/CC が開発者へ通知した（Vendor notified）**（出典2。本記録が確認）。</td></tr><tr><td class="sm nowrap tw">2026年11月17日</td><td class=nowrap><span class="b kind">公表</span></td><td>**Seth Larson 氏が設定したアドバイザリ公表の期限**（出典5。事実）—— **報道によれば、応答なく期限が過ぎた。** **本記録は出典1の公開タイムラインでこの日付の記載を確認していない （齟齬3に記録）。**</td></tr><tr><td class="sm nowrap tw">2026年12月8日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**CERT/CC が Vulnerability Note VU#691395 を公表した**（出典2。事実）—— **CVE-2026-120505（入れ子配列の閉じ括弧の境界外書き込み）と CVE-2026-120506（NumPy float64 配列の確保不足）。** **ベンダー状況は Unknown、「複数回の連絡に応答がなく、パッチも無い」。** **同日、CVE-2026-120506 の CVE 記録が公開された（採番機関は cret@cert.org）**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年12月9日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**JPCERT/CC が JVNVU#94173034 を公表した**（出典4。本記録が取得して確認）—— **内容は CERT/CC のアドバイザリへの参照のみ。**</td></tr><tr><td class="sm nowrap tw">2026年12月10日</td><td class=nowrap><span class="b kind">調査報告書の公表</span></td><td>**Trail of Bits が記事 「Unpatched critical vulnerabilities in orjson」を公表し、 フォーク `meteorjson` を公開した**（出典1。事実）—— **同日、OpenAI が CNA として CVE-2026-111182・CVE-2026-111186・ CVE-2026-111189 の CVE 記録を公開した（いずれも 「上流の orjson 3.13.0 時点で未修正」「実際の悪用を示す証拠は把握していない」と明記）** （出典3。本記録が確認）。 **CERT/CC の VU#691395 も同日に改訂（文書改訂2）されている**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月11日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**報道（The Hacker News・CSO Online）が本件を伝えた**（出典5・6。事実）—— **CSO Online は Seth Larson 氏が11月17日を期限に設定したこと、 および専門家（Security Brigade の Yash Kadakia 氏）の 「トークンのシナリオは非常に現実的」という評価を伝えている。**</td></tr><tr><td class="sm nowrap tw">2026年12月12日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録が一次資料を取得して突き合わせた**（本記録の観測）—— **①Trail of Bits の記事本文（公開タイムライン・実演コード・移行手順を含む）、 ②CERT/CC VU#691395（CVE の対応・緩和策・通知日・改訂日）、 ③NVD / CVE 記録（CVE-2026-120506・CVE-2026-111182・CVE-2026-111186・ CVE-2026-111189 の全文）、④JVNVU#94173034 の本文。** **CVE-2026-120505 は NVD にも MITRE の CVE API にも記録が無かった（齟齬2）。** **また CVE 記録の記述と CERT/CC の記述で CVE 番号と欠陥の対応が食い違っていた（齟齬1）。**</td></tr></tbody></table></div></div>
+<div id="s11"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>CVE 番号と欠陥の対応（CERT/CC の note と CVE 記録）</span><div class=sm>**CERT/CC の VU#691395 本文では、 CVE-2026-120505 が「入れ子配列の閉じ括弧の境界外書き込み」 （`debug_assert!` がリリースビルドで消える問題）、 CVE-2026-120506 が「`NumpyF64Array::write` の確保不足」とされている** （出典2。本記録が2026年12月12日に確認）。 **一方、CERT/CC が採番機関（cret@cert.org）として公開した CVE-2026-120506 の CVE 記録の説明は、 「compact serializer の境界外書き込み。3.11.9 までは `Formatter::end_array`、 3.12.0 と 3.13.0 では `CompactFormatter::array_close`。 閉じ括弧を書く前の容量検査が `debug_assert!` で実装されている」であり、 note が CVE-2026-120505 に割り当てている欠陥の説明になっている** （出典3。本記録が NVD の API から全文を取得して確認）〈重要〉。 **本記録はどちらが正しいか判定できない**（本記録の明示）—— **CVE-2026-120505 の記録が NVD にも MITRE の CVE API にも存在しないため （齟齬2）、突き合わせる相手がない。** **実務上の含意: 番号で欠陥を特定するのではなく、 「直列化側の境界外書き込み2系統（閉じ括弧・NumPy float64）」として扱うほうが安全である** （本記録の評価）。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>CVE-2026-120505 の CVE 記録</span><div class=sm>**CVE-2026-120505 は、2026年12月12日時点で NVD の API（`services.nvd.nist.gov/rest/json/cves/2.0`）にも MITRE の CVE API（`cveawg.mitre.org/api/cve/`）にも記録が見つからなかった** （本記録の確認）〈重要〉—— **本記録が同番号について確認できたのは CERT/CC の VU#691395 の記載のみである。** **「存在しない」ではなく「公開記録を本記録が取得できなかった」である**（本記録の明示）—— **CVE 記録の公開は採番から遅れることがあり、 後日 NVD に現れる可能性がある。**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>11月17日の期限</span><div class=sm>**CSO Online は「Seth Larson 氏はアドバイザリ公表の期限を11月17日に設定したが、 応答なく過ぎた」と書いている**（出典6）。 **Trail of Bits が公開した開示タイムライン（出典1）の本記録が取得した範囲には、 この日付の記載が見当たらなかった**（2026年12月12日に確認。本記録の明示）〈重要〉—— **タイムラインは8月26日の返信の記述で途切れており、 本記録が取得した本文では9月以降の項目を確認できていない （記事本文の取得が末尾で切れている可能性がある）。** **本記録はこの日付を報道由来の情報として記録する。**</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>ダウンロード数（1日800万回と月2億3,800万回）</span><div class=sm>**Trail of Bits は「1日あたり約800万回」（出典1）、 The Hacker News の見出しは「月2億3,800万ダウンロード」（出典5）である**〈重要〉。 **800万×30日＝約2億4,000万であり、同じ母数の別単位の表現と読める** （本記録の整理）—— **2つを別個の規模として並べたり足したりしてはならない。** **本記録は一次公表の「1日約800万回」を主の数値とし、 月間値は報道値として併記した。**</div></li><li><span class="b dk">当事者の公表なし</span><span class=ui>開発者（ijl）の公表</span><div class=sm>**開発者による本件についての公表は存在しない**（出典1・2。本記録の確認）〈重要〉—— **CERT/CC のベンダー状況は Unknown、ベンダー声明も無し。 唯一の返信（2026年8月26日）でも脆弱性の確認はされていない。** **本記録は開発者の立場・意図を推測しない**（本記録の明示）—— **OSS の単独保守者が置かれている負担という文脈があることは Trail of Bits 自身も謝辞で言及している（「オープンソース保守者の労苦と献身に 敬意を表する」）。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s12"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>orjson の2方向の成立経路（直列化側の境界外書き込みと逆直列化側のキャッシュ汚染）</div><div class=svgwrap><svg viewBox="0 0 1610 298" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,149.0 C193.0,149.0 193.0,39.0 220,39.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,149.0 C193.0,149.0 193.0,108.0 220,108.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,149.0 C193.0,149.0 193.0,179.0 220,179.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,149.0 C193.0,149.0 193.0,250.0 220,250.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,39.0 C397.0,39.0 397.0,110.0 424,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,108.0 C397.0,108.0 397.0,110.0 424,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,179.0 C397.0,179.0 397.0,110.0 424,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,250.0 C397.0,250.0 397.0,188.0 424,188.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,110.0 C601.0,110.0 601.0,110.0 628,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,188.0 C601.0,188.0 601.0,188.0 628,188.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,110.0 C805.0,110.0 805.0,110.0 832,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,188.0 C805.0,188.0 805.0,188.0 832,188.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,188.0 C907.0,188.0 907.0,149.0 1036,149.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,71.0 C907.0,71.0 907.0,110.0 424,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,71.0 C907.0,71.0 907.0,188.0 424,188.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,149.0 C1315.0,149.0 1315.0,71.0 1240,71.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,227.0 C1315.0,227.0 1315.0,71.0 1240,71.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1594,188.0 C1519.0,188.0 1519.0,110.0 1444,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1594,110.0 C1417.0,110.0 1417.0,71.0 1240,71.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="124.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="146.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（悪用の事例は公表</text><text x="91.0" y="160.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">されていない）</text><rect x="220" y="16.0" width="150" height="46" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">深い入れ子の配列</text><rect x="220" y="76.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">NumPy float6</text><text x="295.0" y="112.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">4 配列（OPT_SER</text><text x="295.0" y="126.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">IALIZE_NUMP…</text><rect x="220" y="154.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">文字列の後に数値が続くリ</text><text x="295.0" y="190.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">スト／タプル</text><rect x="220" y="218.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="240.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者が選べるキー名を含</text><text x="295.0" y="254.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">む JSON（署名は正当</text><text x="295.0" y="268.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="424" y="78.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="100.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">orjson.dumps</text><text x="499.0" y="114.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">()（容量検査が deb</text><text x="499.0" y="128.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ug_assert! …</text><rect x="424" y="156.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="178.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">orjson.loads</text><text x="499.0" y="192.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">()（キーのキャッシュを</text><text x="499.0" y="206.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">安全でないハッシュで引…</text><rect x="628" y="78.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="100.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ヒープ境界外書き込み（C</text><text x="703.0" y="114.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">VE-2026-1205</text><text x="703.0" y="128.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">05 / 120506…</text><rect x="628" y="156.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="178.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">キャッシュ汚染（CVE-</text><text x="703.0" y="192.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2026-111182）</text><text x="703.0" y="206.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">／解放済み memor…</text><rect x="832" y="78.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="100.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">クラッシュ・DoS・先行</text><text x="907.0" y="114.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">要求データの露出・条件が</text><text x="907.0" y="128.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">揃えば任意コード実行</text><rect x="832" y="156.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="178.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">admin: false</text><text x="907.0" y="192.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> → true として読</text><text x="907.0" y="206.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">まれる（認可の回避）</text><rect x="1036" y="124.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="1111.0" y="146.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">同じワーカーが処理する他</text><text x="1111.0" y="160.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">の利用者の要求にも影響</text><rect x="1240" y="39.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1315.0" y="61.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">上流に修正版なし（3.1</text><text x="1315.0" y="75.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">0.6〜3.13.0・ダ</text><text x="1315.0" y="89.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ウングレード不可）</text><rect x="1240" y="117.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1315.0" y="139.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">移行（標準 json /</text><text x="1315.0" y="153.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> pydantic_co</text><text x="1315.0" y="167.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">re）</text><rect x="1240" y="195.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1315.0" y="217.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">meteorjson（A</text><text x="1315.0" y="231.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">PI 互換・2027年5</text><text x="1315.0" y="245.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">月31日まで維持）</text><rect x="1444" y="78.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="1519.0" y="100.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CERT/CC VU#6</text><text x="1519.0" y="114.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">91395（2026-1</text><text x="1519.0" y="128.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2-08）／JPCER…</text><rect x="1444" y="156.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1519.0" y="178.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Trail of Bit</text><text x="1519.0" y="192.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">s ／ OpenAI（2</text><text x="1519.0" y="206.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">026-12-10 公…</text></svg></div><div class=fn>**左が攻撃者の入力、中央が orjson の処理、右が帰結である** （出典1・2・3。層の分け方と読みは本記録の整理）。 **上段が直列化（`dumps`）側、下段が逆直列化（`loads`）側。** **実線は公表資料から読める関係、破線は本記録が導いた経路を示す。** **右端に、どの緩和策がどこに効くかを併記した。**</div></div></div>
+<div class="blk " id="s13"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表資料は偵察段階に触れていない**（出典1〜3。本記録の確認）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**公開リポジトリと配布イメージに依存一覧（ロックファイル）が そのまま出ていないかを確認する**<span class=sm>　**依存の秘匿は防御の主軸にならないが、標的選定の手間は増える** （本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**どちらの経路も、入力としては正しい JSON である**（本記録の評価）〈重要〉—— **経路②では署名検証も成功する（PyJWT の実演。出典1）。 「不正な入力」として弾く仕組みでは見分けられない。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**`orjson.dumps()` に渡る前に入れ子の深さを制限する（200段未満）**<span class=sm>　**CERT/CC が暫定緩和策として明記している**（出典2。原文英語）—— **経路①(a) にのみ効き、(b)(c) と経路②には効かない**（本記録の整理）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>**`OPT_SERIALIZE_NUMPY` を使っている箇所で、 配列を `tolist()` 等で変換してから渡す（または配列の大きさと値を検査する）**<span class=sm>　**CERT/CC の緩和策である**（出典2）—— **経路①(b) に効く。**</span></div><div class=ctl><span class="b eff">侵入を防げた</span>**標準ライブラリの `json` または `pydantic_core` へ移行する**<span class=sm>　**Trail of Bits の第一推奨である**（出典1）〈重要〉—— **性能（約10倍の差）と NumPy 対応の有無が判断材料になる。**</span></div><div class=ctl><span class="b eff">侵入を防げた</span>**直ちに移行できない場合、API 互換のフォーク `meteorjson` へ切り替える**<span class=sm>　**Trail of Bits は2027年5月31日まで確認された脆弱性を修正すると明示している** （出典1）—— **期限後の保守継続・移管は保証されていないため、 「橋渡し」として使い、期限より前の移行予定日を同時に決める必要がある** （本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**アプリケーションから見れば「署名が正しいトークンの正当な解析結果」であり、 異常として現れない**（本記録の評価）〈重要〉—— **検知の手がかりは、権限の利用（管理操作の実行）側のログに移る。**</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**認可の判定を、JSON 解析結果の単一フィールドだけに依存させない （サーバ側の権限台帳と突き合わせる）**<span class=sm>　**本記録の評価であり、出典1〜3に対応する記述はない**—— **トークン内の `admin` を信じる設計は、 解析器の欠陥がそのまま権限昇格になる。**</span></div><div class=ctl><span class="b eff">検知できた</span>**管理操作の実行を記録し、 通常その権限を持たない主体による実行を検知する**<span class=sm>　**本記録の評価。経路②の成立そのものは見えないため、 結果として現れる操作を見る**（本記録の整理）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表資料は検知手段に触れていない**（出典1〜3。本記録の確認）—— **一般には、ワーカープロセスの異常終了（クラッシュ）として現れうる** （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**orjson を使うプロセスを最小権限・サンドボックスで動かす**<span class=sm>　**CERT/CC の緩和策である**（出典2）。</span></div><div class=ctl><span class="b eff">検知できた</span>**ワーカープロセスの異常終了を監視し、 JSON 直列化処理に関係する異常終了を調査対象にする**<span class=sm>　**本記録の評価。クラッシュは成立の副作用として現れうる**（本記録の整理）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表資料は触れていない**（出典1・3。本記録の確認）—— **他者の要求への干渉は、利用者からの異常報告として現れる可能性がある** （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**マルチテナントのワーカーを優先して移行する（テナント混在の処理から直す）**<span class=sm>　**専門家（Security Brigade の Yash Kadakia 氏）も 「本番で動いているものから始め、どのパッケージが orjson を引き込んでいるかを辿り、 認可サービスとマルチテナントのワーカーを優先せよ」と述べている** （出典6。原文英語）〈重要〉。</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s14"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class="absent">対応の巧拙を評価できる材料が公表資料から得られていません。</div></div>
+<div id="s15"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**「修正版が出ない脆弱性」への対処手順を、いま持っているか確かめる**</div><div class=lw>**本件は上流に修正版が存在せず、ダウングレードも回避策にならない** （出典1。事実）〈重要〉—— **脆弱性管理の工程が「修正版の適用」だけで組まれている組織は、 この種の案件を処理できない。**</div><div class=la><b>取るべき行動</b> **脆弱性対応の規程に「修正版が提供されない場合」の分岐を追加する。 具体的には、移行・フォークの採用・該当機能の停止のいずれを選ぶかの 判断者と期限を定める。移行費用を見積もる責任部署も決める。**</div></li><li><div class=lp>**依存ライブラリの評価軸に「保守の体制」を入れる。 ダウンロード数と最終リリース日は保証にならない**</div><div class=lw>**orjson は1日約800万回ダウンロードされ、 報告後も2つの新版（3.12.0・3.13.0）が出ていたが、 報告された欠陥は4か月以上修正されなかった**（出典1・2・6。事実）〈重要〉—— **「最終リリース日は、深刻な脆弱性への向き合い方について CISO にほとんど何も伝えない」（Security Brigade の Yash Kadakia 氏。原文英語）。**</div><div class=la><b>取るべき行動</b> **顧客データや認可の経路にある依存について、 ①保守者の人数、②セキュリティ報告の受付窓口の有無、 ③過去の報告への応答実績を記録する一覧を作る。 単独保守のものは「代替へ移る所要時間」を併記する。**</div></li><li><div class=lp>**間接依存を数えられる状態にしておく。 「使っていない」と言えるかどうかが初動を決める**</div><div class=lw>**直接依存は約3,000だが、間接依存は約17,000である**（出典1。事実）—— **該当パッケージの一覧は公表されておらず、 各組織が自分の依存ツリーを辿るしかない**（出典1。本記録の整理）。</div><div class=la><b>取るべき行動</b> **本番で動いている Python サービスについて、 推移的依存まで含めた依存一覧（SBOM 相当）を生成できる状態にする。 生成できない構成がある場合は、 その構成を「調べられない資産」として台帳に残す。**</div></li><li><div class=lp>**一時的なフォークを採用するときは、 その保守期限より前の「移行完了日」を同時に決める**</div><div class=lw>**`meteorjson` の保守は2027年5月31日までと明示されており、 期限後の継続・移管は保証されていない**（出典1。事実）〈重要〉。</div><div class=la><b>取るべき行動</b> **meteorjson を採用する場合、 稟議の時点で「2027年5月31日より前に標準 `json` / `pydantic_core` へ 移行を完了する」期日と担当を決め、記録に残す。 橋渡しのまま期限を越える状態を作らない。**</div></li></ul></div></div>
+<div id="s16"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**まず「どのサービスが orjson を含むか」を推移的依存まで数える**</div><div class=lw>**直接約3,000・間接約17,000のパッケージが依存しており、 自分で選んでいなくても入っていることがある**（出典1。事実）。</div><div class=la><b>取るべき行動</b> **`uv tree --frozen --invert --package orjson`、 または仮想環境で `python3 -m pip show orjson` の `Required-by` を確認する （いずれも出典1が示した手順）。 引き込んでいるパッケージが見つかったら、 orjson を要求しなくなった新版があるかを調べる。**</div></li><li><div class=lp>**認可情報を `orjson.loads()` で読んでいる箇所を最優先で直す。 緩和策はこの経路に効かない**</div><div class=lw>**CERT/CC の緩和策（入れ子の深さ制限・NumPy 配列の検査等）は いずれも直列化側を対象にしている**（出典2。本記録の整理）〈重要〉—— **逆直列化のキャッシュ汚染（CVE-2026-111182）は、 署名検証が成功したうえで `admin: false` を `true` として読ませる**（出典1・3）。</div><div class=la><b>取るべき行動</b> **JWT のクレーム解析、テナント判定、権限フラグの読み出しに orjson を使っている箇所を洗い出し、 標準 `json`・`pydantic_core`・`meteorjson` のいずれかへ切り替える。 切り替えまでの間は、認可の判定をトークン内の単一フィールドに 依存させない形へ変える。**</div></li><li><div class=lp>**利用者が制御するデータを JSON として「書き出している」箇所も監査する**</div><div class=lw>**直列化側（`dumps`）の境界外書き込みは、 入れ子配列・NumPy float64 配列・文字列の後に数値が続くリストの3経路で成立する** （出典2・3。事実）〈重要〉—— **「JSON を解析する場所だけを見てはいけない」（出典6の専門家評価）。**</div><div class=la><b>取るべき行動</b> **ユーザ入力・外部 API の応答・DB から取った値を そのまま `orjson.dumps()` に渡している箇所を列挙する。 `OPT_SERIALIZE_NUMPY` を使っている箇所は、 移行までの間 `tolist()` で変換してから渡す。**</div></li><li><div class=lp>**マルチテナント構成のワーカーを先に直す。 キャッシュ汚染は他人の要求にも効く**</div><div class=lw>**逆直列化のキャッシュはワーカー内で操作をまたいで残り、 先の要求で汚した内容が後の無関係な利用者の要求の解析結果を変えうる** （出典1・3。事実）〈重要〉。</div><div class=la><b>取るべき行動</b> **1つのワーカープロセスが複数テナントの要求を処理する構成を特定し、 移行の優先順位を最上位にする。 移行が済むまでは、ワーカーの再起動間隔を短くすることで 汚染の持続時間を縮める（根本対処ではない）。**</div></li><li><div class=lp>**ダウングレードを回避策にしない。古い 3.8.x ホイールにも影響がある**</div><div class=lw>**Trail of Bits は「それ以前の版も影響を受ける可能性があるため ダウングレードを回避策にしないこと」と明記している**（出典1。事実）—— **CVE-2026-120506 の CVE 記録では、PyPI 上の 3.8.4〜3.8.9 の 一部ホイールが「容量検査そのものを欠いている」とされている**（出典3）〈重要〉。</div><div class=la><b>取るべき行動</b> **「古い版に固定して様子を見る」案を採らない。 依存の固定（pin）で凌ぐ運用をしている場合は、 その pin が orjson を含むかを確認する。**</div></li></ul></div></div>
+<div class="blk " id="s17"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **Python のサービスで orjson を直接または間接に使っているか （推移的依存まで確認できるか）**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **JWT のクレーム・テナント判定・権限フラグを `orjson.loads()` の結果で判断している箇所があるか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **1つのワーカープロセスが複数の利用者・テナントの要求を処理しているか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> **攻撃者が影響を与えられるデータを `orjson.dumps()` に渡している処理があるか。 `OPT_SERIALIZE_NUMPY` を使っているか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **修正版が提供されない脆弱性に対して、 移行を決定・実行する手順と予算があるか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> **依存ライブラリの採用基準に「保守者の体制」「報告への応答実績」が入っているか**</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s18"><h3>出典</h3><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月8日（最終改訂 2026年12月10日） CERT/CC（CERT Coordination Center・カーネギーメロン大学）</span> <a href="https://kb.cert.org/vuls/id/691395" target="_blank" rel="noreferrer noopener nofollow">VU#691395 Heap-based buffer overflow in orjson can lead to out-of-bounds write</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**調整機関による一次公表**（本記録の確認）—— **本記録は2026年12月12日に本文を取得し、 ①CVE-2026-120505（入れ子配列の閉じ括弧）と CVE-2026-120506 （`NumpyF64Array::write` の確保不足）の対応、 ②影響（ヒープ破壊・クラッシュ／DoS・報告者によるリモートコード実行の可能性の実証）、 ③暫定緩和策5点（入力検査／入れ子200段未満／NumPy 配列の検査／ 他ライブラリへの切り替え／最小権限とサンドボックス）、 ④ベンダー状況 Unknown・「複数回の連絡に応答なし・パッチなし」、 ⑤ベンダー通知日2026年10月19日、公表2026年12月8日、改訂2026年12月10日（改訂2）、 ⑥謝辞（Trail of Bits の Alexis Challande 氏と OpenAI の研究者が独立に発見・ 文書は Vijay Sarvepalli 氏）を確認した。**）</span></li><li><span class=rid>[3]</span> <span class=sm>2026年12月8日〜10日（CVE 記録の公開日） NVD / CVE（採番機関は CERT/CC および OpenAI）</span> <a href="https://nvd.nist.gov/vuln/detail/CVE-2026-111182" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-120506 / CVE-2026-111182 / CVE-2026-111186 / CVE-2026-111189 の CVE 記録</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**本記録は2026年12月12日に NVD の API から4件の全文を取得した**（本記録の確認）〈重要〉—— **CVE-2026-120506（公開2026-12-08・採番 cret@cert.org）: 対象は 3.10.6〜3.13.0 と 一部 3.8.x ホイール（macOS / manylinux は 3.8.4〜3.8.9、musllinux は 3.8.4〜3.8.6、 Windows は 3.8.4 と 3.8.6）。該当箇所は 3.11.9 までが `Formatter::end_array`、 3.12.0 / 3.13.0 が `CompactFormatter::array_close`。 容量検査が `debug_assert!` でリリースビルドでは消える。** **CVE-2026-111182（公開2026-12-10・OpenAI 採番）: 対象 2.0.10〜3.13.0。 キーのキャッシュのハッシュ衝突で認可フィールドを上書き・隠蔽。** **CVE-2026-111186: 対象 3.12.0 と 3.13.0。リスト／タプルの確保不足。 クラッシュ・先行要求のデータ露出・条件が揃えば任意コード実行。** **CVE-2026-111189: 対象 3.5.0〜3.13.0。解放済み memoryview の読み出し。** **OpenAI 採番の3件はいずれも「上流の orjson 3.13.0 時点で未修正」 「実際の悪用を示す証拠は把握していない」と明記。CVSS 基本値は未付与（状態 Received）。**）</span></li><li><span class=rid>[4]</span> <span class=sm>2026年12月9日 JPCERT/CC（Japan Vulnerability Notes）</span> <a href="https://jvn.jp/vu/JVNVU94173034/" target="_blank" rel="noreferrer noopener nofollow">JVNVU#94173034 orjsonにおける複数のヒープベースバッファオーバーフローの脆弱性</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**国内向けの公表**（本記録の確認）—— **本記録は2026年12月12日に本文を取得した。 公開日・最終更新日はいずれも2026/12/09。** **内容は「CERT/CC から本件に関するアドバイザリが公表されました。 CERT/CC のアドバイザリを参照してください」という参照のみで、 対象版・回避策・日本語の技術説明は含まれない**〈重要〉。）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月10日 Trail of Bits</span> <a href="https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/" target="_blank" rel="noreferrer noopener nofollow">Unpatched critical vulnerabilities in orjson</a> <span class="b kind">ブログ</span><span class=sm>（**発見者側の一次公表**（本記録の確認）—— **本記録は2026年12月12日に本文を取得し、 ①影響範囲（3.10.6 以降・3.11.x・3.12.x・3.13.0、ダウングレード不可）、 ②依存数（直接約3,000・間接約17,000）とダウンロード数（1日約800万回）、 ③PyJWT を用いたキャッシュ汚染の実演コードと出力、 ④キャッシュが操作をまたいで残ること、 ⑤開示タイムライン（7月25日発見・8月6日連絡・8月14日 3.12.0・ 8月19日 OpenAI 独自発見・8月26日唯一の返信）、 ⑥meteorjson の方針（API 互換・2027年5月31日まで修正・移行手順）、 ⑦GPT-5.6 / GPT-6 / GPT-6 Cyber を用いた発見であること、 ⑧謝辞を確認した。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[5]</span> <span class=sm>2026年12月10日 The Hacker News</span> <a href="https://thehackernews.com/2026/12/python-library-with-238-million-monthly.html" target="_blank" rel="noreferrer noopener nofollow">Python Library With 238 Million Monthly Downloads Has Unpatched Code Execution Flaws</a> <span class="b kind">記事</span><span class=sm>（**報道**（本記録の確認）—— **見出しの「月2億3,800万ダウンロード」は、 Trail of Bits の「1日約800万回」と同じ母数の別表現と読める（数値5の注記参照）。** **本文は取得できなかった（Cloudflare の保護により 403）。 本記録が確認したのは、収集済みの記事ファイルに残る冒頭部分である。**）</span></li><li><span class=rid>[6]</span> <span class=sm>2026年12月11日 CSO Online</span> <a href="https://www.csoonline.com/article/4259694/unpatched-orjson-flaws-expose-python-apps-to-code-execution-and-forged-tokens.html" target="_blank" rel="noreferrer noopener nofollow">Unpatched orjson flaws expose Python apps to code execution and forged tokens</a> <span class="b kind">記事</span><span class=sm>（**本記録の起点となった報道**（本記録の確認）—— **一次資料に無い情報として、 ①Seth Larson 氏が11月17日をアドバイザリ公表の期限に設定し応答なく過ぎたこと、 ②Security Brigade の Yash Kadakia 氏の評価 （トークンのシナリオの現実性・「最終リリース日」が CISO に何も伝えないこと・ 本番から辿って認可サービスとマルチテナントのワーカーを優先すべきこと）、 ③開発者が取材に応じなかったことを伝えている。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s19"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月12日</span> <span class="b rev">新規作成</span> **CSO Online の報道（出典6・2026年12月11日）を起点に、 一次資料として Trail of Bits の記事（出典1・12月10日）、 CERT/CC の VU#691395（出典2・12月8日公表／12月10日改訂）、 CVE 記録4件の全文（出典3）、 JPCERT/CC の JVNVU#94173034（出典4・12月9日）を取得して作成した** （本記録の整理）—— **裏取りで判明した2点を齟齬に記録した。 ①CERT/CC の note と CVE 記録で、CVE 番号と欠陥の対応が食い違っている（齟齬1）。 ②CVE-2026-120505 は NVD にも MITRE の CVE API にも記録が無い（齟齬2）。** **報道が伝える「11月17日の期限」は出典1の取得範囲に対応する記述が無く、 報道由来として齟齬3に明示した。** **ダウンロード数は「1日約800万回」（一次公表）を主とし、 見出しの「月2億3,800万回」は同じ母数の別表現として齟齬4に整理した。**</li></ul></div></div>
+<div class="blk " id="s20"><h3>タグ</h3><span class="b tag">orjson</span><span class="b tag">meteorjson</span><span class="b tag">Python</span><span class="b tag">JSON</span><span class="b tag">OSS</span><span class="b tag">サプライチェーン</span><span class="b tag">未修正脆弱性</span><span class="b tag">ヒープオーバーフロー</span><span class="b tag">キャッシュ汚染</span><span class="b tag">JWT</span><span class="b tag">Trail of Bits</span><span class="b tag">OpenAI</span><span class="b tag">CERT/CC</span><span class="b tag">JPCERT/CC</span><span class="b tag">保守者不在</span><span class="b tag">海外</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-12 09:06 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
