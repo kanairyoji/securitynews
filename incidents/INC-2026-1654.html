@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>はてなブログにSSRF悪用の侵入 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1654</span>はてなブログにSSRF悪用の侵入</h1>
+<header class="site-header">
+  <p class="subtitle">**2026年12月11日、株式会社はてなは「はてなブログ」の脆弱性を悪用した
+第三者による不正アクセスで、利用者情報の漏えいとアカウントの不正利用が
+あったと公表した**（出典1）〈重要〉——
+**外部URLの内容を取得する機能（ブログカード等）が、内部ネットワークあての
+接続を遮断する仕組みをすり抜けられる不備を持っており、
+そこから内部サーバーへ到達された**（出典1）。
+**一般に「SSRF」と呼ばれる類型にあたる**（出典3。類型の当てはめは出典3と本記録）。
+**内部サーバーの稼働状況ページが、内部網からであれば認証なしで、
+処理中の通信の中身まで表示する設定だったため、
+攻撃者は「他人の通信」を読み取れた**（出典1）〈重要〉——
+**ログイン状態を保つセッション情報が URL に含まれる形で送られる通信が
+あったため、パスワードを知らなくても 128名のアカウントに
+なりすませる状態になっていた**（出典1）〈重要〉。
+**なりすまされたアカウントのうち1つが従業員のもので、
+そこから従業員向け管理画面が閲覧された**（出典1）——
+**はてなは「従業員の端末や操作は原因ではないことを確認済み」としている**
+（出典1）。
+**同じ脆弱性から内部の検索用データベースへの到達も試みられ、
+下書き記事の本文 381件（200ブログ）が読み出された**（出典1）〈重要〉——
+**ブログ上ですでに削除された記事が含まれており、
+記事削除時に検索用データベースから消す処理が漏れていたためだと
+説明している**（出典1）。
+**はてなは12月7日21時ごろにエラー監視で不審な操作を検知し、
+12月8日3時45分までに 79,574名を予防的にログアウト状態にした**（出典1）——
+**この 79,574名は予防措置の対象であって、
+漏えい等の対象者数ではない**（出典1）〈重要〉。
+**12月8日に機能を一時停止した際、はてなは開発ブログで
+「ブログカード等の一部機能が表示されない事象」とだけ告知し、
+不正アクセスには触れなかった**（出典2）〈重要〉——
+**12月11日の追記で、この機能停止が不正アクセスへの対応だったことと、
+当時は原因と侵害範囲が判明しておらず予防的措置を優先したため
+説明を控えたことを明らかにした**（出典2）。</p>
+  <div><span class="b type">不正アクセス・侵害</span><span class="b type2">意図せぬ露出（設定不備等で外部から到達可能だった）</span><span class="b st">続報が続いている</span><span class="b jr">日本の組織が当事者</span><span class="b cause">設計・実装上の不備</span><span class="b cause">権限管理の不備</span><span class="b cause">設定不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月11日16時30分（はてなの公表）</span>
+  <span>最終更新: 2026年12月14日（piyolog のまとめを起点に、はてなの一次公表2本を直接取得して照合した時点）</span>
+</div>
+
+<div class="lead"><p><strong>ブログカードを出すための「外部のURLを取りに行く機能」が、内部ネットワークへの踏み台になりました</strong>（出典1）〈重要〉。<strong>攻撃者はそこから、内部サーバーの「稼働状況を表示するページ」に到達します。このページは内部網からであれば認証なしで見られ、しかも処理中の通信の中身（接続元IPアドレスとアクセス先URL）まで表示する設定でした</strong>（出典1）。</p>
+<p><strong>ここに、3つめの不備が重なります</strong>（出典1）〈重要〉—— <strong>ログイン状態を保つためのセッション情報が、URL に含まれる形で送られる通信があったのです。</strong> <strong>稼働状況ページに映った「他人のアクセス先URL」の一部に、そのままログインの鍵が載っていました。</strong> <strong>パスワードは漏れていません。しかし、パスワードは要りませんでした</strong>（出典1。整理は本記録）。</p>
+<p><strong>結果として、128名のアカウントがなりすまして使われました</strong>（出典1）。<strong>そのうち1つが従業員アカウントで、従業員向けの管理画面が開きます</strong>（出典1）〈重要〉—— <strong>はてなは「従業員の端末や操作は原因ではないことを確認済み」と明記しており、入口はあくまで利用者のセッション情報でした</strong>（出典1）。</p>
+<p><strong>4つめの不備——内部の検索用データベースへの接続制限が不十分だったこと——が、もう一つの出口になりました</strong>（出典1）。<strong>読み出されたのは下書き記事の本文 381件（200ブログ）。そこには「ブログ上ですでに削除された記事」が含まれていました</strong>（出典1）〈重要〉—— <strong>記事を消したとき、検索用データベースからも消す処理が漏れていたためです</strong>（出典1）。</p>
+<p><strong>検知はエラー監視からでした</strong>（出典1）。<strong>12月6日23時33分ごろに始まった不正アクセスを、12月7日21時ごろに不審な操作として捉えています——約21時間半後です</strong>（出典1。算出は本記録）。<strong>そこから12月8日3時45分までに 79,574名と全従業員のログイン状態を無効化し、2時ごろに機能を止め、14時55分ごろに修正して戻しました</strong>（出典1）。<strong>この 79,574名は「広く対象にした予防措置」の数であって、漏えいの対象者数ではありません</strong>（出典1）〈重要〉。</p>
+<p><strong>公表までの3日間、はてなは機能停止だけを「ブログカード等の一部機能が表示されない事象」として告知し、不正アクセスには触れませんでした</strong>（出典2）〈重要〉。<strong>12月11日の追記で、この機能停止が不正アクセス対応だったこと、当時は原因も侵害範囲も分からず予防的措置を優先したため説明を控えたことを明らかにしています</strong>（出典2）。<strong>この判断の是非は、本記録では「評価できる材料が揃っている」としてresponse.decisions に置きました</strong>（本記録の方針）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（9件）">公表・報道からわかったこと（9件）</a></li><li><a href="#s15" title="事案の詳細">事案の詳細</a></li><li><a href="#s16" title="経過">経過</a></li><li><a href="#s17" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s18" title="波及の構造">波及の構造</a></li><li><a href="#s19" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s20" title="対応の評価">対応の評価</a></li><li><a href="#s21" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s22" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s23" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s24" title="出典">出典</a></li><li><a href="#s25" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s26" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>8</span></div><ul><li><span class=ui>攻撃者が内部網あての接続の遮断をすり抜けた具体的な方法</span><span class="b rsn">意図的に非開示</span><div class=sm>**はてなが明らかにしているのは「遮断をすり抜けられる不備があった」ことまでで、 すり抜けた方法は示されていない**（出典1・3）〈重要〉—— **出典3 も脚注で同じ留保を置いている**（出典3）。 **攻撃手法を公開しない判断は、同種の構成を持つ他社が 同じ攻撃を受けることを避ける意味では妥当だが、 読者が自社の実装を点検するための手がかりは減る**（本記録の評価）。</div></li><li><span class=ui>セッション情報が URL に含まれる形で送られていた通信の種類</span><span class="b rsn">公表されていない</span><div class=sm>**「ログイン状態を保つためのセッション情報が、URL に含まれる形で 送られる通信があった」とあるだけで、どの機能・どのAPIの通信かは 示されていない**（出典1・3）〈重要〉—— **自社に同じ作りがないかを点検するには、 「クエリ文字列や経路にトークンを載せている通信が無いか」を 自分で洗い出すしかない**（本記録の評価）。</div></li><li><span class=ui>エラー監視で検知した「不審な操作」の中身</span><span class="b rsn">公表されていない</span><div class=sm>**検知の端緒がエラー監視であったことは示されているが、 どんなエラーが何件出たのかは公表されていない**（出典1）〈重要〉—— **「侵入検知の仕組みではなくアプリケーションのエラーで気づいた」という 事実そのものは、他社にとって学びのある情報である**（本記録の評価）—— **内容が分かれば再現可能な検知観点になったが、そこまでは出ていない。**</div></li><li><span class=ui>攻撃者の素性・目的・帰属</span><span class="b rsn">捜査上の理由</span><div class=sm>**攻撃者に関する記述は「第三者」のみで、 素性・所在・動機・組織的背景は一切公表されていない**（出典1）〈重要〉—— **はてなは12月9日に警察へ相談しており、 捜査上の理由で開示されない可能性がある**（本記録の推定）。 **第三者が使用したアカウントは停止されている**（出典1・3）。</div></li><li><span class=ui>相談した警察組織名・被害届の提出の有無</span><span class="b rsn">公表されていない</span><div class=sm>**「警察に相談」としか書かれていない**（出典1）〈重要〉—— **都道府県警察名、相談が被害届・告訴にまで進んだかは示されていない** （確認は本記録）。</div></li><li><span class=ui>区分④「最大2,170名」と「最大52名」の「最大」の理由</span><span class="b rsn">公表されていない</span><div class=sm>**はてなは人数を「12月11日時点の最大の見込み」と総括しているが、 個々の数値について何を上限として算定したかは説明していない**（出典1）〈重要〉—— **区分①については「判定できない4,102名を含む」と内訳が示されているのに対し、 区分④とエクスポートの52名には内訳が無い**（出典1。対比は本記録）。</div></li><li><span class=ui>はてな匿名ダイアリーから読み出された投稿の件数</span><span class="b rsn">公表されていない</span><div class=sm>**「公開済みの投稿のタイトルと本文も読み出された」とあるが件数は無い** （出典1）〈重要〉—— **アクセス先のデータベースには投稿者を識別する情報が含まれていなかった ことは明記されている**（出典1）—— **匿名ダイアリーは「誰が書いたか」が本質的な秘密であるため、 識別情報が同じデータベースに無かったことは結果として効いた** （本記録の評価）。</div></li><li><span class=ui>購読しているブログの関係（非公開のブログ名を含む）を閲覧された人数</span><span class="b rsn">公表されていない</span><div class=sm>**管理画面経由で閲覧された項目として挙げられているが、 人数の記載が無い**（出典1）〈重要〉—— **他の項目（92名・2名・100名・3名・最大400名）には人数があるため、 この項目だけ欠けている**（確認は本記録）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>株式会社はてな</span><span class="b role">被害組織</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>警察（相談先。都道府県警察名は公表されていない）</span><span class="b role">捜査機関</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>所管官庁（個人情報保護委員会とみられるが、告知に名称の記載はない）</span><span class="b role">主務官庁（処分主体ではない）</span><span class="b lc">間接言及</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>piyolog（セキュリティ技術者による事案まとめ）</span><span class="b role">報告したベンダー</span><span class="b lc">推定</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>区分①（セッション情報・接続元IP・アクセス先URLが読み取られたおそれのある利用者）</span><span class="b conf">最大</span><span class="b org">公表値</span></div><div class=fv>18,835<span class=fu>名</span></div><div class=fn>**「最大18,835名」であり、そのうち 4,102名は記録の状況から 対象かどうかを判定できない**（出典1）〈重要〉—— **「最大」の意味は、判定不能の 4,102名を含めた上限という意味である** （出典1。整理は本記録）。 **したがって確実に対象といえるのは 14,733名にとどまる （差の算出は本記録。はてな自身はこの数を示していない）**〈重要〉。 **人数は12月11日時点の最大の見込みであり、区分は重複することがある**（出典1）。</div></div><div class=fig><div class=fh><span class=fl>区分①のうち、記録の状況から対象かどうかを判定できない利用者</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>4,102<span class=fu>名</span></div><div class=fn>**「記録の状況から対象かどうかを判定できない」人数である**（出典1）〈重要〉—— **区分①の最大値 18,835名の 21.8% を占める**（算出は本記録）—— **ログが足りず「シロともクロとも言えない」範囲が2割あることを、 はてなは丸めずに別掲した**（本記録の評価）。</div></div><div class=fig><div class=fh><span class=fl>区分②（読み取られた情報でなりすまして利用されたことが確認された利用者）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>128<span class=fu>名</span></div><div class=fn>**セッション情報があればパスワードがなくてもなりすませる状態だった** （出典1）〈重要〉—— **読み取られた情報にパスワードとクレジットカード番号は含まれない**（出典1）。 **「確認された」数であり、区分①の上限 18,835名のうち 実際に悪用まで至ったのは 0.68% である**（算出は本記録）。</div></div><div class=fig><div class=fh><span class=fl>区分③（従業員アカウント経由で従業員向け管理画面の情報を閲覧された利用者）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>92<span class=fu>名</span></div><div class=fn>**アカウントの登録情報（メールアドレスを含まない）を閲覧された人数** （出典1）〈重要〉—— **管理画面経由ではこのほかに、 有料プランの契約・決済の履歴（クレジットカード番号を含まない）2名、 新規登録者の一覧に表示されたはてなIDとメインのブログ名 100名、 参加しているブログと権限 3名、 記事や固定ページの情報 最大400名が閲覧されている**（出典1）。</div></div><div class=fig><div class=fh><span class=fl>区分④（下書き記事を検索用データベースから読み出された利用者）</span><span class="b conf">最大</span><span class="b org">公表値</span></div><div class=fv>2,170<span class=fu>名</span></div><div class=fn>**「最大2,170名」。12月11日時点の最大の見込みである**（出典1）〈重要〉—— **「最大」は、読み出されたデータから利用者を特定しきれない分を 含めた上限とみられるが、はてなは最大とした理由を示していない** （本記録の読み）〈未確定6〉。</div></div><div class=fig><div class=fh><span class=fl>予防的にログアウト状態にした利用者</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>79,574<span class=fu>名</span></div><div class=fn>**「情報が読み取られたおそれのある方を広く対象として」 予防的にログアウト状態にした人数で、12月8日3時45分までに完了した** （出典1）〈重要〉—— **漏えい等の対象者数ではない**（出典1）〈重要〉—— **区分①の最大値 18,835名の約4.2倍であり、 はてなは「疑わしきは全部切る」側に倒している**（算出・評価は本記録）。 **ログアウトされた全員が区分①〜④の対象というわけではなく、 該当の有無は問い合わせ窓口で確認できるとしている**（出典1）。 **この数が「被害者数」として一人歩きしやすい**〈差異2〉。</div></div><div class=fig><div class=fh><span class=fl>なりすましでブログ記事を書き換えられた利用者</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>3<span class=fu>名</span></div><div class=fn>**区分②の128名のうち、記事の書き換えが確認されたのは3名**（出典1）〈重要〉—— **このほか計6名のアカウントで、記事の作成、 第三者によって作成された記事の削除、設定の変更が行われた**（出典1）。 **読み取りだけでなく「書き込み」まで到達している**（本記録の整理）。</div></div><div class=fig><div class=fh><span class=fl>記事データ全体（下書きを含む）をエクスポート機能で持ち出された利用者</span><span class="b conf">最大</span><span class="b org">公表値</span></div><div class=fv>52<span class=fu>名</span></div><div class=fn>**「最大52名」のブログで、記事データ全体（下書きを含む）が エクスポート機能で持ち出された**（出典1）〈重要〉—— **「最大」は、エクスポート操作の記録から持ち出しが完了したと 断定できない分を含めた上限とみられる（はてなは理由を示していない）** （本記録の読み）。 **同じ52名について、記事の閲覧・投稿用メールアドレス・ 投稿用APIキーの閲覧も確認されている**（出典1）〈重要〉—— **攻撃者は正規のエクスポート機能を使っており、 脆弱性ではなく「正しく動く機能」が持ち出しの手段になった** （本記録の評価）。</div></div><div class=fig><div class=fh><span class=fl>はてなパークスで第三者による利用登録の操作をされた利用者</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>122<span class=fu>名</span></div><div class=fn>**区分②の128名のうち 122名で、はてなパークスの利用登録が 第三者の操作で行われた**（出典1）〈重要〉—— **投票と閲覧の履歴を見られたのは5名**（出典1）。 **なりすましの影響が、利用者が使っていなかったサービスにまで 及んでいることを示す**（本記録の読み）。</div></div><div class=fig><div class=fh><span class=fl>はてなフォトライフの非公開フォルダの画像と閲覧用URLを見られた利用者</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>18<span class=fu>名</span></div><div class=fn>**非公開フォルダの画像と閲覧用URLが対象**（出典1）〈重要〉—— **はてなブックマークでは、非公開のブックマークと「あとで読む」の一覧が 最大7名で見られている**（出典1）。 **閲覧用URLは12月9日に無効化・再発行された**（出典1）。</div></div><div class=fig><div class=fh><span class=fl>検索用データベースから読み出された下書き記事の本文</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>381<span class=fu>件</span></div><div class=fn>**381件・200ブログ分である**（出典1）〈重要〉—— **「件」は記事の数、「ブログ」は対象のブログ数であり、 人数（区分④の最大2,170名）とは母数が違う**（本記録の明示）。 **このほか下書き記事の識別子 約2,900件、公開済みの記事 80件が 読み出されている**（出典1）。 **読み出されたデータにはブログ上ですでに削除された記事が含まれる—— 記事削除時に検索用データベースからも削除する処理が漏れていたため** （出典1）〈重要〉。</div></div><div class=fig><div class=fh><span class=fl>検索用データベースから読み出された下書き記事の識別子</span><span class="b conf">約</span><span class="b org">公表値</span></div><div class=fv>2,900<span class=fu>件</span></div><div class=fn>**「約2,900件」。本文ではなく識別子である**（出典1）〈重要〉—— **本文（381件）の約7.6倍あり、 「中身は取られていないが存在は知られた」範囲のほうが広い** （算出・整理は本記録）。</div></div><div class=fig><div class=fh><span class=fl>最初の不正アクセスから検知までの時間</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>21.45<span class=fu>時間</span></div><div class=fn>**12月6日23時33分ごろ → 12月7日21時ごろで、約21時間27分である** （出典1。算出は本記録）〈重要〉—— **はてな自身はこの所要を示していない**（確認は本記録）。 **「ごろ」同士の差なので分単位の精度は無い**（本記録の留保）。</div></div><div class=fig><div class=fh><span class=fl>検知から公表までの日数</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>3.8<span class=fu>日</span></div><div class=fn>**12月7日21時ごろ → 12月11日16時30分で、約3日19時間30分である** （出典1。算出は本記録）〈重要〉—— **はてなは「公表までは被害範囲の特定の調査に時間がかかった」と 説明している**（出典3 経由。出典1 にも同趣旨の記述がある）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**外部入力をもとにサーバーが通信する機能（ブログカード）を踏み台に 内部網へ入り、内部の「稼働状況ページ」で他人の通信を読み、 そこに載っていたセッション情報でなりすます、という経路である** （出典1）〈重要〉—— **入口・読み取り・なりすまし・持ち出しのどの段階も、 個別には「よくある不備」である**（本記録の評価）—— **4つが直列につながったことが本件の核心である。** **以下の段階は、はてなが公表した「攻撃の流れ」（5段階）に 本記録が ATT&amp;CK 的な段階名を当てたものである**（出典1。当てはめは本記録）—— **はてなが段階名を示したわけではない。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs>[1] [3]</span></div><div>**外部URLの内容を取得する機能（ブログカード等）の脆弱性を悪用し、
+はてなの内部ネットワーク上のサーバーにアクセスできる状態になった**
+（出典1）〈重要〉——
+**この機能は「外部ネットワークあての接続は通すが、
+内部ネットワークあての接続は遮断する」仕組みを持っていたが、
+それをすり抜けられる不備があった**（出典1）。
+**一般に「SSRF（サーバーサイドリクエストフォージェリ）」と呼ばれる
+類型にあたる**（出典3。当てはめは出典3と本記録）——
+**はてなの告知にこの語は現れない**〈差異1〉。
+**すり抜けた具体的な方法は公表されていない**〈未確定1〉。
+</div><div class=fn>根拠: はてなが原因の第1点として明記（出典1）</div></li><li><div class=stg><span class="b stage">2. 内部探索</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**内部ネットワーク上のサーバーから、
+稼働状況を表示するページに到達した**（出典1）〈重要〉——
+**このページは内部ネットワークからであれば認証なしで閲覧でき、
+処理中の通信の情報が表示される設定だった**（出典1）。
+**はてなは12月8日にこのページを廃止またはアクセス制限した**（出典1）。
+</div><div class=fn>根拠: はてなが原因の第2点として明記（出典1）</div></li><li><div class=stg><span class="b stage">3. 認証情報アクセス</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**稼働状況ページに映った「処理中の利用者の通信」から、
+接続元IPアドレスとアクセス先のURLを読み取った**（出典1）〈重要〉——
+**一部のURLには、ログイン状態を保つためのセッション情報が
+含まれていた**（出典1）。
+**読み取りの対象は12月6日23時33分ごろから
+12月8日1時37分ごろまでに処理された通信である**（出典1）。
+**読み取られた情報にパスワードとクレジットカード番号は含まれない**
+（出典1）〈重要〉——
+**しかしセッション情報があればパスワードは不要だった**（出典1）。
+</div><div class=fn>根拠: はてなが「攻撃の流れ」の第2段階として明記（出典1）</div></li><li><div class=stg><span class="b stage">4. 横展開</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**読み取ったセッション情報を使い、128名のアカウントになりすまして
+はてなのサービスを利用した**（出典1）〈重要〉——
+**影響は「はてなブログ」にとどまらず、
+はてなパークス（122名で利用登録の操作・5名で投票と閲覧の履歴）、
+はてなブックマーク（最大7名で非公開のブックマークと「あとで読む」）、
+はてなフォトライフ（18名で非公開フォルダの画像と閲覧用URL）に及んだ**
+（出典1）。
+**共通のログイン状態が、サービス間の横移動をそのまま可能にした**
+（本記録の整理）。
+</div><div class=fn>根拠: はてなが「攻撃の流れ」の第3段階として明記（出典1）</div></li><li><div class=stg><span class="b stage">5. 権限昇格</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**なりすまされたアカウントのうち1つが従業員のもので、
+このアカウントを通じて従業員向けの管理画面が閲覧された**
+（出典1）〈重要〉——
+**はてなは「従業員の端末や操作は原因ではないことを確認済み」と
+明記している**（出典1）。
+**管理画面では、利用者のアカウント登録情報 92名、
+有料プランの契約・決済の履歴 2名、
+新規登録者の一覧のはてなIDとメインのブログ名 100名、
+参加しているブログと権限 3名、
+記事や固定ページの情報 最大400名、
+購読しているブログの関係（非公開のブログ名を含む）が閲覧された**
+（出典1）。
+</div><div class=fn>根拠: はてなが「攻撃の流れ」の第4段階として明記（出典1）</div></li><li><div class=stg><span class="b stage">6. 収集</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**同じ脆弱性を悪用して内部の検索用データベースへのアクセスが試行され、
+一部の情報が読み取られた**（出典1）〈重要〉——
+**読み出されたのは、はてなブログの下書き記事の本文 381件（200ブログ）、
+下書き記事の識別子 約2,900件、公開済みの記事 80件**（出典1）。
+**読み出されたデータにはブログ上ですでに削除された記事が含まれる——
+記事を削除した際に検索用データベースからも削除する処理が
+漏れていたため**（出典1）〈重要〉。
+**はてな匿名ダイアリーの公開済みの投稿のタイトルと本文も読み出されたが、
+アクセス先のデータベースには投稿者を識別する情報が
+含まれていなかった**（出典1）。
+</div><div class=fn>根拠: はてなが「攻撃の流れ」の第5段階として明記（出典1）</div></li><li><div class=stg><span class="b stage">7. 持ち出し</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**最大52名のブログで、記事データ全体（下書きを含む）が
+エクスポート機能で持ち出された**（出典1）〈重要〉——
+**同じ52名について、記事の閲覧、
+投稿用メールアドレスと投稿用APIキーの閲覧も確認されている**（出典1）。
+**持ち出しに使われたのは脆弱性ではなく、
+利用者向けに用意された正規のエクスポート機能である**
+（本記録の整理）〈重要〉。
+**はてなは12月8日から9日にかけて、被害利用者の投稿用APIキーと
+投稿用メールアドレスを無効化した**（出典1）。
+</div><div class=fn>根拠: はてなが区分②の確認された被害として明記（出典1）</div></li><li><div class=stg><span class="b stage">8. 影響（暗号化・破壊・改ざん）</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**区分②の128名のうち、3名のブログ記事が書き換えられた**（出典1）〈重要〉——
+**このほか計6名のアカウントで、記事の作成、
+第三者によって作成された記事の削除、設定の変更が行われた**（出典1）。
+**有料プランの契約や決済の不正利用は確認されていない**（出典1）。
+**読み取りにとどまらず、公開されている記事の内容が
+書き換えられた点が本件の影響の性質を決めている**
+（本記録の評価）——
+**ブログは読者に対する発信の場であり、
+書き換えは利用者の信用そのものに触れる。**
+</div><div class=fn>根拠: はてなが区分②の確認された被害として明記（出典1）</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>最初の不正アクセスから検知まで</div><div class=mv>1<span class=fu>日</span></div></div><div class=met><div class=ml>検知から脆弱性のあった機能の一時停止まで</div><div class=mv>1<span class=fu>日</span></div></div><div class=met><div class=ml>検知から不正アクセスの公表まで</div><div class=mv>4<span class=fu>日</span></div></div><div class=met><div class=ml>検知から対象利用者への本人通知まで</div><div class=mv>4<span class=fu>日</span></div></div><div class=met><div class=ml>検知から所管官庁への報告まで</div><div class=mv>4<span class=fu>日</span></div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**検知から約5時間後に、脆弱性のあった外部URL取得機能を止めた**（出典1）〈重要〉—— **修正のうえ、同日14時55分ごろに再開している（停止は約13時間）** （出典1・2）。</div><div class=fn><b>トレードオフ:</b> **ブログカード等の埋め込みが約13時間、利用者に見えなくなった** （出典1・2）〈重要〉—— **記事画面で URL のタイトルや埋め込みが出ない状態になり、 利用者には障害として映った。** **捨てたのは「平常どおりの表示」であり、 さらに「止めた理由を説明する機会」も同時に見送っている** （出典2。評価は本記録）。</div></li><li><div class=ui>**情報が読み取られたおそれのある利用者を広く対象に、 全従業員とあわせてログイン状態を無効化した。 12月8日3時45分までに 79,574名**（出典1）〈重要〉—— **区分①の最大値 18,835名の約4.2倍を切った**（算出は本記録）。</div><div class=fn><b>トレードオフ:</b> **漏えい等の対象ではない利用者も含め、 区分①の最大値の約4.2倍にあたる 79,574名を巻き込んだ** （出典1。算出は本記録）〈重要〉—— **捨てたのは「対象を絞ってから切る」精度である。** **突然ログアウトされた理由が分からない利用者が多数発生し、 問い合わせ窓口での該当確認という受け皿が必要になった**（出典1）。</div></li><li><div class=ui>**12月8日の機能停止は「ブログカード等の一部機能が表示されない事象」として 告知し、不正アクセスには触れなかった。 不正アクセスの公表は12月11日16時30分である**（出典1・2）〈重要〉—— **12月11日の追記で、 「告知時点では原因と侵害範囲が分からず、予防的な措置を優先したため 説明を控えていた」と説明し、詫びている**（出典2）。</div><div class=fn><b>トレードオフ:</b> **公表の精度を取り、利用者が自分のアカウントを点検し始める 3日間を捨てた**（本記録の評価）〈重要〉—— **12月8日の告知を「障害」として出したことで、 強制ログアウトされた利用者は理由を障害と解釈した。** **原因4点・4区分の人数まで固めた公表と引き換えに、 その間の利用者の自衛の機会が失われている。**</div></li><li><div class=ui>**対象利用者を4区分に整理し、区分ごとの人数、 区分①の内訳（判定できない 4,102名を含む）、 追加で閲覧された可能性のある情報と人数（最大697名・103名・41名）、 サービス別の影響、検索用データベースから読み出されたデータの件数、 実施済みと今後の対策を公表した**（出典1）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **攻撃手法の詳細（遮断をすり抜けた方法、 セッション情報が載っていた通信の種類、 検知したエラーの中身）を出さない側に倒した** （出典1。確認は本記録）〈重要〉—— **同じ構成を持つ他社が同じ攻撃を受ける危険は下がるが、 読者が自社の実装を点検する手がかりも減る。**</div></li><li><div class=ui>**対象利用者には12月11日中に順次メールで連絡し、 予防的にログアウトされただけの利用者は、 自分が対象かどうかを問い合わせ窓口で確認できるようにした**（出典1）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **通知を区分①〜④に絞ったため、 予防的にログアウトされただけの 6万名規模の利用者には 「自分が対象か」が自動では届かない** （出典1。規模の概算は本記録）〈重要〉—— **捨てたのは「全員に自動で知らせる」確実さであり、 代わりに問い合わせ窓口という能動的な確認経路を置いた。**</div></li></ul></div>
+<section id="s6"><h2>ブログカードを出すための「外部URLを取りに行く機能」が、内部網への入口になった<span class="b slot">原因・手口</span></h2><p><strong>入口は、はてなブログが備える「外部URLの内容を取得する機能」です</strong>（出典1）〈重要〉。<strong>記事に URL を貼るとタイトルや概要がカード状に表示される、あの機能です。仕組みとしては、はてなのサーバーが利用者の代わりにその URL へ通信しに行きます。</strong></p>
+<p><strong>この機能には、内部ネットワークあての接続を遮断する仕組みが入っていました。入っていたうえで、すり抜けられました</strong>（出典1）。<strong>はてなは原因の第1点として「内部ネットワークあての接続を遮断する仕組みをすり抜けられる不備」を挙げています</strong>（出典1）——<strong>12月8日に修正済みです。</strong></p>
+<p><strong>一般に「SSRF」と呼ばれる類型にあたります</strong>（出典3）〈重要〉—— <strong>ただし、この語ははてなの告知には現れません。類型名を当てはめたのは出典3 であり、本記録もその整理に従っています</strong>（出典1・3。確認は本記録）〈差異1〉。</p>
+<p><strong>すり抜けた具体的な方法は公表されていません</strong>（出典1・3）〈未確定1〉。<strong>出典3 も脚注で「告知が明らかにしているのは遮断をすり抜けられる不備があったことまで」と留保しています</strong>（出典3）。<strong>攻撃手法を伏せる判断自体は、同じ構成を持つ他社がそのまま攻撃を受けるのを避ける意味で妥当です</strong>（本記録の評価）—— <strong>一方で、読者が自社の実装を点検する手がかりは減ります。</strong></p>
+<p><strong>自社で確認すべきは「遮断の方式」です</strong>（本記録の推奨）〈重要〉。<strong>ブラックリスト（内部アドレスを拒否する）で作っていると、名前解決の結果と実際の接続先がずれる経路、リダイレクトで内部へ向かう経路、アドレスの別表記など、抜け道の数を数えきれません。</strong> <strong>ホワイトリストで作るか、そもそも内部網への経路を持たない区画から通信させるか、のどちらかに寄せる必要があります。</strong></p></section>
+<section id="s7"><h2>「内部網からなら認証なし」という便利さが、他人の通信を読める窓になった<span class="b slot">原因・手口</span></h2><p><strong>内部網に入った攻撃者が到達したのは、内部サーバーの稼働状況を表示するページでした</strong>（出典1）〈重要〉。<strong>このページは2つの性質を持っていました。①内部ネットワークからであれば認証なしで閲覧できる。②処理中の通信の情報が表示される</strong>（出典1）。</p>
+<p><strong>運用の道具としては、ごく自然な作りです</strong>（本記録の評価）。<strong>障害のとき、いま何の処理が走っているかを即座に見たい。そのために認証を挟まず、中身まで出す。社内からしか見えないのだから、という前提があります。</strong></p>
+<p><strong>その前提を壊したのが、1つめの不備でした</strong>（本記録の整理）〈重要〉—— <strong>外部URL取得機能を踏み台にすれば、攻撃者の通信も「内部ネットワークから」になります。</strong></p>
+<p><strong>ここで読み取られたのは、接続元IPアドレスとアクセス先のURLです</strong>（出典1）。<strong>そして3つめの不備——ログイン状態を保つためのセッション情報が URL に含まれる形で送られる通信があった——が重なります</strong>（出典1）〈重要〉。<strong>「他人のアクセス先URL」の一部に、ログインの鍵が載っていました。</strong></p>
+<p><strong>はてなは稼働状況ページを12月8日に廃止またはアクセス制限し、URL にセッション情報を含むリクエストも同日に廃止しています</strong>（出典1）。</p>
+<p><strong>ここから引ける教訓は2つです</strong>（本記録の評価）〈重要〉。<strong>第一に、「内部網からのみ」を認証の代わりに使わないこと。認証を掛けない判断は、同時に「誰が見たか」を記録しない判断になります——本件でも、この段階で検知できたかどうかは公表されていません</strong>（出典1。確認は本記録）。<strong>第二に、運用画面に処理中の通信の中身をそのまま出さないこと。識別子だけを出し、中身は別の権限で見る設計にできます。</strong></p></section>
+<section id="s8"><h2>パスワードは漏れていない。しかしパスワードは要らなかった<span class="b slot">被害規模・影響範囲</span></h2><p><strong>はてなは「読み取られた情報にパスワードとクレジットカード番号は含まれない」と明記しています</strong>（出典1）〈重要〉。<strong>同時に、こうも書いています——「セッション情報があればパスワードがなくてもなりすませる状態だった」</strong>（出典1）。</p>
+<p><strong>この2文は矛盾していません</strong>（本記録の整理）〈重要〉。<strong>パスワードは「ログイン状態を得るための手段」であって、ログイン状態そのものではありません。セッション情報は、すでに得られたログイン状態を持ち歩くための札です。札が取られれば、手段は迂回されます。</strong></p>
+<p><strong>結果として、128名のアカウントがなりすまして使われました</strong>（出典1）。<strong>区分①（読み取られたおそれ）の最大 18,835名に対して 0.68% です</strong>（算出は本記録）—— <strong>読み取られた範囲の全部が使われたわけではありません。</strong></p>
+<p><strong>問題は、使われた先の広さです</strong>（本記録の評価）〈重要〉。<strong>はてなの各サービスは共通のログイン状態を使うため、なりすましははてなブログに閉じませんでした</strong>（出典1）。</p>
+<ul>
+<li><strong>はてなブログ：記事の閲覧、ブログのエクスポート、投稿用メールアドレスと投稿用APIキーの閲覧（52名）</strong></li>
+<li><strong>はてなパークス：第三者による利用登録の操作（122名）、投票と閲覧の履歴（5名）</strong></li>
+<li><strong>はてなブックマーク：非公開のブックマーク、「あとで読む」の一覧（最大7名）</strong></li>
+<li><strong>はてなフォトライフ：非公開フォルダの画像と閲覧用URL（18名）</strong></li>
+</ul>
+<p><strong>はてなパークスの 122名という数字は、区分②の128名のほぼ全員にあたります</strong>（算出は本記録）〈重要〉—— <strong>利用登録の操作が第三者によって行われたということは、その利用者が使っていなかったサービスにまでアカウントが広げられたことを意味します。</strong></p>
+<p><strong>共通ログインは利用者の利便であり、同時に横移動の経路です</strong>（本記録の評価）—— <strong>サービスごとに追加の認可境界を置いていれば、ここまでは広がりませんでした。</strong></p></section>
+<section id="s9"><h2>なりすまされた1つが従業員アカウントで、管理画面が開いた<span class="b slot">被害規模・影響範囲</span></h2><p><strong>区分②の128名のうち1つが、はてなの従業員のアカウントでした</strong>（出典1）〈重要〉。<strong>このアカウントを通じて、従業員向けの管理画面が閲覧されています</strong>（出典1）。</p>
+<p><strong>はてなは「従業員の端末や操作は原因ではないことを確認済み」と明記しています</strong>（出典1）〈重要〉—— <strong>フィッシングでも端末の感染でもなく、利用者と同じ経路（URL に載ったセッション情報）で従業員のログイン状態が取られた、ということです。</strong> <strong>従業員も「はてなを使う利用者」であり、同じ通信の中に混じっていました</strong>（本記録の読み）。</p>
+<p><strong>管理画面で閲覧されたのは次のとおりです</strong>（出典1）。</p>
+<table>
+<thead>
+<tr>
+<th>情報</th>
+<th>人数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>アカウントの登録情報（メールアドレスを含まない）</td>
+<td>92名</td>
+</tr>
+<tr>
+<td>有料プランの契約、決済の履歴（クレジットカード番号を含まない）</td>
+<td>2名</td>
+</tr>
+<tr>
+<td>新規登録者の一覧に表示されたはてなIDとメインのブログ名</td>
+<td>100名</td>
+</tr>
+<tr>
+<td>参加しているブログと権限</td>
+<td>3名</td>
+</tr>
+<tr>
+<td>記事や固定ページの情報</td>
+<td>最大400名</td>
+</tr>
+<tr>
+<td>購読しているブログの関係（非公開のブログ名を含む）</td>
+<td>記載なし</td>
+</tr>
+</tbody>
+</table>
+<p><strong>ここで効いてくるのが、はてなが「今後実施」として挙げた対策です</strong>（出典1）〈重要〉—— <strong>「従業員向け管理画面にログイン状態を保つための情報だけでは利用できないよう、追加の認証と接続元の制限を導入する」。</strong> <strong>裏を返せば、この時点では利用者向けのセッション情報だけで管理画面に入れたということです</strong>（本記録の読み）。<strong>「管理画面操作の監視と監査ログの強化」も今後実施です</strong>（出典1）。</p>
+<p><strong>自社に置き換えるなら、問いは1つです</strong>（本記録の推奨）〈重要〉—— <strong>管理画面・運用画面に入るための認証は、一般利用者の認証と「別物」になっているか。同じログイン状態を共有していると、利用者1人分の侵害が管理者権限に化けます。</strong></p></section>
+<section id="s10"><h2>消したはずの下書きが、検索用データベースに残っていた<span class="b slot">被害規模・影響範囲</span></h2><p><strong>4つめの不備——内部の検索用データベースへの接続制限が不十分だったこと——が、もう一つの出口になりました</strong>（出典1）〈重要〉。<strong>同じ脆弱性からアクセスが試行され、一部の情報が読み出されています</strong>（出典1）。</p>
+<table>
+<thead>
+<tr>
+<th>データ</th>
+<th>件数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>下書き記事の本文</td>
+<td>381件（200ブログ）</td>
+</tr>
+<tr>
+<td>下書き記事の識別子</td>
+<td>約2,900件</td>
+</tr>
+<tr>
+<td>公開済みの記事</td>
+<td>80件</td>
+</tr>
+</tbody>
+</table>
+<p><strong>本文より識別子のほうが約7.6倍多い</strong>（算出は本記録）〈重要〉—— <strong>「中身は取られていないが、存在は知られた」範囲のほうが広い、という形です。</strong></p>
+<p><strong>本件でいちばん重いのは、ここです</strong>（本記録の評価）〈重要〉—— <strong>「読み出されたデータにはブログ上ですでに削除された記事が含まれる。記事を削除した際に検索用データベースからも削除する処理が漏れていたため、データが残っていた」</strong>（出典1）。</p>
+<p><strong>利用者は記事を消しました。画面からは消えました。しかし検索用データベースには残っていて、そこから読み出されました</strong>（出典1。整理は本記録）。<strong>削除は「表示をやめること」ではなく「どこからも読めなくすること」です。</strong></p>
+<p><strong>はてなは今後実施の対策として「削除された記事データが内部データベースに残らない仕組みの見直し」を挙げています</strong>（出典1）。</p>
+<p><strong>はてな匿名ダイアリーについては、公開済みの投稿のタイトルと本文も読み出されましたが、アクセス先のデータベースには投稿者を識別する情報が含まれていませんでした</strong>（出典1）〈重要〉—— <strong>匿名ダイアリーにとって本質的な秘密は本文ではなく「誰が書いたか」です。識別情報が同じデータベースに置かれていなかったことが、結果として効きました</strong>（本記録の評価）—— <strong>ただし件数は公表されていません</strong>（出典1。確認は本記録）。</p>
+<p><strong>自社で確認すべきは、検索インデックス・キャッシュ・データ分析基盤・バックアップに「削除の指示が届いているか」です</strong>（本記録の推奨）〈重要〉—— <strong>主データベースの delete だけを見て「消えた」と考えると、派生先に残ります。削除処理の到達を定期的に検査する仕組みが要ります。</strong></p></section>
+<section id="s11"><h2>79,574名を切ってから調べた。その順序は正しかったか<span class="b slot">組織の対応</span></h2><p><strong>はてなは12月7日21時ごろに検知し、12月8日3時45分までに 79,574名と全従業員のログイン状態を無効化しました</strong>（出典1）〈重要〉。<strong>区分①（読み取られたおそれ）の最大値 18,835名に対して、約4.2倍です</strong>（算出は本記録）。</p>
+<p><strong>これは「対象を絞ってから切る」ではなく「広く切ってから調べる」という順序です</strong>（本記録の整理）〈重要〉。</p>
+<p><strong>本件では、この順序が正しかったと評価します</strong>（本記録の評価）。<strong>理由は、取られたものがセッション情報だからです。セッション情報は鍵そのものなので、切るのが遅れるほどなりすましの窓が延びます。絞り込みに半日かければ、半日ぶんなりすませます。</strong> <strong>実際、読み取りの対象となった通信の最後は12月8日1時37分ごろで、機能停止（2時ごろ）より前に止まっています</strong>（出典1）—— <strong>ログイン状態の無効化が先に効いた可能性があります（はてなはどちらが効いたかを説明していません）</strong>（本記録の読み）。</p>
+<p><strong>代償は、対象でない利用者への影響です</strong>（本記録の整理）〈重要〉。<strong>79,574名のうち、区分①〜④に入るのは一部です。残りは「理由が分からないまま突然ログアウトされた」ことになります。</strong> <strong>はてなはこれに対して2つの手当てをしています</strong>（出典1）—— <strong>①「79,574名は予防措置の対象であり、漏えい等の対象者数ではない」と明記したこと、②予防的にログアウトされただけの利用者が、自分が対象かどうかを問い合わせ窓口で確認できるようにしたこと。</strong></p>
+<p><strong>②は設計として効いています</strong>（本記録の評価）〈重要〉—— <strong>通知は区分①〜④にしか行かないので、「メールが来なかった」ことを対象外の証拠として使わせると、届かなかっただけの利用者が取りこぼされます。窓口という第二の経路を用意したのは正しい判断です。</strong></p></section>
+<section id="s12"><h2>3日間、利用者には「障害」としか見えなかった<span class="b slot">組織の対応</span></h2><p><strong>12月8日10時42分、はてなブログ開発ブログに「ブログカード等の一部機能が表示されない事象が発生しています」が掲載されました</strong>（出典2）〈重要〉。<strong>記事画面で URL のタイトルや埋め込みが一時的に表示されない状態、という説明で、不正アクセスには触れていません</strong>（出典2）。<strong>15時40分の追記で復旧が告知されています</strong>（出典2）。</p>
+<p><strong>不正アクセスの公表は12月11日16時30分でした</strong>（出典1）—— <strong>検知から約3日19時間30分です</strong>（算出は本記録）。</p>
+<p><strong>12月11日、はてなは12月8日の告知に追記しました</strong>（出典2）〈重要〉—— <strong>この機能停止は「はてなブログ」への不正アクセスへの対応として行ったものであり、告知時点では原因と侵害範囲が分からず、予防的な措置を優先したため説明を控えていた、と説明し、事情を伝えないまま不便をかけたことを詫びています</strong>（出典2）。</p>
+<p><strong>本記録はこの判断を「部分的に機能した」と評価します</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>機能した側</strong>——<strong>公表までの約3日19時間30分で、はてなは原因4点、4区分の人数、サービス別の影響、検索用データベースから読み出されたデータの件数まで固めました</strong>（出典1）。<strong>途中段階で不正確な数字を出して訂正を重ねるより、読者にとって使える形です。</strong></p>
+<p><strong>機能しなかった側</strong>——<strong>同じ期間に 79,574名が強制ログアウトされています</strong>（出典1）〈重要〉。<strong>利用者の側には「何か起きている」ことがすでに見えていました。見えている事象に対して「一部機能が表示されない事象」とだけ告げると、利用者はそれを障害だと解釈します。障害だと思えば、自分のアカウントの点検は始めません</strong>（本記録の評価）。</p>
+<p><strong>本記録の見方は、12月8日の時点で「調査中の事案への対応のため機能を停止しています」とだけでも添える余地があった、というものです</strong>（本記録の評価）〈重要〉—— <strong>原因も範囲も言えない段階で「不正アクセス」と書く必要はありません。しかし「障害ではない」ことだけは、その時点でも分かっていたはずです。</strong> <strong>はてな自身も追記で説明不足を認めています</strong>（出典2）。</p></section>
+<section id="s13"><h2>判定できない4,102名を、丸めずに書いた<span class="b slot">評価・解釈</span></h2><p><strong>はてなの公表で、本記録がもっとも評価するのは数字の出し方です</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>区分①は「最大18,835名」ですが、そこに括弧でこう添えられています——「記録の状況から対象かどうかを判定できない4,102名を含む」</strong>（出典1）。</p>
+<p><strong>4,102名は、区分①の 21.8% にあたります</strong>（算出は本記録）〈重要〉。<strong>つまり、はてなは「2割はシロともクロとも言えない」ことを自分から開示しました。これは、ログが足りなかったことの開示でもあります</strong>（本記録の読み）。</p>
+<p><strong>多くの公表は、ここを「最大N名」とだけ書いて内訳を出しません</strong>（本記録の評価）。<strong>内訳が無ければ、読者には「N名が対象だが、確実な数はもっと少ない」のか「N名が確実な対象で、増える可能性がある」のかが区別できません。</strong></p>
+<p><strong>もう一つ評価したいのが、79,574名の位置づけの明示です</strong>（出典1）〈重要〉—— <strong>「予防的措置の対象であり、漏えい等の対象者数ではない」。</strong> <strong>この一文が無ければ、79,574という数字が被害者数として流通していたはずです</strong>（本記録の評価）〈差異2〉。</p>
+<p><strong>ただし、すべての数字に内訳があるわけではありません</strong>（本記録の確認）。<strong>区分④の「最大2,170名」、エクスポートの「最大52名」、管理画面の「最大400名」には、何を上限としたかの説明がありません</strong>（出典1）〈未確定6〉。<strong>区分①にだけ内訳があることが、かえってこの差を際立たせています。</strong></p></section>
+<section id="s14"><h2>本記録が一次公表から確認したこと<span class="b slot">評価・解釈</span></h2><p><strong>本記録は、piyolog のまとめ（出典3）を起点に作成しましたが、数値・時系列・区分はすべて、はてなの一次公表2本（出典1・2）を直接取得して照合しました</strong>（本記録の明示）〈重要〉。</p>
+<p><strong>照合の結果、まとめと一次公表は一致しています。そのうえで、一次公表にしか無かった事実が3つありました</strong>（本記録の確認）〈重要〉。</p>
+<p><strong>①ログアウト完了の時刻。</strong> <strong>一次公表は「12月8日3時45分までにログアウト状態にした」としています</strong>（出典1）—— <strong>出典3 は「12月8日までに」とまとめており、時刻までは拾っていません。</strong></p>
+<p><strong>②警察への相談（12月9日）と所管官庁への報告（12月11日）。</strong> <strong>これらは一次公表にあり、出典3 のタイムラインには現れません</strong>（出典1・3）〈重要〉—— <strong>公表（12月11日）と官庁報告が同日で、警察相談のほうが2日早いという順序が分かります。</strong></p>
+<p><strong>③検索用データベースへの接続制限の強化が12月8日から10日にかけて行われたこと</strong>（出典1）—— <strong>是正が公表より前に完了していたことが分かります。</strong></p>
+<p><strong>逆に、出典3 が加えた整理もあります</strong>（出典3）〈重要〉—— <strong>「SSRF」という類型名の当てはめ、および「告知が明らかにしているのは遮断をすり抜けられる不備があったことまで」という留保です</strong>〈差異1〉。<strong>本記録はこの2つを出典3 の寄与として扱い、一次公表の記述とは区別しています。</strong></p></section>
+<div class="blk " id="s15"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>露出期間</th><td><b>開始:</b> 2026年12月6日23時33分ごろ（はてなの記録で確認できる最初の不正アクセス）　<b>終了:</b> 2026年12月8日1時37分ごろ（読み取りの対象となった通信の最後の時刻。機能の一時停止は2時ごろ、修正と再開は14時55分ごろ）　<b>補足:</b> **通信情報の読み取りの窓は約26時間である**（出典1。算出は本記録）〈重要〉—— **窓の終わりは機能停止（2時ごろ）より前で、 ログイン状態の無効化が先に効いた可能性があるが、 はてなはどちらが効いたかを説明していない**（本記録の読み）。 **なりすましによる利用（128名）が、この窓の中だけで行われたのか、 窓のあとも続いたのかは明示されていない**（確認は本記録）—— **ただし12月7日から8日にかけてログイン状態を無効化しているため、 読み取られたセッション情報の多くはその時点で無効になったとみられる** （本記録の推定）。</td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認済み　<b>時点:</b> 2026年12月11日（はてなの公表時点）　<b>補足:</b> **読み取られた情報は実際に使われた**（出典1）〈重要〉—— **128名のアカウントになりすまして、はてなのサービスが利用された。** **うち3名の記事が書き換えられ、最大52名のブログが エクスポート機能で持ち出され、 122名のはてなパークスで利用登録の操作が行われた**（出典1）。 **有料プランの契約や決済の不正利用は確認されていない**（出典1）。</td></tr><tr><th>ログの有無</th><td>**ログは「一部足りなかった」ことが明示されている**（出典1）〈重要〉—— **区分①の 18,835名のうち 4,102名は 「記録の状況から対象かどうかを判定できない」とされている**（出典1）—— **全体の 21.8% にあたる**（算出は本記録）。 **一方で、12月6日23時33分ごろから12月8日1時37分ごろという 分単位の窓を示せている以上、通信処理の記録そのものは残っていた** （本記録の読み）〈重要〉—— **足りなかったのは「どの利用者の通信が稼働状況ページに映ったか」を 突き合わせるための情報とみられる（はてなは理由を説明していない）。**</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **外部URL取得機能の修正（12月8日）と、 URL にセッション情報を含むリクエストの廃止（12月8日）**（出典1）　<b>副作用:</b> **ブログカード等の埋め込みが約13時間表示されなくなった**（出典1・2）〈重要〉—— **記事画面で URL のタイトルや埋め込みが出ない状態になり、 利用者には障害として見えた**（出典2）—— **はてなはこの間、理由を「不正アクセスへの対応」と説明しなかった** （出典2）。</div><div class=sub><b>数え方:</b> **情報が読み取られたおそれのある利用者と全従業員の ログイン状態を無効化（12月8日3時45分までに 79,574名）**（出典1）　<b>副作用:</b> **漏えい等の対象ではない利用者も含めて広く強制ログアウトされた** （出典1）〈重要〉—— **区分①の最大値 18,835名に対して 79,574名であり、 約4.2倍の利用者が巻き込まれた**（算出は本記録）—— **「突然ログアウトされた理由が分からない」利用者が多数発生し、 はてなは問い合わせ窓口での該当確認を案内している**（出典1）。</div><div class=sub><b>数え方:</b> **被害利用者の投稿用APIキー・投稿用メールアドレスの無効化（12月8〜9日）、 はてなフォトライフの非公開フォルダの閲覧用URLの無効化と再発行（12月9日）** （出典1）　<b>副作用:</b> **APIキーと投稿用メールアドレスを使っていた利用者の外部連携 （メール投稿・API投稿のツール）が止まり、再設定が必要になる** （本記録の評価。はてなは副作用を明示していない）〈重要〉—— **閲覧用URLの再発行も、そのURLを貼っていた先からは見えなくなる。**</div><div class=sub><b>数え方:</b> **稼働状況ページの廃止またはアクセス制限（12月8日）、 検索用データベースへの接続制限の強化（12月8日〜10日）**（出典1）　<b>副作用:</b> **稼働状況ページは運用者が障害時に見るための道具であり、 廃止・制限は平常時の運用の手数を増やす** （本記録の評価。はてなは副作用を明示していない）〈重要〉—— **「内部網からなら認証なしで見られる」便利さが、 そのまま攻撃者の便利さだった。**</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年12月6日23時33分ごろ（はてなの記録で確認できる最初の不正アクセス）</td><td class=nowrap><span class="b kind">発生</span></td><td>**第三者による不正アクセスが始まった**（出典1）〈重要〉—— **「はてなの記録で確認できる最初のもの」という限定が付いている**（出典1）—— **これより前に別の到達があったかどうかは、記録の範囲では判定できない** （本記録の読み）〈未確定1〉。</td></tr><tr><td class="sm nowrap tw">2026年12月7日21時ごろ（エラー監視での検知）</td><td class=nowrap><span class="b kind">検知</span></td><td>**はてながエラー監視で不審な操作を検知し、対応を開始した**（出典1）〈重要〉—— **検知の端緒は侵入検知やWAFではなく、アプリケーションのエラー監視である** （出典1。読みは本記録）—— **攻撃が内部サーバーへ想定外の通信を起こした結果、 エラーとして表に出たとみられるが、検知した事象の内容は公表されていない** （本記録の推定）〈未確定3〉。</td></tr><tr><td class="sm nowrap tw">2026年12月7日から12月8日3時45分（ログイン状態の無効化を完了）</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>**情報が読み取られたおそれのある利用者を広く対象に、 全従業員とあわせてログイン状態を無効化した**（出典1）〈重要〉—— **12月8日3時45分までにログアウト状態にした人数は 79,574名**（出典1）—— **これは予防措置の対象であり、漏えい等の対象者数ではない**（出典1）〈重要〉。 **出典3 は「12月8日までに」とまとめており、 3時45分という完了時刻は一次公表の側にだけある**（出典1・3。突き合わせは本記録）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日1時37分ごろ（読み取りの対象となった通信の最後の時刻）</td><td class=nowrap><span class="b kind">露出の解消</span></td><td>**通信情報の読み取りの対象は、12月6日23時33分ごろから 12月8日1時37分ごろまでに処理された通信である**（出典1）〈重要〉—— **読み取りが止まったのは機能停止（2時ごろ）の直前であり、 ログイン状態の無効化が先に効いた可能性がある （どちらが効いたかの説明は公表されていない）**（本記録の読み）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日2時ごろ（脆弱性のあった機能の一時停止）</td><td class=nowrap><span class="b kind">サービス停止</span></td><td>**外部URLの内容を取得する機能を一時停止した**（出典1）〈重要〉—— **検知（12月7日21時ごろ）から約5時間後である**（出典1。算出は本記録）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日10時42分（開発ブログでの障害告知。不正アクセスには触れず）</td><td class=nowrap><span class="b kind">公表</span></td><td>**はてなブログ開発ブログに 「ブログカード等の一部機能が表示されない事象が発生しています」を掲載した** （出典2）〈重要〉—— **はてなブログ・はてなCMSの記事画面でURLのタイトルや埋め込み（ブログカード）が 一時的に表示されない状態と説明し、不正アクセスには触れていない**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日14時55分ごろ（機能の修正と再開）</td><td class=nowrap><span class="b kind">サービス再開</span></td><td>**外部URL取得機能を修正のうえ再開した**（出典1・2）—— **停止から約13時間である**（出典1。算出は本記録）。 **同日15時40分の追記で復旧を告知した**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日から12月10日（並行して実施した是正）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**稼働状況ページの廃止またはアクセス制限（12月8日）、 URL にセッション情報を含むリクエストの廃止（12月8日）、 検索用データベースへの接続制限の強化（12月8日〜10日）を行った** （出典1）〈重要〉—— **原因4点のうち3点が、公表（12月11日）の前に手当てされている** （出典1。整理は本記録）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日から12月9日（被害利用者のAPIキー等の無効化）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**被害を受けた利用者の投稿用APIキーと投稿用メールアドレスを無効化した** （出典1・3）〈重要〉—— **なりすましで「投稿用APIキーを閲覧された」52名への手当てにあたる** （出典1。対応づけは本記録）。</td></tr><tr><td class="sm nowrap tw">2026年12月9日（はてなフォトライフの閲覧用URLの無効化と再発行）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**はてなフォトライフの非公開フォルダの閲覧用URLを無効化し、再発行した** （出典1・3）〈重要〉—— **非公開フォルダは「URLを知っていれば見られる」作りだったため、 URLの持ち出しがそのまま継続的な閲覧につながる**（本記録の読み）。</td></tr><tr><td class="sm nowrap tw">2026年12月9日（警察への相談）</td><td class=nowrap><span class="b kind">刑事対応</span></td><td>**はてなが警察に相談した**（出典1）〈重要〉—— **相談先の警察組織名と相談内容は公表されていない**（出典1。確認は本記録）〈未確定5〉。</td></tr><tr><td class="sm nowrap tw">2026年12月11日（所管官庁への報告）</td><td class=nowrap><span class="b kind">当局・上位機関への報告（組織 → 当局の向き）</span></td><td>**はてなが所管官庁へ報告した**（出典1）〈重要〉—— **公表と同日である**（出典1。確認は本記録）—— **官庁名は記載されていない**〈差異3〉。</td></tr><tr><td class="sm nowrap tw">2026年12月11日16時30分（不正アクセスの公表）</td><td class=nowrap><span class="b kind">公表</span></td><td>**はてなが「『はてなブログ』の脆弱性を悪用した不正アクセスによる、 当社サービスにおける情報漏えいおよびアカウントの不正利用に関する お詫びとご報告」を公表した**（出典1）〈重要〉—— **検知（12月7日21時ごろ）から約3日19時間30分、 最初の不正アクセス（12月6日23時33分ごろ）から約4日17時間である** （出典1。算出は本記録）。 **原因4点・攻撃の流れ・対象利用者の4区分と人数・ サービス別の影響・検索用データベースから読み出されたデータ・ 実施済みと今後の対策を、1本の告知に収めている**（出典1）〈重要〉。</td></tr><tr><td class="sm nowrap tw">2026年12月11日（対象利用者へのメール連絡）</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>**対象となる利用者へ、同日中に順次メールで連絡した**（出典1）〈重要〉—— **予防的にログアウトされただけの利用者は、 自分が区分①〜④に該当するかを問い合わせ窓口で確認できるとしている** （出典1）—— **「メールが来ていないこと」を自分で確かめる経路が用意されている点は、 79,574名という大きな予防措置とセットで意味を持つ**（本記録の評価）。</td></tr><tr><td class="sm nowrap tw">2026年12月11日（開発ブログの12月8日告知への追記）</td><td class=nowrap><span class="b kind">訂正</span></td><td>**12月8日の障害告知に追記し、 この機能停止が「はてなブログ」への不正アクセスへの対応として 行ったものだったと説明した**（出典2）〈重要〉—— **「告知時点では原因と侵害範囲が分からず、予防的な措置を優先したため 説明を控えていた」とし、事情を伝えないまま不便をかけたことを詫びている** （出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月14日（piyolog のまとめ公開）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**piyolog が、はてなの2本の告知を突き合わせたまとめを公開した**（出典3）—— **「SSRF」という類型名の当てはめ、 および「告知が明らかにしているのは遮断をすり抜けられる不備があったことまで」 という留保は、このまとめが加えたものである**（出典3）。</td></tr></tbody></table></div></div>
+<div id="s17"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">本記録による推定</span><span class=ui>「SSRF」という類型名は、はてなの告知には現れない</span><div class=sm>**はてなの告知が書いているのは 「外部URLの内容を取得する機能で、内部ネットワークあての接続を 遮断する仕組みをすり抜けられる不備」までである**（出典1）〈重要〉—— **「SSRF」という語は現れない**（本記録が一次公表で確認）。 **この類型名を当てはめたのは出典3 であり （「一般に『SSRF』と呼ばれるものにあたる」）、 本記録もその整理に従っている**（出典3）。 **読者が技術的に理解するうえで有用な当てはめだが、 当事者の表現ではないことを区別しておく**（本記録の方針）。</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>79,574名が「被害者数」として流通するおそれ</span><div class=sm>**はてなは「79,574名は予防的措置の対象であり、 漏えい等の対象者数ではない」と明記している**（出典1）〈重要〉—— **出典3 も同じ留保を置いている**（出典3）。 **漏えい等の対象は区分①〜④（最大18,835名・128名・92名・最大2,170名）であり、 79,574名は区分①の最大値の約4.2倍にあたる予防措置の母数である** （出典1。算出は本記録）。 **本記録は、この数を figures に `nature: population` / `measure: notified` として置き、 被害数（`damage`）と同じ集計に入れていない**（本記録の方針）〈重要〉。 **報道・解説の一部が見出しでこの数を強調している可能性があるが、 本記録は個々の報道を確認していない**〈差異4〉。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>報告先の「所管官庁」の名称が示されていない</span><div class=sm>**はてなは「所管官庁へ報告」としか書いておらず、官庁名は無い** （出典1）〈重要〉—— **個人データの漏えい等は個人情報保護法に基づく 個人情報保護委員会への報告義務の対象になるため、 同委員会を指すとみられるが、これは本記録の推定であり 告知の記述ではない**（本記録の明示）。 **本記録は関与組織の一覧で、この官庁を「間接的な言及でのみ確認」として扱った。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>本記録が確認していない範囲</span><div class=sm>**本記録が直接取得したのは、はてなの告知2本（出典1・2）と piyolog のまとめ（出典3）である**（本記録の明示）〈重要〉—— **報道各社の記事、はてなが対象利用者へ送ったメールの文面、 問い合わせ窓口での回答内容は確認していない。** **また、12月11日以降の告知への追記の有無も、 本記録の作成時点（2026年12月14日）では再確認していない** （はてなは「新たに判明した事項は告知に追記する」としている。出典1）。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s18"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>ブログカードの外部URL取得から、128名のなりすましと下書き381件の読み出しまで</div><div class=svgwrap><svg viewBox="0 0 1814 516" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,258.0 C193.0,258.0 193.0,258.0 220,258.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,258.0 C397.0,258.0 397.0,258.0 424,258.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,258.0 C601.0,258.0 601.0,214.0 628,214.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,214.0 C805.0,214.0 805.0,207.0 832,207.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,207.0 C1009.0,207.0 1009.0,258.0 1036,258.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,258.0 C1213.0,258.0 1213.0,60.0 1240,60.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,258.0 C1213.0,258.0 1213.0,162.0 1240,162.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,258.0 C1213.0,258.0 1213.0,258.0 1240,258.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,258.0 C1213.0,258.0 1213.0,354.0 1240,354.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,258.0 C1213.0,258.0 1213.0,456.0 1240,456.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,456.0 C1417.0,456.0 1417.0,258.0 1444,258.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,258.0 C601.0,258.0 601.0,309.0 628,309.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,309.0 C805.0,309.0 805.0,309.0 832,309.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1798,207.0 C1417.0,207.0 1417.0,258.0 1036,258.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1798,207.0 C1009.0,207.0 1009.0,258.0 220,258.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1798,207.0 C1723.0,207.0 1723.0,309.0 1648,309.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="214.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="236.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">第三者（素性・目的・帰属</text><text x="91.0" y="250.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">はいずれも公表されていな</text><text x="91.0" y="264.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">い）</text><text x="91.0" y="277.0" text-anchor="middle" fill="#f48fb1" font-size="10">12月6日23時33分ご</text><text x="91.0" y="289.0" text-anchor="middle" fill="#f48fb1" font-size="10">ろに最初の到達（出典1）</text><rect x="220" y="214.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="236.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">外部URL取得機能（ブロ</text><text x="295.0" y="250.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">グカード等）／原因①内部</text><text x="295.0" y="264.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">網あての遮断をすり抜け</text><text x="295.0" y="277.0" text-anchor="middle" fill="#f48fb1" font-size="10">12月8日に修正済み。一</text><text x="295.0" y="289.0" text-anchor="middle" fill="#f48fb1" font-size="10">般に「SSRF」と呼ばれ</text><rect x="424" y="221.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="499.0" y="243.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">はてなの内部ネットワーク</text><text x="499.0" y="257.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">上のサーバー</text><text x="499.0" y="270.0" text-anchor="middle" fill="#64b5f6" font-size="10">外部URL取得機能を経由</text><text x="499.0" y="282.0" text-anchor="middle" fill="#64b5f6" font-size="10">して到達された（出典1）</text><rect x="628" y="170.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="192.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">稼働状況ページ／原因②内</text><text x="703.0" y="206.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">部網からなら認証なしで閲</text><text x="703.0" y="220.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">覧でき処理中の通信を表示</text><text x="703.0" y="233.0" text-anchor="middle" fill="#f48fb1" font-size="10">12月8日に廃止またはア</text><text x="703.0" y="245.0" text-anchor="middle" fill="#f48fb1" font-size="10">クセス制限（出典1）</text><rect x="832" y="163.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="185.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">他人の通信の情報（接続元</text><text x="907.0" y="199.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">IP・アクセス先URL）</text><text x="907.0" y="213.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">／原因③URLにセッシ…</text><text x="907.0" y="226.0" text-anchor="middle" fill="#ffcc80" font-size="10">対象は12月6日23時3</text><text x="907.0" y="238.0" text-anchor="middle" fill="#ffcc80" font-size="10">3分ごろ〜12月8日1時</text><rect x="1036" y="214.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="1111.0" y="236.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">128名のアカウントにな</text><text x="1111.0" y="250.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">りすまし（パスワード不要</text><text x="1111.0" y="264.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><text x="1111.0" y="277.0" text-anchor="middle" fill="#8892b0" font-size="10">区分②。区分①の最大18</text><text x="1111.0" y="289.0" text-anchor="middle" fill="#8892b0" font-size="10">,835名のうち0.68</text><rect x="1240" y="16.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">はてなブログ 52名（記</text><text x="1315.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">事閲覧・エクスポート・投</text><text x="1315.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">稿用メールアドレスとA…</text><text x="1315.0" y="79.0" text-anchor="middle" fill="#ffcc80" font-size="10">記事書き換え3名・記事作</text><text x="1315.0" y="91.0" text-anchor="middle" fill="#ffcc80" font-size="10">成や削除や設定変更6名（</text><rect x="1240" y="118.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="140.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">はてなパークス 122名</text><text x="1315.0" y="154.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（第三者による利用登録の</text><text x="1315.0" y="168.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">操作）・5名（投票と閲…</text><text x="1315.0" y="181.0" text-anchor="middle" fill="#ffcc80" font-size="10">区分②128名のほぼ全員</text><text x="1315.0" y="193.0" text-anchor="middle" fill="#ffcc80" font-size="10">にあたる（出典1。算出は</text><rect x="1240" y="220.0" width="150" height="76" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="242.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">はてなブックマーク 最大</text><text x="1315.0" y="256.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">7名（非公開のブックマー</text><text x="1315.0" y="270.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ク・「あとで読む」）</text><text x="1315.0" y="283.0" text-anchor="middle" fill="#ffcc80" font-size="10">出典1</text><rect x="1240" y="310.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="332.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">はてなフォトライフ 18</text><text x="1315.0" y="346.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">名（非公開フォルダの画像</text><text x="1315.0" y="360.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">と閲覧用URL）</text><text x="1315.0" y="373.0" text-anchor="middle" fill="#ffcc80" font-size="10">閲覧用URLは12月9日</text><text x="1315.0" y="385.0" text-anchor="middle" fill="#ffcc80" font-size="10">に無効化・再発行（出典1</text><rect x="1240" y="412.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="1315.0" y="434.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">従業員アカウント1つ（端</text><text x="1315.0" y="448.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">末・操作は原因ではないと</text><text x="1315.0" y="462.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">確認済み）</text><text x="1315.0" y="475.0" text-anchor="middle" fill="#8892b0" font-size="10">利用者と同じ経路でログイ</text><text x="1315.0" y="487.0" text-anchor="middle" fill="#8892b0" font-size="10">ン状態を取られた（出典1</text><rect x="1444" y="214.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1519.0" y="236.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">従業員向け管理画面（登録</text><text x="1519.0" y="250.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">情報92名・新規登録者一</text><text x="1519.0" y="264.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">覧100名・記事や固定…</text><text x="1519.0" y="277.0" text-anchor="middle" fill="#64b5f6" font-size="10">追加の認証と接続元の制限</text><text x="1519.0" y="289.0" text-anchor="middle" fill="#64b5f6" font-size="10">は「今後実施」（出典1）</text><rect x="628" y="272.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="294.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">内部の検索用データベース</text><text x="703.0" y="308.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">／原因④接続制限が不十分</text><text x="703.0" y="321.0" text-anchor="middle" fill="#64b5f6" font-size="10">12月8日〜10日に接続</text><text x="703.0" y="333.0" text-anchor="middle" fill="#64b5f6" font-size="10">制限を強化（出典1）</text><rect x="832" y="265.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="287.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">下書き記事の本文381件</text><text x="907.0" y="301.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（200ブログ）・識別子</text><text x="907.0" y="315.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">約2,900件・公開済…</text><text x="907.0" y="328.0" text-anchor="middle" fill="#ffcc80" font-size="10">削除済みの記事を含む（削</text><text x="907.0" y="340.0" text-anchor="middle" fill="#ffcc80" font-size="10">除処理の漏れ。出典1）</text><rect x="1648" y="163.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1723.0" y="185.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">株式会社はてな（12月7</text><text x="1723.0" y="199.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">日21時ごろエラー監視で</text><text x="1723.0" y="213.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">検知）</text><text x="1723.0" y="226.0" text-anchor="middle" fill="#80cbc4" font-size="10">12月8日3時45分まで</text><text x="1723.0" y="238.0" text-anchor="middle" fill="#80cbc4" font-size="10">に79,574名をログア</text><rect x="1648" y="265.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="1723.0" y="287.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">警察（12月9日相談）・</text><text x="1723.0" y="301.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">所管官庁（12月11日報</text><text x="1723.0" y="315.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">告）</text><text x="1723.0" y="328.0" text-anchor="middle" fill="#b0bec5" font-size="10">警察組織名・官庁名は公表</text><text x="1723.0" y="340.0" text-anchor="middle" fill="#b0bec5" font-size="10">されていない（出典1）</text></svg></div><div class=fn>**はてなが公表した原因4点と「攻撃の流れ」5段階（出典1）を、
+本記録が1枚の経路図に組み直したものである。**
+**左から右へ時間が流れる。**
+**「原因①〜④」は、はてなが挙げた不備の番号に対応する。**
+**なりすましから先は、はてなの各サービスへ横に広がる構造になっている。**
+</div></div></div>
+<div class="blk " id="s19"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**機会はあったが、この段階では検知できていない**（本記録の評価）〈重要〉——
+**検知は12月7日21時ごろのエラー監視であり、
+最初の到達（12月6日23時33分ごろ）から約21時間半あいている**
+（出典1。算出は本記録）。
+**外部URL取得機能が内部アドレスへ向かった通信は、
+出口側の通信記録に残る種類のものである**（本記録の読み）——
+**「取りに行く先」が内部網だったことを、
+その場で止めるか記録して警報にするかの機会があった。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>外部入力をもとにサーバーが通信する機能を、 遮断（ブラックリスト）ではなく許可（ホワイトリスト）で作る。 名前解決の結果と実際の接続先の両方を検査し、 リダイレクト追跡の各ホップでも検査する</div><div class=ctl><span class="b eff">侵入を防げた</span>外部URL取得を行う処理を、内部網への経路を持たない 専用のネットワーク区画（または送信専用のプロキシ）から実行する</div><div class=ctl><span class="b eff">検知できた</span>内部アドレスあての送信要求を、遮断すると同時に警報として記録する （遮断だけだと「すり抜け」が見えない）</div></td></tr><tr><td class=nowrap><span class="b stage">内部探索</span></td><td><span class="b do">公表されていない</span><div class=sm>**この段階での検知の可否は公表されていない**（出典1。確認は本記録）〈重要〉——
+**認証なしで見られるページには、
+そもそも「誰が見たか」を残す仕組みが無いことが多い**（本記録の読み）——
+**認証を掛けない判断は、アクセス記録を持たない判断とほぼ同義になる。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>運用者向けの内部ページにも認証を要求する （「内部網からのみ」を認証の代わりにしない）</div><div class=ctl><span class="b eff">影響を限定できた</span>稼働状況ページに処理中の通信の中身（URL・接続元IP）を出さない。 必要なら識別子だけを出し、中身は別系統の権限で見る</div><div class=ctl><span class="b eff">検知できた</span>内部の運用ページへのアクセスを、利用者向けの経路と別の認可で記録する</div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**読み取りそのものは、稼働状況ページを繰り返し取得する動きとして
+現れたはずである**（本記録の推定）〈重要〉——
+**26時間にわたって処理中の通信を拾い続けるには、
+ページを何度も取りに行く必要がある。**
+**認証も記録も無いページでは、この反復は見えない**（本記録の評価）。
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>セッション情報を URL（クエリ文字列・経路）に載せない。 Cookie または Authorization ヘッダに限り、 既存の実装に載せている箇所が無いかを棚卸しする</div><div class=ctl><span class="b eff">影響を限定できた</span>セッション情報を接続元IP・利用者エージェント等に束ね、 別の接続元からの提示を無効にする</div><div class=ctl><span class="b eff">検知できた</span>内部の運用ページへの反復アクセスを、頻度の異常として警報にする</div></td></tr><tr><td class=nowrap><span class="b stage">横展開</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**なりすましは、普段と違う接続元からの操作として現れる**
+（本記録の評価）〈重要〉——
+**128名が短時間に別の接続元から使われており、
+接続元の急変を利用者単位で見る仕組みがあれば捉えられた可能性がある。**
+**実際の検知はエラー監視であり、この経路ではなかった**（出典1）。
+</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>セッションの接続元が急変したとき、 重要操作（エクスポート・設定変更・APIキー閲覧）だけでも 再認証を要求する</div><div class=ctl><span class="b eff">影響を限定できた</span>サービス横断の共通ログイン状態に対し、 サービスごとに追加の認可境界を置く</div><div class=ctl><span class="b eff">検知できた</span>利用者単位の接続元変化を異常として検知する</div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**従業員アカウントが、利用者と同じセッション情報の仕組みで
+管理画面に入れる状態だった**（出典1。読みは本記録）〈重要〉——
+**はてなは今後の対策として
+「従業員向け管理画面にログイン状態を保つための情報だけでは
+利用できないよう追加の認証と接続元の制限を導入する」と
+しており、裏を返せばこの時点では無かった**（出典1）。
+**管理画面の操作監視と監査ログの強化も「今後実施」である**（出典1）〈重要〉。
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>管理画面を、利用者向けのセッション情報だけでは入れないようにする （追加の認証と接続元の制限。はてなが今後実施とした項目）</div><div class=ctl><span class="b eff">検知できた</span>管理画面での個人データ参照を監査ログに残し、量の異常を警報にする</div><div class=ctl><span class="b eff">影響を限定できた</span>管理画面から一度に参照できる利用者数に上限を設ける</div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">公表されていない</span><div class=sm>**検索用データベースへの到達が検知されたかは公表されていない**
+（出典1。確認は本記録）〈重要〉——
+**はてなは接続制限が不十分だったことを原因の第4点に挙げており、
+12月8日から10日にかけて強化している**（出典1）——
+**「アクセスが試行され、一部を読み取られた」という書き方からは、
+成功と失敗の両方が記録に残っていたと読める**（本記録の推定）。
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>内部データストアへの接続を、呼び出し元のサービス単位で限定する （同じ内部網であれば誰でも繋がる状態にしない）</div><div class=ctl><span class="b eff">影響を限定できた</span>削除された記事が検索用インデックスに残らないようにする （はてなが今後実施とした項目）。削除処理の到達を定期的に検査する</div><div class=ctl><span class="b eff">検知できた</span>検索用データベースへの想定外の経路からの接続を警報にする</div></td></tr><tr><td class=nowrap><span class="b stage">持ち出し</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**エクスポートは本来まれな操作であり、
+52件が短期間に集中すれば量の異常として見える**（本記録の評価）〈重要〉——
+**はてなが検知したのはエラー監視であり、
+エクスポートの集中ではなかった**（出典1）。
+**「正しく動く機能」の濫用は、脆弱性の検知では捕まらない**
+（本記録の評価）。
+</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>全データのエクスポート・APIキーの表示を「重要操作」とみなし、 実行時に再認証と本人への通知を行う</div><div class=ctl><span class="b eff">検知できた</span>エクスポート操作の件数・頻度を監視し、短期集中を警報にする</div><div class=ctl><span class="b eff">影響を限定できた</span>APIキーは表示せず、再発行のみ可能にする（控えは利用者側に持たせる）</div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**記事の書き換え・削除・設定変更は、
+本人への通知があれば本人が気づける種類の事象である**
+（本記録の評価）〈重要〉——
+**本件では、はてなが12月11日に対象利用者へメール連絡するまで、
+当人が知る経路は「自分のブログを見ること」しかなかった**
+（出典1。読みは本記録）。
+</div></td><td><div class=ctl><span class="b eff">検知できた</span>記事の更新・削除・設定変更の際に本人へ通知する</div><div class=ctl><span class="b eff">復旧を早められた</span>記事の版を保持し、書き換えの前後を利用者が比較・復元できるようにする</div><div class=ctl><span class="b eff">復旧を早められた</span>第三者が作成した記事の削除まで起きているため、 削除も即時反映ではなく一定期間の復元可能な状態を保つ</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**検知から約5時間後に、脆弱性のあった外部URL取得機能を止めた**（出典1）〈重要〉—— **修正のうえ、同日14時55分ごろに再開している（停止は約13時間）** （出典1・2）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**入口を物理的に閉じる判断であり、機能した**（本記録の評価）〈重要〉—— **読み取りの対象となった通信の最後（1時37分ごろ）が 停止（2時ごろ）の直前で止まっている**（出典1）—— **ただし、停止とログイン状態の無効化のどちらが効いたかは はてなが説明していないため、停止だけの功績とは言えない** （本記録の留保）。</td></tr><tr><td>**情報が読み取られたおそれのある利用者を広く対象に、 全従業員とあわせてログイン状態を無効化した。 12月8日3時45分までに 79,574名**（出典1）〈重要〉—— **区分①の最大値 18,835名の約4.2倍を切った**（算出は本記録）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**「対象を絞ってから切る」ではなく「広く切ってから調べる」を選んだ** （本記録の評価）〈重要〉—— **セッション情報が鍵そのものだった本件では、 切るのが遅れるほどなりすましの窓が延びる。 絞り込みを待たなかったのは正しい順序である。** **代償として、対象でない利用者にも突然のログアウトが及び、 理由が説明されない3日間が生まれた**（出典2。評価は本記録）—— **はてなはこれに対し、問い合わせ窓口での該当確認という 受け皿を用意している**（出典1）。</td></tr><tr><td>**12月8日の機能停止は「ブログカード等の一部機能が表示されない事象」として 告知し、不正アクセスには触れなかった。 不正アクセスの公表は12月11日16時30分である**（出典1・2）〈重要〉—— **12月11日の追記で、 「告知時点では原因と侵害範囲が分からず、予防的な措置を優先したため 説明を控えていた」と説明し、詫びている**（出典2）。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>**部分的に機能した、と評価する**（本記録の評価）〈重要〉—— **根拠は2つある。①公表までの約3日19時間30分は、 原因4点・4区分の人数・サービス別の影響まで固めた上での公表であり、 早すぎる不正確な公表より読者の役に立つ形になった。 ②一方、同じ期間に 79,574名が強制ログアウトされており、 「何か起きている」ことは利用者側に既に見えていた。** **見えている事象に対して「一部機能が表示されない事象」とだけ告げると、 利用者は原因を障害だと解釈して、自分のアカウントの点検を始めない** （本記録の評価）〈重要〉—— **12月8日の時点で「調査中の事案への対応のため」とだけでも 添える余地はあった、というのが本記録の見方である。** **はてな自身も追記で説明不足を認めている**（出典2）。</td></tr><tr><td>**対象利用者を4区分に整理し、区分ごとの人数、 区分①の内訳（判定できない 4,102名を含む）、 追加で閲覧された可能性のある情報と人数（最大697名・103名・41名）、 サービス別の影響、検索用データベースから読み出されたデータの件数、 実施済みと今後の対策を公表した**（出典1）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**公表の粒度は高い**（本記録の評価）〈重要〉—— **特に「記録の状況から対象かどうかを判定できない 4,102名」を 丸めずに別掲したことは、ログの不足を自分から開示したことを意味する** （出典1。評価は本記録）—— **多くの公表は「最大N名」とだけ書いて内訳を出さない。** **また「79,574名は予防措置の対象であり漏えい等の対象者数ではない」と 明記して、数字の一人歩きを先回りで抑えている**（出典1）〈重要〉。 **一方で、すり抜けの方法・セッション情報が載っていた通信の種類・ 検知したエラーの中身は公表しておらず、 他社が自社を点検するための手がかりは限定的である** （本記録の評価）。</td></tr><tr><td>**対象利用者には12月11日中に順次メールで連絡し、 予防的にログアウトされただけの利用者は、 自分が対象かどうかを問い合わせ窓口で確認できるようにした**（出典1）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**「広く切る」と「狭く通知する」の差を、窓口で埋めた** （本記録の評価）〈重要〉—— **79,574名のうち通知が行くのは区分①〜④に入る者だけなので、 残りは「自分は対象ではない」と確かめる手段が要る。** **メールが届かないことを「対象外」の証拠として使わせず、 窓口で確認できるとした点が設計として効いている**（本記録の評価）。</td></tr></tbody></table></div></div>
+<div id="s21"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**「パスワードは漏れていない」で安心させる広報を、自社で禁じる。**</div><div class=lw>**本件で漏れたのはパスワードではなくセッション情報だったが、 結果は128名のなりすまし、3名の記事書き換え、 最大52名のブログ全体の持ち出しである**（出典1）〈重要〉—— **はてな自身が「セッション情報があればパスワードがなくても なりすませる状態だった」と明記している**（出典1）。 **「パスワードとクレジットカード番号は含まれない」という事実と、 「被害は軽い」という評価は別物である**（本記録の評価）—— **広報文でこの2つを続けて書くと、後者として読まれる。**</div><div class=la><b>取るべき行動</b> **①インシデント広報の文面規程に、 「漏れなかったもの」の列挙だけで被害の程度を示唆しない、 という条項を入れる。 ②「何ができる状態になったか」を必ず併記する （本件でいえば「パスワード無しでログイン済みとして扱われた」）。 ③利用者に求める行動（パスワード変更・ログイン履歴の確認・ 連携アプリの点検）を、被害区分ごとに具体で書く**（本記録の推奨）〈重要〉。</div></li><li><div class=lp>**「広く切ってから調べる」を、検知から数時間でやれる体制になっているか。**</div><div class=lw>**はてなは検知（12月7日21時ごろ）から12月8日3時45分までに、 79,574名と全従業員のログイン状態を無効化した**（出典1）〈重要〉—— **区分①の最大値 18,835名の約4.2倍である**（算出は本記録）。 **セッション情報が取られた事案では、 絞り込みを待つほどなりすましの窓が延びる**（本記録の評価）—— **実際、読み取りの窓は機能停止より前に止まっている**（出典1）。 **この規模の強制ログアウトは、技術よりも 「誰が、どの基準で、何分で決裁するか」の問題である** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **①「全利用者のセッションを無効化する」判断の決裁者と基準を、 平時に文書化する（深夜・休日を含む連絡経路まで）。 ②無効化を実行する手順を、実際に試験環境で流して所要時間を測る。 ③無効化に伴う問い合わせ増への備え（窓口の文面・増員）を 手順に組み込む。本件でも窓口での該当確認が案内されている** （出典1。推奨は本記録）〈重要〉。</div></li><li><div class=lp>**利用者から「何か起きている」が見えている間、 障害とだけ告知する選択肢は取らない。**</div><div class=lw>**はてなは12月8日の機能停止を 「ブログカード等の一部機能が表示されない事象」として告知し、 不正アクセスには触れなかった**（出典2）〈重要〉—— **同じ期間に 79,574名が強制ログアウトされている**（出典1）。 **はてなは12月11日の追記で、 原因と侵害範囲が分からず予防的措置を優先したため 説明を控えたと説明し、詫びている**（出典2）。 **障害だと受け取った利用者は、自分のアカウントの点検を始めない** （本記録の評価）—— **原因が分からない段階でも、 「障害ではない」ことだけは分かっていたはずである。**</div><div class=la><b>取るべき行動</b> **①「調査中で詳細は言えないが、通常の障害ではない」とだけ伝える 定型文を、平時に用意しておく。 ②強制ログアウト・機能停止など利用者に見える措置を取るときは、 広報の第一報と同時に出す運用にする。 ③後日の追記で経緯を説明する前提を、第一報の時点で合意しておく** （本記録の推奨）〈重要〉。</div></li><li><div class=lp>**「判定できない範囲」を自社の公表で丸めない方針を、先に決めておく。**</div><div class=lw>**はてなは区分①の最大18,835名に対し、 「記録の状況から対象かどうかを判定できない4,102名を含む」と 内訳を明記した**（出典1）〈重要〉—— **区分①の 21.8% にあたり、ログの不足を自ら開示したことになる** （算出・評価は本記録）。 **内訳が無ければ、読者は「確実な対象」と「上限」を区別できない** （本記録の評価）—— **公表の信頼はここで決まる。**</div><div class=la><b>取るべき行動</b> **①漏えい等の公表文の雛形に、 「確実に対象」「対象かどうか判定できない」「対象外と確認」の 3区分を置く。 ②判定できない範囲が生じる原因（ログの保持期間・粒度）を 事後に洗い出し、次の是正計画に入れる。 ③「最大N名」と書く場合は、何を上限として算定したかを必ず添える** （本記録の推奨）〈重要〉。</div></li><li><div class=lp>**自社サービス群の「共通ログイン」が、侵害時にどこまで横に広がるかを 見積もっておく。**</div><div class=lw>**本件のなりすましは、はてなブログに閉じなかった**（出典1）〈重要〉—— **はてなパークス（122名で利用登録の操作）、 はてなブックマーク（最大7名で非公開のブックマーク）、 はてなフォトライフ（18名で非公開フォルダの画像と閲覧用URL）に及んだ** （出典1）。 **さらに、従業員アカウント1つから管理画面が開いた**（出典1）〈重要〉—— **共通ログインは利用者の利便であると同時に、 1人分の侵害を全サービスへ運ぶ経路である**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **①自社の共通ログイン基盤について、 「セッション情報1つで到達できるサービスと操作」の一覧を作る。 ②その一覧に管理画面・運用画面が含まれていないかを確認する （含まれていたら最優先で分離する）。 ③重要操作（全データのエクスポート・APIキーの表示・ 設定変更）には、セッションとは別の再認証を課す** （本記録の推奨）〈重要〉。</div></li></ul></div></div>
+<div id="s22"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**外部入力をもとにサーバーが通信する機能を、 遮断（ブラックリスト）ではなく許可（ホワイトリスト）で作り直す。**</div><div class=lw>**本件の入口は、内部ネットワークあての接続を遮断する仕組みを 「すり抜けられる不備」だった**（出典1）〈重要〉—— **遮断の仕組みは入っていた。入っていて、抜けられた。** **はてなは今後の対策として 「外部からの入力をもとにサーバーが通信する機能を総点検する」と している（初期対応は実施済み）**（出典1）。 **ブラックリスト方式では、名前解決と実接続のずれ、 リダイレクト、アドレスの別表記など抜け道を数えきれない** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **①ブログカード・OGP取得・Webhook・画像プロキシ・ PDF生成・URLプレビューなど、 「サーバーが外部URLへ通信する処理」を全部洗い出す。 ②各処理を、許可ドメイン方式に寄せるか、 内部網への経路を持たない区画（送信専用プロキシ）から実行させる。 ③名前解決の結果と実際の接続先の両方を検査し、 リダイレクトの各ホップでも検査する。 ④内部アドレスあての送信要求は、遮断すると同時に警報として記録する （遮断だけだと「すり抜け」が見えない）**（本記録の推奨）〈重要〉。</div></li><li><div class=lp>**セッション情報が URL に載っている通信を、コードと通信記録の両面から探す。**</div><div class=lw>**はてなは原因の第3点として 「ログイン状態を保つためのセッション情報が、 URL に含まれる形で送られる通信があった」ことを挙げ、 12月8日に廃止した**（出典1）〈重要〉—— **どの機能の通信だったかは公表されていない**〈未確定2〉。 **URL に載った情報は、本件のように運用画面に映るほか、 アクセスログ・リファラ・プロキシの記録・ ブラウザの履歴にも残る**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **①ソースコードを `token`・`session`・`sid`・`auth`・`key` 等で 横断検索し、クエリ文字列や経路に認証情報を載せている箇所を特定する。 ②自社のアクセスログ・プロキシログを対象に、 クエリ文字列へ長い不透明な文字列が載っている通信を抽出する （コードから見つからない経路をここで拾う）。 ③見つかったものは Cookie または Authorization ヘッダへ移す。 ④移行期間中は、URL 経由で提示されたトークンを ログ出力時にマスクする**（本記録の推奨）〈重要〉。</div></li><li><div class=lp>**「内部網からのみ」で守っている運用画面を棚卸しし、認証を足す。**</div><div class=lw>**本件で他人の通信が読めたのは、 内部サーバーの稼働状況ページが 「内部ネットワークからであれば認証なしで閲覧でき、 処理中の通信の情報が表示される設定」だったからである** （出典1）〈重要〉—— **はてなは12月8日にこのページを廃止またはアクセス制限した**（出典1）。 **認証を掛けない判断は、同時にアクセス記録を持たない判断になる** （本記録の評価）—— **本件でもこの段階での検知の可否は公表されていない。**</div><div class=la><b>取るべき行動</b> **①`/status`・`/metrics`・`/debug`・管理用ダッシュボード・ プロファイラ・キュー監視など、 「社内からしか見えないから認証なし」の画面を全部列挙する。 ②各画面に認証を足し、アクセスを記録する。 ③処理中の通信の中身（URL・接続元IP・ヘッダ）を表示している画面は、 識別子だけの表示に変える。 ④SSRF で到達されうる前提（同一ホスト・内部アドレス）で 到達性を自分で試す**（本記録の推奨）〈重要〉。</div></li><li><div class=lp>**削除の指示が、検索インデックス・キャッシュ・分析基盤・ バックアップまで届いているかを検査する。**</div><div class=lw>**検索用データベースから読み出された公開済み記事80件には、 ブログ上ですでに削除された記事が含まれていた**（出典1）〈重要〉—— **はてなは「記事を削除した際に検索用データベースからも 削除する処理が漏れていたため、データが残っていた」と 説明している**（出典1）。 **今後の対策として 「削除された記事データが内部データベースに残らない仕組みの見直し」を 挙げている**（出典1）。 **削除は「表示をやめること」ではなく「どこからも読めなくすること」である** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **①主データから派生するデータの一覧（検索インデックス・ キャッシュ・読み取り専用レプリカ・分析基盤・ エクスポート済みファイル・バックアップ）を作る。 ②各派生先に削除が伝播するかを、実際に1件消して確認する。 ③「削除済みのはずの識別子が派生先に存在しないこと」を 定期ジョブで検査し、残存件数を監視項目にする。 ④バックアップのように消せないものは、 復元時の取り扱いを手順に明記する**（本記録の推奨）〈重要〉。</div></li><li><div class=lp>**正規のエクスポート機能・APIキー表示を「重要操作」として扱い、 再認証と通知を付ける。**</div><div class=lw>**最大52名のブログで、記事データ全体（下書きを含む）が エクスポート機能で持ち出された**（出典1）〈重要〉—— **使われたのは脆弱性ではなく、 利用者向けに用意された正規の機能である**（本記録の整理）。 **同じ52名について、投稿用メールアドレスと投稿用APIキーの閲覧も 確認されており、はてなは12月8日から9日にかけてこれらを無効化した** （出典1）。 **「正しく動く機能」の濫用は、脆弱性の検知では捕まらない** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **①全データのエクスポート、APIキー・トークンの表示、 連携アプリの追加、メールアドレスの変更を「重要操作」に分類する。 ②各操作に、セッションとは別の再認証（パスワード再入力・ 多要素認証）と、本人への通知を付ける。 ③APIキーは画面に表示せず再発行のみとし、 控えは利用者側に持たせる。 ④エクスポート操作の件数・頻度を監視し、短期集中を警報にする** （本記録の推奨）〈重要〉。</div></li></ul></div></div>
+<div class="blk " id="s23"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **自社のサーバーが、利用者の入力した URL を取りに行く処理を持っているか （ブログカード・OGP取得・画像プロキシ・Webhook・URLプレビュー・ PDF生成・外部APIの中継など）。**</td><td class=sm>**本件の入口はブログカードのための外部URL取得機能だった**（出典1）〈重要〉—— **内部網あての接続を遮断する仕組みは入っていたが、 すり抜けられた**（出典1）。 **はてなは今後の対策として、この種の機能の総点検を挙げている**（出典1）。</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **ログイン状態を保つためのトークンが、 URL（クエリ文字列・経路）に載って送られる通信が1つでもあるか。**</td><td class=sm>**本件では、内部の稼働状況ページに映った「他人のアクセス先URL」に セッション情報が載っており、それだけで128名のなりすましが成立した** （出典1）〈重要〉—— **パスワードとクレジットカード番号は漏れていない**（出典1）—— **それでも結果は変わらなかった**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **「社内からしか見えないから」という理由で認証を掛けていない 運用画面・状態表示ページがあり、そこに処理中の通信の中身が 表示されていないか。**</td><td class=sm>**本件で他人の通信が読めたのは、 稼働状況ページが内部網からなら認証なしで閲覧でき、 処理中の通信の情報を表示する設定だったからである**（出典1）〈重要〉—— **SSRF が成立すると、攻撃者の通信も「内部網から」になる** （本記録の整理）。</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **従業員向けの管理画面が、一般利用者と同じログイン状態（セッション情報） だけで入れる状態になっていないか。**</td><td class=sm>**なりすまされた128名のうち1つが従業員アカウントで、 そこから管理画面が開き、最大400名分の記事・固定ページの情報などが 閲覧された**（出典1）〈重要〉—— **はてなは「追加の認証と接続元の制限を導入する」ことを 今後の対策としており、この時点では無かった**（出典1。読みは本記録）。</td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> **利用者が削除したデータが、検索インデックス・キャッシュ・ 分析基盤・読み取り専用レプリカに残っていないか （削除の伝播を検査する仕組みがあるか）。**</td><td class=sm>**読み出された公開済み記事80件には、 ブログ上ですでに削除された記事が含まれていた**（出典1）〈重要〉—— **記事削除時に検索用データベースからも削除する処理が 漏れていたためである**（出典1）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **全利用者のセッションを無効化する判断を、 深夜・休日を含めて数時間以内に決裁・実行できるか （手順を試験環境で流して所要を測ってあるか）。**</td><td class=sm>**はてなは検知（12月7日21時ごろ）から12月8日3時45分までに 79,574名と全従業員を無効化した**（出典1）〈重要〉—— **区分①の最大値の約4.2倍を、絞り込みを待たずに切っている** （算出・評価は本記録）—— **セッション情報が取られた事案では、この速さが被害の上限を決める。**</td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> **利用者に見える措置（機能停止・強制ログアウト）を取るとき、 理由を「障害」として告知しない運用になっているか。**</td><td class=sm>**はてなは12月8日の機能停止を「一部機能が表示されない事象」として 告知し、不正アクセスには触れなかった**（出典2）〈重要〉—— **同じ期間に 79,574名が強制ログアウトされている**（出典1）—— **12月11日の追記で説明不足を認め、詫びている**（出典2）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s24"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月11日16時30分 株式会社はてな</span> <a href="https://hatena-announce.hatenastaff.com/entry/2026/12/11/163000" target="_blank" rel="noreferrer noopener nofollow">「はてなブログ」の脆弱性を悪用した不正アクセスによる、当社サービスにおける情報漏えいおよびアカウントの不正利用に関するお詫びとご報告</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（（**本件の一次公表。本記録が直接取得して確認した**〈重要〉。 **主な内容**——①原因4点（外部URL取得機能で内部網あての遮断をすり抜けられた／ 内部サーバーの稼働状況ページが内部網からなら認証なしで閲覧でき 処理中の通信の情報を表示する設定だった／ セッション情報が URL に含まれる形で送られる通信があった／ 内部の検索用データベースへの接続制限が不十分だった）。 いずれも「当社のシステムの不備による」と明記。 ②攻撃の流れ5段階（内部サーバーへの到達 → 処理中の通信からの読み取り → 128名のなりすまし → 従業員アカウント経由の管理画面閲覧 → 検索用データベースからの読み出し）。 従業員の端末や操作は原因ではないことを確認済みとしている。 ③対象利用者の4区分（①最大18,835名〈判定できない4,102名を含む〉／ ②128名／③92名／④最大2,170名）。人数は12月11日時点の最大の見込みで、 区分は重複することがある。 ④区分①のうち追加で閲覧された可能性のある情報 （はてなID・登録メールアドレス・パスキーと多要素認証の設定の有無・ 外部アカウント設定の有無・タイムゾーンと国と言語の設定＝最大697名／ ログイン履歴〈IPアドレスを含む〉＝最大103名／ クレジットカード情報登録の有無＝最大41名）。 該当者は特定できないとしている。 ⑤区分②で確認された被害（記事の書き換え3名／ 記事の作成・第三者が作成した記事の削除・設定の変更が計6名／ 記事データ全体〈下書きを含む〉のエクスポートが最大52名）。 有料プランの契約や決済の不正利用は確認されていない。 ⑥サービス別の影響（はてなブログ52名／ はてなパークス122名・5名／はてなブックマーク最大7名／ はてなフォトライフ18名）。 ⑦管理画面経由の閲覧（登録情報92名／契約・決済履歴2名／ 新規登録者一覧のはてなIDとメインのブログ名100名／ 参加しているブログと権限3名／記事や固定ページの情報 最大400名／ 購読しているブログの関係〈非公開のブログ名を含む〉は人数の記載なし）。 ⑧検索用データベースから読み出されたデータ （下書き記事の本文381件〈200ブログ〉／下書き記事の識別子 約2,900件／ 公開済みの記事80件。ブログ上ですでに削除された記事を含み、 記事削除時に検索用データベースからも削除する処理が漏れていたため）。 はてな匿名ダイアリーの公開済みの投稿のタイトルと本文も読み出されたが、 アクセス先のデータベースには投稿者を識別する情報は含まれていなかった。 ⑨時系列（12月6日23時33分ごろ不正アクセス開始／ 12月7日21時ごろエラー監視で検知／12月8日3時45分までに79,574名をログアウト／ 12月8日1時37分ごろ読み取り対象の通信の最後／12月8日2時ごろ機能停止／ 14時55分ごろ修正して再開／12月9日警察に相談／ 12月11日所管官庁へ報告し公表、対象利用者へメール連絡）。 ⑩79,574名は予防措置の対象であり漏えい等の対象者数ではないことの明記。 ⑪実施済みの対策（外部URL取得機能の修正・稼働状況ページの廃止または アクセス制限・検索用データベースへの接続制限の強化〈12月8〜10日〉・ URL にセッション情報を含むリクエストの廃止）と 今後実施する対策（従業員向け管理画面への追加の認証と接続元の制限・ 外部入力をもとに通信する機能の総点検・ 内部データベースへのアクセス制御の見直し・ 管理画面操作の監視と監査ログの強化・ 削除された記事データが内部データベースに残らない仕組みの見直し）。 **「SSRF」という語は本文に現れない**〈差異1〉。 **調査は継続中で、新たに判明した事項は追記するとしている。**））</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月8日10時42分（同日15時40分および12月11日に追記） 株式会社はてな（はてなブログ開発ブログ）</span> <a href="https://staff.hatenablog.com/entry/2026/12/08/104612" target="_blank" rel="noreferrer noopener nofollow">【追記あり】ブログカード等の一部機能が表示されない事象が発生しています</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（（**機能停止時の告知。本記録が直接取得して確認した**〈重要〉。 **主な内容**——①12月8日10時42分、はてなブログ・はてなCMSの記事画面で URL のタイトルや埋め込み（ブログカード）等が一時的に表示されない状態と告知。 **この時点で不正アクセスには触れていない**〈重要〉。 ②同日15時40分の追記で、14時55分ごろの復旧を告知。 ③12月11日の追記で、この機能停止が「はてなブログ」への不正アクセスへの 対応として行ったものであったことを説明。 告知時点では原因と侵害範囲が分からず、予防的な措置を優先したため 説明を控えていたとし、事情を伝えないまま不便をかけたことを詫びている。 詳細は12月11日の別の告知（出典1）にまとめられているとしている。 **同一URLへの追記で経緯が足されている資料であり、 本記録は2026年12月14日時点の版を確認した。**））</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月14日 piyolog</span> <a href="https://piyolog.hatenadiary.jp/entry/2026/12/14/144323" target="_blank" rel="noreferrer noopener nofollow">はてなブログへの不正アクセスについてまとめてみた</a> <span class="b kind">ブログ</span><span class=sm>（（**本記録の起点となったまとめ。数値・時系列・区分は 出典1・2 から取り直して照合した（一致）**〈重要〉。 **このまとめが加えた整理が2つある**—— **①「一般に『SSRF』と呼ばれるものにあたる」という類型名の当てはめ** 〈差異1〉、 **②「告知が明らかにしているのは遮断をすり抜けられる不備があったことと、 セッション情報が URL に含まれる形で送られる通信があったことまで。 すり抜けた方法と通信の種類の記載はない」という留保**〈未確定1・2〉。 **一方、一次公表にしか無かった事実が3つある**—— **①ログアウト完了時刻が12月8日3時45分であること （出典3 は「12月8日までに」）、 ②警察への相談〈12月9日〉と所管官庁への報告〈12月11日〉、 ③検索用データベースへの接続制限の強化が12月8日から10日に 行われたこと**（突き合わせは本記録）。））</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s25"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月14日</span> <span class="b rev">新規作成</span> **2026年12月14日収集分の記事 〈output/articles/20261214/0134_piyolog.md（出典3）〉を起点に作成した** 〈重要〉。
+**裏取りのために行ったこと**—— **①はてなの一次公表（出典1）を直接取得し、 原因4点・攻撃の流れ・4区分の人数・サービス別の影響・ 管理画面経由の閲覧内訳・検索用データベースから読み出されたデータ・ 時系列・対策を、出典3 の記述と突き合わせた。数値は一致した。 ②はてなブログ開発ブログの12月8日の告知（出典2）も直接取得し、 不正アクセスに触れていないこと、15時40分の復旧追記、 12月11日の追記の内容を確認した。**
+**一次公表にしか無かった事実を3つ足した**〈重要〉—— **①ログアウト完了時刻が12月8日3時45分であること （出典3 は「12月8日までに」とまとめている）、 ②警察への相談（12月9日）と所管官庁への報告（12月11日）、 ③検索用データベースへの接続制限の強化が12月8日から10日に 行われたこと（是正の一部が公表より前に完了している）。**
+**逆に、出典3 が加えた整理を2つ明示した**—— **「SSRF」という類型名の当てはめ〈差異1〉と、 「すり抜けた方法と通信の種類は公表されていない」という留保 〈未確定1・2〉。どちらも当事者の表現ではない。**
+**本記録が算出した数値**—— **侵入から検知まで約21時間27分、検知から機能停止まで約5時間、 検知から公表まで約3日19時間30分、機能停止の長さ約13時間、 区分①の最大値に対する 79,574名の倍率（約4.2倍）、 区分①に占める判定不能 4,102名の割合（21.8%）、 区分①の最大値に対する区分②の割合（0.68%）、 下書き本文381件に対する識別子約2,900件の倍率（約7.6倍）。 いずれもはてなが示した値ではない。**
+**本記録の評価として書いたもの**—— **①12月8日の告知を「部分的に機能した」と評価したこと （公表の精度は高いが、79,574名の強制ログアウトが 利用者に見えている状態で「障害」とだけ告げた点を減点した）。 ②「広く切ってから調べる」という順序を妥当と評価したこと。 ③判定できない4,102名を丸めずに別掲したことを 公表の質として評価したこと。 ④「パスワードは漏れていないがパスワードは要らなかった」という整理。 ⑤削除漏れを本件でもっとも重い論点としたこと。**
+**未確定事項を8件置いた**（攻撃者がすり抜けた方法・ セッション情報が載っていた通信の種類・検知したエラーの中身・ 攻撃者の素性と帰属・相談先の警察組織名・ 「最大」の算定根拠・匿名ダイアリーの件数・ 購読しているブログの関係を閲覧された人数）。 **齟齬を4件置いた**（SSRF が当事者の表現でないこと・ 79,574名の一人歩き・所管官庁名の非開示・ 本記録が報道や通知メールを確認していないこと）。</li></ul></div></div>
+<div class="blk " id="s26"><h3>タグ</h3><span class="b tag">はてな</span><span class="b tag">はてなブログ</span><span class="b tag">はてなブックマーク</span><span class="b tag">はてなフォトライフ</span><span class="b tag">はてなパークス</span><span class="b tag">はてな匿名ダイアリー</span><span class="b tag">SSRF</span><span class="b tag">セッションハイジャック</span><span class="b tag">なりすまし</span><span class="b tag">外部URL取得</span><span class="b tag">ブログカード</span><span class="b tag">内部ネットワーク</span><span class="b tag">稼働状況ページ</span><span class="b tag">認証なし</span><span class="b tag">検索用データベース</span><span class="b tag">削除漏れ</span><span class="b tag">下書き記事</span><span class="b tag">エクスポート</span><span class="b tag">APIキー</span><span class="b tag">管理画面</span><span class="b tag">強制ログアウト</span><span class="b tag">エラー監視</span><span class="b tag">共通ログイン</span><span class="b tag">個人情報保護委員会</span><span class="b tag">piyolog</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-14 17:34 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
