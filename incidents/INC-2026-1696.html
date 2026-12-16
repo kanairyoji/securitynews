@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>S3互換30種超にPickBucket — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1696</span>S3互換30種超にPickBucket</h1>
+<header class="site-header">
+  <p class="subtitle">**Act Security は2026年12月14日、S3 互換ストレージ30種類以上に共通する 脆弱性「PickBucket」を公表した**（出典1）〈重要〉—— **ファイルを1つ置くためだけに発行した署名付きアップロード URL に コピー元を指す見出し（`x-amz-copy-source`）を足すだけで、 本来権限の無い私有ファイルを自分の取得できる場所へ複製できる** （出典1・4）〈重要〉—— **署名が宿主名しか覆っておらず、署名対象に挙げられていない見出しを サーバが拒否しないことが原因で、MinIO の署名処理を流用した 実装群に同じ欠落が広がっていた。AWS 自身の S3 は同じ要求を拒否する** （出典1）〈重要〉—— **MinIO のオープンソース版は開発終了のため修正されない**（出典1・4）。</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月14日（Act Security による公表。個別 CVE の公開は2026年9月下旬から）</span>
+  <span>最終更新: 2026年12月16日（本記録が Act Security の公表・CVE レコード・OpenStack の勧告を直接取得して確認した時点）</span>
+</div>
+
+<div class="lead"><p><strong>「ファイルを1つ置くためだけ」のはずの署名付き URL が、 見出しを1つ足すだけで「他人のファイルを取り出す道具」に変わる 脆弱性が、S3 互換ストレージ30種類以上で見つかった事案です</strong> （出典1）〈重要〉—— <strong>S3 には正式な仕様書が無く、各実装は AWS の文書と実クライアントとの 互換試験で作られてきました。実クライアントが署名外の見出しを送らないため、 互換試験ではこの欠落が現れない。 そして多くの実装が MinIO の署名処理を流用していました</strong>（出典1）〈重要〉—— <strong>AWS 自身の S3 は同じ要求を拒否します</strong>（出典1）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s22" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>実際に悪用された事例の有無</span><span class="b rsn">探索したが未発見</span><div class=sm>**Act Security の公表ページには、悪用が観測されたかどうかの記述が無い** （出典1。確認は本記録）〈重要〉—— **CVE レコード・OpenStack の勧告にも悪用の記述は無い**（出典2・3）—— **したがって「狙われているから急ぐ」とは言えず、 急ぐ理由は影響の大きさの側にある。**</div></li><li><span class=ui>対象実装を運用している環境数・影響を受けたサービス数</span><span class="b rsn">公表されていない</span><div class=sm>**実装ごとの稼働数は示されていない**（出典1。確認は本記録）〈重要〉—— **MinIO については「最大の影響を受けた実装」という位置づけが 示されるにとどまる**（出典1）。</div></li><li><span class=ui>ベンダーへ通報した正確な日付</span><span class="b rsn">公表されていない</span><div class=sm>**「2026年9月に非公開で通報した」とされるのみで、 日付は公表されていない**（出典1・4。確認は本記録）〈重要〉—— **このため、通報から公表までの猶予期間は算出していない。**</div></li><li><span class=ui>未修正の実装（MinIO オープンソース版・JuiceFS・CubeFS・libreFS 等）の今後</span><span class="b rsn">公表されていない</span><div class=sm>**MinIO は「オープンソース版に修正予定なし」とされ、 NooBaa は PR が未反映、JuiceFS・CubeFS・libreFS・Samsung dss-minio は 修正版が出ていない**（出典1・4）〈重要〉—— **いつ修正されるのか、されないのかは示されていない。 利用組織は「修正を待たない前提」で対処を決める必要がある** （整理は本記録）。</div></li><li><span class=ui>Neocloud 3社（CoreWeave・Lambda・Gcore）の現在の状況</span><span class="b rsn">公表されていない</span><div class=sm>**Act Security は3社が影響を受けていたと記しているが、 修正の状況は一覧に示されていない**（出典1。確認は本記録）〈重要〉。</div></li><li><span class=ui>同型の欠落を持つ実装の全体像</span><span class="b rsn">公表されていない</span><div class=sm>**Act Security は「11の別のコードベースが同じ欠落を持ち、 6つの言語で別々に書かれていた」と述べるが、 名前が挙がっていないものがあるかは分からない**（出典1）〈重要〉—— **「30種類を超える」という表現にとどまるため、 自社が使う実装が一覧に無くても安全とは言えない**（整理は本記録）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Act Security</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**本脆弱性を発見し、影響を受けるベンダーへ通報したうえで公表した研究組織である** （出典1・3）〈重要〉—— **OpenStack の勧告には「Oren Yomtov from ACT Security」として 氏名が記載されている**（出典3）。</p><p class=org-p><span class=org-l>影響</span>**2026年9月に影響を受けるベンダーへ非公開で通報し、 2026年12月14日に調査結果を公表した**（出典1・4）〈重要〉—— **5件の CVE が採番された**（出典1）。</p></div></div><div class=org><div class=org-h><span class=org-n>MinIO（オープンソース版）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**影響を受けた実装のうち最大のものであり、 その署名処理が他の多くの実装に流用されていた**（出典1・2）〈重要〉。</p><p class=org-p><span class=org-l>影響</span>**オープンソース版は修正されない**（出典1・4）〈重要〉—— **Act Security は「オープンソース版 MinIO は2026年に開発が終了し、 クローズドソースの AIStor に移っている」として、 修正済みのフォーク（Storj・pgsty Silo・Chainguard・otterio）への 移行を推奨している**（出典1）〈重要〉—— **採番された CVE は CVE-2026-97731**（出典2）。</p></div></div><div class=org><div class=org-h><span class=org-n>OpenStack Vulnerability Management Team（Swift）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**OpenStack Swift の tempurl ミドルウェアが同型の欠落を持っていた** （出典3）〈重要〉。</p><p class=org-p><span class=org-l>影響</span>**2026年9月24日に OSSA-2026-041 を公表し、 CVE-2026-97149 として修正を提供した（修正版 2.38.2 ほか各系統）** （出典3）〈重要〉—— **緩和策として、プロキシ設定の `[filter:tempurl]` 節の `incoming_remove_headers` に `x-copy-from` を加える方法も示している** （出典3）。</p></div></div><div class=org><div class=org-h><span class=org-n>Supabase（Supabase Storage）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**Supabase Storage が影響を受け、全プロジェクトに該当した** （出典1・4）〈重要〉。</p><p class=org-p><span class=org-l>影響</span>**1.89.10 で修正した**（出典1・4）〈重要〉—— **ホスティング版は提供側で修正済みとされ、 自己運用の利用者は自分で更新する必要がある**（出典4。整理は本記録）。</p></div></div><div class=org><div class=org-h><span class=org-n>Red Hat（OpenShift Data Foundation / NooBaa）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**OpenShift Data Foundation が使う NooBaa コンポーネントが 影響を受けている**（出典1・4）〈重要〉。</p><p class=org-p><span class=org-l>影響</span>**修正は PR #10079 として未反映のままである**（出典1）〈重要〉—— **採番された CVE は CVE-2026-94368**（出典1）。</p></div></div><div class=org><div class=org-h><span class=org-n>署名付きアップロード URL を発行している利用サービス（名称・数は非公表）</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">推定</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**対象実装の上でファイルのアップロードを提供している事業者である** （出典1。整理は本記録）〈重要〉。</p><p class=org-p><span class=org-l>影響</span>**利用者の私有ファイルが、署名付き URL を持つ第三者に 複製・取得されうる**（出典1・4）〈重要〉—— **実際に悪用された事例の有無は公表されていない**〈未確定1〉。</p></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>影響を受ける S3 互換ストレージ実装の数</span><span class="b conf">最少</span><span class="b org">第三者調査</span></div><div class=fv>30<span class=fu>種類</span></div><div class=fn>**Act Security の記述は「30種類を超える」である**（出典1）〈重要〉—— **したがって確度は「少なくとも」。 公表ページの一覧に名前が挙がっているのは21実装と、 Neocloud 3社（CoreWeave・Lambda・Gcore）である** （出典1。数えたのは本記録）。</div></div><div class=fig><div class=fh><span class=fl>採番された CVE の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>5<span class=fu>件</span></div><div class=fn>**CVE-2026-97731（MinIO）・CVE-2026-97149（OpenStack Swift）・ CVE-2026-94368（NooBaa）・CVE-2026-115374（Incus）・ CVE-2026-122267（Chainguard の MinIO フォーク）**（出典1）〈重要〉—— **30種類を超える実装が影響を受けながら、 番号が付いたのは5件だけである。 番号で資産を突き合わせる運用では大半が漏れる**（整理は本記録）。</div></div><div class=fig><div class=fh><span class=fl>公表時点で修正版が出ていた実装の数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>15<span class=fu>実装</span></div><div class=fn>**本記録が Act Security の一覧表（出典1）を数えた値**〈重要〉—— **Supabase Storage 1.89.10／Ceph（main の commit 3cae84f）／ rclone serve s3 1.75.2／RustFS 1.0.1／S3Proxy 4.1.1／ OpenStack Swift 2.38.2／lakeFS v1.88.0／Incus v7.5.1／ Storj edge v1.118.0／pgsty Silo RELEASE.2026-09-16／ Chainguard の MinIO フォーク RELEASE.2026-09-22T19-25-18Z／ s3s 0.16.1／Pydio Cells v5.0.3／Appwrite 2.6.2／ otterio RELEASE.2026-10-04T09-24-10Z の15件。**</div></div><div class=fig><div class=fh><span class=fl>公表時点で修正の無い実装の数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>6<span class=fu>実装</span></div><div class=fn>**本記録が Act Security の一覧表（出典1）を数えた値**〈重要〉—— **MinIO（オープンソース版・修正予定なし）／NooBaa（PR #10079 が未反映。 Red Hat OpenShift Data Foundation が使用）／JuiceFS の S3 ゲートウェイ／ CubeFS／libreFS／Samsung dss-minio の6件。**</div></div><div class=fig><div class=fh><span class=fl>OpenStack の勧告から Act Security の公表までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>81<span class=fu>日</span></div><div class=fn>**本記録の算出値**〈重要〉—— **2026年9月24日（OSSA-2026-041）から12月14日（まとめての公表）まで81日。 個別の修正が先に出て、全体像の公表が後から来る順序だった** （出典1・3。整理は本記録）—— **ベンダーへの通報は2026年9月とされるが、日付が公表されていないため、 通報からの日数は算出していない**〈未確定3〉。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**手口は単純である**（出典1・2）〈重要〉—— **①アプリケーションが、利用者にファイルを直接上げさせるために サーバ側の鍵で署名付きアップロード URL（PUT）を発行する。 ②受け取った側は、同じ URL に `x-amz-copy-source` という見出しを足す。 ③S3 の CopyObject は PUT と同じメソッド・同じ URL を使い、 この見出しの有無だけで区別されるため、 サーバはアップロードではなく複製として処理する。 ④署名は宿主名しか覆っておらず、 脆弱なサーバは署名対象に挙がっていない見出しを検査しない。 ⑤結果として、署名した鍵の権限で、指定した私有ファイルが 攻撃者の取得できる場所へ複製される**（出典1・2）〈重要〉。</p><ol class=chain><li><div class=stg><span class="b stage">1. 偵察</span><span class="b conf">確認済</span><span class=srcs>[1] [3]</span></div><div>**成立条件は、脆弱な実装が発行した署名付きアップロード URL を 1つ手に入れることである**（出典1）〈重要〉—— **利用者としてファイルを上げられるサービスなら、 正規の手続きで入手できる。 さらに、複製元のバケット名・ファイル名を知っている必要がある （Swift の勧告も「攻撃者は対象のコンテナ名とオブジェクト名を 知っている必要がある」と明記している）**（出典3）。</div><div class=fn>根拠: Act Security の説明と OSSA-2026-041 の記述（出典1・3）</div></li><li><div class=stg><span class="b stage">2. 実行</span><span class="b conf">確認済</span><span class=srcs>[1] [2] [3]</span></div><div>**署名付き PUT の要求に `x-amz-copy-source` （Swift の場合は `X-Copy-From`）を足して送る**（出典1・3）〈重要〉—— **MinIO では `extractSignedHeaders()` が申告された署名対象しか 走査せず、届いた見出しを数え上げないため、 署名されていない見出しが拒否も検証もされない。 `api-router.go` はこの見出しの存在だけで CopyObject へ振り分ける** （出典2）。</div><div class=fn>根拠: CVE-2026-97731 の記述（該当関数とファイル名を明記）（出典2）</div></li><li><div class=stg><span class="b stage">3. 収集</span><span class="b conf">確認済</span><span class=srcs>[1] [4]</span></div><div>**サーバは、署名した鍵の権限で指定された私有ファイルを アップロード先へ複製する**（出典1）〈重要〉—— **露出の広さは鍵の権限で決まり、 権限が広ければ複数のバケットにまたがる**（出典1・4）。</div><div class=fn>根拠: Act Security の説明（出典1）と iThome の報道（出典4）</div></li><li><div class=stg><span class="b stage">4. 持ち出し</span><span class="b conf">確認済</span><span class=srcs>[1] [3]</span></div><div>**攻撃者は、複製先のファイルを自分の権限で取得する （Swift の場合は複製先に対する取得用の TempURL を使う）** （出典1・3）〈重要〉。</div><div class=fn>根拠: OSSA-2026-041 の記述「read the copied bytes back with a second GET TempURL」（出典3）</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**Act Security は2026年9月に影響ベンダーへ非公開で通報し、 個別の修正・CVE が出そろった12月14日に全体像を公表した** （出典1・3・4）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **修正の揃った状態で全体像を出せた一方、 未修正のまま残る実装（MinIO オープンソース版ほか5件）の利用者は、 公表の瞬間から「直せない脆弱性」を抱えることになった** （本記録の評価）〈重要〉。</div></li><li><div class=ui>**MinIO はオープンソース版を修正しない方針で、 開発の重心はクローズドソースの AIStor に移っている** （出典1・4）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **商用版に資源を集中できる一方、 署名処理を流用した実装群の「上流」が直らないまま残る** （本記録の評価）〈重要〉—— **フォークが個別に直しても、上流の欠落は次の派生実装へ引き継がれる。**</div></li></ul></div>
+<section id="s6"><h2>置くための鍵が、取り出すための鍵として使えてしまう<span class="b slot">原因・手口</span></h2><p><strong>この脆弱性の肝は、S3 の API の作りにあります</strong>（出典1）〈重要〉—— <strong>ファイルを置く PUT と、既存のファイルを複製する CopyObject は、 HTTP のメソッドも URL も同じです。 両者を分けているのは <code>x-amz-copy-source</code> という見出しの有無だけ。 この見出しが付いていれば、サーバは「複製せよ」と解釈します</strong>（出典1）。</p>
+<p><strong>一方、署名付きアップロード URL の署名は、宿主名しか覆っていません</strong> （出典1）〈重要〉—— <strong>脆弱な実装は、署名の対象として申告されていない見出しが届いても、 検証もしなければ拒否もしません。 MinIO の場合、<code>cmd/signature-v4-utils.go</code> の <code>extractSignedHeaders()</code> が申告された一覧だけを走査し、 実際に届いた見出しを数え上げないため、 署名されていない見出しは正規化要求のハッシュにも含まれません。 そして <code>cmd/api-router.go</code> は <code>x-amz-copy-source</code> の存在だけで CopyObject へ振り分けます</strong>（出典2）。</p>
+<p><strong>結果として、「このファイルを1つ置いてよい」という許可が、 「署名した鍵の権限で読める私有ファイルを、 自分の取れる場所へ複製してよい」という許可に化けます</strong> （出典1・4）〈重要〉—— <strong>複製されたファイルは、2本目の署名付き URL で読み出せます</strong> （出典3）。 <strong>被害の広さは、URL に署名した鍵の権限の広さそのものです。</strong></p></section>
+<section id="s7"><h2>「互換」実装が同じ欠落を共有したのは、仕様書が無いからである<span class="b slot">評価・解釈</span></h2><p><strong>Act Security の分析が示す原因は3つです</strong>（出典1）〈重要〉—— <strong>①S3 には正式な仕様書が無く、互換サーバは AWS の文書と 実クライアント・互換試験で作られてきた。 ②その文書はクライアント側が署名をどう組み立てるかを説明しているため、 サーバ側はクライアントが申告した見出しだけを検証する作りになりやすい。 ③実クライアントは署名外の <code>x-amz-*</code> 見出しをほとんど送らないので、 互換試験でこの欠落は現れない</strong>（出典1）。</p>
+<p><strong>決定的だったのは、MinIO の署名処理が広く流用されていたことです</strong> （出典1）〈重要〉—— <strong>Act Security は「MinIO はこの検査を持たないまま出荷され、 その署名コードが影響を受けた実装の大半に現れる」とし、 さらに「11の別のコードベースが同じ欠落を、 6つの言語で別々に書いていた」と述べています</strong>（出典1）。 <strong>つまり、流用（コピー）と再実装（模倣）の両方で広がった形です。</strong></p>
+<p><strong>AWS 自身の S3 は同じ要求を拒否します</strong>（出典1）〈重要〉—— <strong>この差は、「S3 互換」という表示が 本家と同じ安全性を意味しないことを端的に示します</strong>（本記録の評価）—— <strong>互換性の試験範囲（どのクライアントで何を確認したか）を 採用時に確認する必要があります。</strong></p></section>
+<section id="s8"><h2>最大の実装は直らない——MinIO のオープンソース版に修正予定は無い<span class="b slot">再発防止</span></h2><p><strong>公表時点で、修正版が出ていたのは15実装です</strong> （出典1。数えたのは本記録）〈重要〉—— <strong>Supabase Storage 1.89.10、OpenStack Swift 2.38.2、RustFS 1.0.1、 rclone serve s3 1.75.2、S3Proxy 4.1.1、lakeFS v1.88.0、Incus v7.5.1、 Storj edge v1.118.0、Pydio Cells v5.0.3、Appwrite 2.6.2、 s3s 0.16.1、Ceph（main の commit 3cae84f）など。</strong></p>
+<p><strong>未修正は6実装です</strong>（出典1。数えたのは本記録）〈重要〉—— <strong>MinIO（オープンソース版）、NooBaa（Red Hat OpenShift Data Foundation が 使用。修正は PR #10079 として未反映）、JuiceFS の S3 ゲートウェイ、 CubeFS、libreFS、Samsung dss-minio。 このうち MinIO は、影響を受けた実装のうち最大で、 かつ他の実装の署名処理の出どころでもあります</strong>（出典1・4）。</p>
+<p><strong>MinIO のオープンソース版に修正予定が無いことの意味は重いです</strong> （本記録の評価）〈重要〉—— <strong>開発の重心はクローズドソースの AIStor に移っており、 Act Security は修正済みのフォーク （Storj・pgsty Silo・Chainguard・otterio）への移行を推奨しています</strong> （出典1・4）。 <strong>利用組織に残る選択肢は、フォークへ移るか、商用版を買うか、 鍵の権限を絞って使い続けるかの3つです。 「現状維持で待つ」は選べません。</strong></p></section>
+<section id="s9"><h2>未修正でも効く手は、鍵の権限を絞ることだけ<span class="b slot">対策・注意喚起</span></h2><p><strong>Act Security が実測つきで示している緩和策は、 署名に使う鍵の権限を、アップロードの流れに必要な範囲へ絞ることです</strong> （出典1）〈重要〉—— <strong>脆弱な MinIO サーバで、鍵の到達範囲を1利用者のフォルダに絞ったところ、 他の利用者のファイルを複製する要求は 403 で拒否され、 ファイルは複製されませんでした。 欠陥そのものは残りますが、攻撃者は他人のファイルへ届きません</strong>（出典1）。</p>
+<p><strong>これは設計の問題なので、アプリケーション側の改修が要ります</strong> （本記録の評価）〈重要〉—— <strong>「1本の鍵で全バケットに届く」構成を、 利用者・用途ごとに分割する作業です。 逆に言えば、この分離ができていれば、 同種の欠陥が将来また出ても被害範囲は閉じます。</strong></p>
+<p><strong>OpenStack Swift には、設定だけで効く手があります</strong>（出典3）〈重要〉—— <strong>プロキシ設定の <code>[filter:tempurl]</code> 節の <code>incoming_remove_headers</code> に <code>x-copy-from</code> を加えると、この見出しは黙って取り除かれます。 ただし、その場合 PUT はデータを保存しません （修正版は 400 で明示的に拒否します）。 「成功したように見えて保存されない」挙動になる点は、 適用前に把握しておく必要があります。</strong></p>
+<p><strong>なお、探す見出しの名前は実装によって違います</strong>（出典3・4）〈重要〉—— <strong>報道は一律に <code>x-amz-copy-source</code> として説明していますが、 Swift の native API では <code>X-Copy-From</code> です。 ログの調査や遮断設定で <code>x-amz-copy-source</code> だけを探すと、 Swift 構成では見落とします</strong>〈齟齬3〉。</p></section>
+<section id="s10"><h2>30種類が影響を受け、番号が付いたのは5件だけ<span class="b slot">被害規模・影響範囲</span></h2><p><strong>採番された CVE は5件です</strong>（出典1）〈重要〉—— <strong>CVE-2026-97731（MinIO）、CVE-2026-97149（OpenStack Swift）、 CVE-2026-94368（NooBaa）、CVE-2026-115374（Incus）、 CVE-2026-122267（Chainguard の MinIO フォーク）。 影響を受けた実装は30種類を超えるとされているので、 番号が付いたのは一部にすぎません</strong>（出典1）。</p>
+<p><strong>これは脆弱性管理の運用に直接効きます</strong>（本記録の評価）〈重要〉—— <strong>検出ツールは番号を鍵にして動くので、 番号の無い実装は「検出されない」。 研究者の公表（一覧表つきのもの）を、 番号とは別の経路として取り込む担当が要ります。</strong></p>
+<p><strong>悪用の有無は、どの資料にも書かれていません</strong> （出典1〜3。確認は本記録）〈重要〉—— <strong>Act Security の公表ページにも、CVE レコードにも、 OpenStack の勧告にも記述がありません</strong>〈齟齬1〉。 <strong>一方で、手口は「署名付き URL に見出しを1つ足す」だけです。 技術的な敷居は低く、 対象のバケット名・ファイル名を知っていることが 実質的な唯一の条件です</strong>（出典3。評価は本記録）。</p></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>vuln</th><td><b>identifiers:</b> **通称「PickBucket」（Act Security の命名）**（出典1）〈重要〉—— **CVE-2026-97731（MinIO）／CVE-2026-97149（OpenStack Swift）／ CVE-2026-94368（NooBaa）／CVE-2026-115374（Incus）／ CVE-2026-122267（Chainguard の MinIO フォーク）**（出典1・2）。　<b>affected:</b> **S3 互換ストレージ30種類以上**（出典1）〈重要〉—— **一覧に挙がっているのは MinIO・Supabase Storage・Ceph・ rclone serve s3・RustFS・S3Proxy・JuiceFS S3 ゲートウェイ・ OpenStack Swift・NooBaa（Red Hat OpenShift Data Foundation）・ CubeFS・lakeFS・Incus・Storj・pgsty Silo・Chainguard の MinIO フォーク・ s3s・Pydio Cells・Appwrite・otterio・libreFS・Samsung dss-minio と、 Neocloud の CoreWeave・Lambda・Gcore**（出典1）〈重要〉—— **Swift については &gt;=1.4.6 &lt;2.35.5／&gt;=2.36.0 &lt;2.36.4／ &gt;=2.37.0 &lt;2.37.4／&gt;=2.38.0 &lt;2.38.2 が対象で、 tempurl ミドルウェアを有効にしている構成のみ**（出典3）。　<b>not_affected:</b> **AWS 自身の S3 は同じ要求を拒否する**（出典1）〈重要〉—— **Swift では tempurl ミドルウェアを使っていない構成は影響を受けない** （出典3）。　<b>fix_status:</b> **15実装が修正済み、6実装が未修正（公表時点。数えたのは本記録）** （出典1）〈重要〉—— **最大の実装である MinIO のオープンソース版には修正予定が無く、 Act Security は修正済みのフォークへの移行を推奨している**（出典1・4）。　<b>exploit_availability:</b> **実証コードの公開についての記述は無い**（出典1〜3。確認は本記録）〈重要〉—— **ただし手口は「署名付き URL に見出しを1つ足す」だけであり、 技術的な敷居は低い**（出典1。評価は本記録）。</td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 公表されていない　<b>時点:</b> 2026-12-14　<b>補足:</b> **悪用が観測されたかどうかの記述が、 Act Security の公表・CVE レコード・OpenStack の勧告のいずれにも無い** （出典1〜3。確認は本記録）〈重要〉。</td></tr><tr><th>ログの有無</th><td>**本件は脆弱性の公表であり、特定組織の侵害事案ではない** （本記録の整理）〈重要〉—— **読者側の確認対象は、ストレージ側のアクセスログに `x-amz-copy-source`（Swift では `X-Copy-From`）を伴う PUT 要求が 記録されているかである**（出典1・3。推奨は本記録）—— **多くの実装で署名付き URL の利用はアプリケーションのログに残らないため、 ストレージ側のログの有無が調査可能性を決める。**</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **修正版へ更新する（Supabase Storage 1.89.10・OpenStack Swift 2.38.2・ RustFS 1.0.1 ほか）**（出典1・3）　<b>副作用:</b> **自社運用のストレージ基盤の更新は、 その上に載る全サービスの停止・再起動を伴う**（本記録の評価）〈重要〉—— **更新対象が基盤であるほど、調整先が広い。**</div><div class=sub><b>数え方:</b> **署名に使う鍵の権限を、アップロードの流れに必要な範囲へ絞る** （出典1）　<b>副作用:</b> **鍵を分割すると、発行側のアプリケーションの改修が要る** （本記録の評価）〈重要〉—— **一方でこれは未修正の実装でも効く唯一の手であり、 Act Security の実測では、脆弱な MinIO サーバでも 鍵の到達範囲を1利用者のフォルダに絞ったところ 他の利用者のファイルの複製要求は拒否された（403）**（出典1）。</div><div class=sub><b>数え方:</b> **OpenStack Swift では、プロキシ設定の `[filter:tempurl]` 節の `incoming_remove_headers` に `x-copy-from` を加える**（出典3）　<b>副作用:</b> **この設定では見出しが黙って取り除かれ、 PUT はデータを保存しない状態になる（修正版は 400 で明示的に拒否する）** （出典3）〈重要〉—— **正規の処理が「成功したように見えて保存されない」挙動になりうる。**</div><div class=sub><b>数え方:</b> **MinIO のオープンソース版を使っている場合、 修正済みのフォーク（Storj・pgsty Silo・Chainguard・otterio）への 移行を検討する**（出典1）　<b>副作用:</b> **実装の乗り換えは、運用・サポート体制の変更を伴う** （本記録の評価）〈重要〉—— **商用版 AIStor への移行は費用の判断になる。 いずれにせよ「現状維持」は選べない。**</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年9月（Act Security が影響を受けるベンダーへ非公開で通報）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Act Security が影響を受けるベンダーへ非公開で通報した**（出典1・4）〈重要〉—— **日付までは公表されていない**（確認は本記録）。</td></tr><tr><td class="sm nowrap tw">2026年9月24日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**OpenStack が OSSA-2026-041 を公表し、CVE-2026-97149 を修正した** （出典3）〈重要〉—— **Act Security の Oren Yomtov と、独立の研究者「swdb」が それぞれ別個に報告したと記載されている**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年9月25日（NVD の登録日時。採番元は MITRE）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**MinIO 向けの CVE-2026-97731 が NVD に登録された**（出典2）〈重要〉—— **`extractSignedHeaders()` と `api-router.go` の具体的な位置まで 記述されている**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月14日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**Act Security が「PickBucket」として調査結果をまとめて公表した** （出典1）〈重要〉—— **影響は30種類を超える S3 互換実装に及び、 修正済み・未修正の一覧と、鍵の権限を絞る緩和策が示された**（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年12月16日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録が Act Security の公表（出典1）、NVD の CVE レコード2件（出典2）、 OpenStack の OSSA-2026-041（出典3）を直接取得して確認した**〈重要〉。</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">一次資料が沈黙している</span><span class=ui>悪用されたかどうかに触れている資料が無い</span><div class=sm>**Act Security の公表・CVE レコード・OpenStack の勧告のいずれにも、 悪用が観測されたかどうかの記述が無い**（出典1〜3。確認は本記録）〈重要〉—— **「狙われているから急ぐ」という根拠は示せず、 急ぐ理由は影響の大きさと手口の単純さの側にある**（整理は本記録）。</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>影響実装の数が「30種類超」としか示されていない</span><div class=sm>**Act Security の表現は「more than 30」（原文英語。和訳＝「30を超える」）で、 一覧表に名前が挙がっているのは21実装と Neocloud 3社である** （出典1。数えたのは本記録）〈重要〉—— **「30種類」の内訳が全部は示されていないため、 自社が使う実装が一覧に無くても安全とは言えない。**</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>見出しの名前が実装によって違う</span><div class=sm>**報道は一律に `x-amz-copy-source` として説明している**（出典4）〈重要〉—— **しかし OpenStack Swift の native API では `X-Copy-From` であり、 緩和策も `incoming_remove_headers` への `x-copy-from` の追加である** （出典3）〈重要〉—— **`x-amz-copy-source` だけを探すと、Swift 構成では見落とす** （整理は本記録）。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>発見の報告者が1組とは限らない</span><div class=sm>**OpenStack の勧告は、Act Security の Oren Yomtov と 独立の研究者「swdb」が、それぞれ別個に報告したと記している** （出典3）〈重要〉—— **Act Security の公表ページは自社の研究として記述しており、 独立報告への言及は本記録が確認した範囲では無い**（出典1。確認は本記録）。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>置くためだけの署名付き URL が、見出し1つで取り出す道具に変わる経路</div><div class=svgwrap><svg viewBox="0 0 1202 298" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,149.0 C193.0,149.0 193.0,149.0 220,149.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,149.0 C397.0,149.0 397.0,149.0 424,149.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,149.0 C601.0,149.0 601.0,60.0 628,60.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,60.0 C805.0,60.0 805.0,149.0 832,149.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,149.0 C1009.0,149.0 1009.0,112.0 1036,112.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,112.0 C1111.0,112.0 1111.0,200.0 1036,200.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,200.0 C703.0,200.0 703.0,149.0 220,149.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,162.0 C805.0,162.0 805.0,149.0 832,149.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,251.0 C601.0,251.0 601.0,149.0 424,149.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="105.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="127.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">アプリケーション（サーバ</text><text x="91.0" y="141.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">側の鍵で署名付きアップロ</text><text x="91.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ード URL を発行）</text><text x="91.0" y="168.0" text-anchor="middle" fill="#64b5f6" font-size="10">直接アップロードさせてサ</text><text x="91.0" y="180.0" text-anchor="middle" fill="#64b5f6" font-size="10">ーバの転送負荷を避ける一</text><rect x="220" y="105.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="127.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">署名付き URL を受け</text><text x="295.0" y="141.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">取った者（正規の利用者を</text><text x="295.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">装える）</text><text x="295.0" y="168.0" text-anchor="middle" fill="#f48fb1" font-size="10">入手は正規の手続きで可能</text><text x="295.0" y="180.0" text-anchor="middle" fill="#f48fb1" font-size="10">（整理は本記録）</text><rect x="424" y="105.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="127.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">要求に `x-amz-c</text><text x="499.0" y="141.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">opy-source`（</text><text x="499.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Swift は `X-…</text><text x="499.0" y="168.0" text-anchor="middle" fill="#f48fb1" font-size="10">署名は宿主名しか覆ってい</text><text x="499.0" y="180.0" text-anchor="middle" fill="#f48fb1" font-size="10">ない（出典1）</text><rect x="628" y="16.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">S3 互換ストレージ（署</text><text x="703.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">名外の見出しを検査しない</text><text x="703.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><text x="703.0" y="79.0" text-anchor="middle" fill="#64b5f6" font-size="10">MinIO の extr</text><text x="703.0" y="91.0" text-anchor="middle" fill="#64b5f6" font-size="10">actSignedHea</text><rect x="832" y="105.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="127.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">アップロードが Copy</text><text x="907.0" y="141.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Object として処理</text><text x="907.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">される</text><text x="907.0" y="168.0" text-anchor="middle" fill="#f48fb1" font-size="10">api-router.g</text><text x="907.0" y="180.0" text-anchor="middle" fill="#f48fb1" font-size="10">o は見出しの存在だけで</text><rect x="1036" y="68.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="90.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">権限の無い私有ファイル（</text><text x="1111.0" y="104.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">同一アカウント／鍵の届く</text><text x="1111.0" y="118.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">範囲）</text><text x="1111.0" y="131.0" text-anchor="middle" fill="#ffcc80" font-size="10">複製元として指定される（</text><text x="1111.0" y="143.0" text-anchor="middle" fill="#ffcc80" font-size="10">出典1・3）</text><rect x="1036" y="170.0" width="150" height="60" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="192.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者が取得できる複製先</text><text x="1111.0" y="205.0" text-anchor="middle" fill="#ffcc80" font-size="10">第2の署名付き URL </text><text x="1111.0" y="217.0" text-anchor="middle" fill="#ffcc80" font-size="10">で読み出す（出典3）</text><rect x="628" y="118.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="140.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">緩和策＝署名鍵の権限を1</text><text x="703.0" y="154.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">利用者の範囲へ絞る（実測</text><text x="703.0" y="168.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">で 403）</text><text x="703.0" y="181.0" text-anchor="middle" fill="#f48fb1" font-size="10">未修正の実装でも効く（出</text><text x="703.0" y="193.0" text-anchor="middle" fill="#f48fb1" font-size="10">典1）</text><rect x="628" y="220.0" width="150" height="62" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="242.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">AWS S3（同じ要求を</text><text x="703.0" y="256.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">拒否する）</text><text x="703.0" y="269.0" text-anchor="middle" fill="#64b5f6" font-size="10">比較対象（出典1）</text></svg></div><div class=fn>**Act Security の公表（出典1）・CVE-2026-97731 の記述（出典2）・ OSSA-2026-041（出典3）を、本記録が1枚の経路図にまとめたものである** 〈重要〉—— **右下は、未修正の実装でも効く唯一の緩和策（鍵の権限を絞る）を示す。**</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**正規の利用手続きで URL を得る段階であり、 異常として区別できる材料が無い**（本記録の評価）〈重要〉。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>署名付き URL の有効期限を短くする（入手機会そのものは消せない）</div><div class=ctl><span class="b eff">影響を限定できた</span>推測しにくいバケット名・ファイル名の付け方にする</div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ストレージ側のアクセスログに、 署名付き PUT とともに届いたコピー元の見出しが残っていれば、 事後に判別できる**（本記録の評価）〈重要〉—— **ただし公表資料に検知指標の提示は無く、 アプリケーション側のログには残らない構成が多い** （整理は本記録）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>修正版へ更新する（署名外の見出しを拒否する）</div><div class=ctl><span class="b eff">侵入を防げた</span>Swift では incoming_remove_headers で x-copy-from を除去する</div><div class=ctl><span class="b eff">検知できた</span>ストレージ側でコピー元の見出しを伴う PUT を記録・監視する</div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（確認は本記録）〈重要〉—— **複製は正規の CopyObject として記録されるため、 「誰の鍵で・どこからどこへ」を突き合わせないと異常に見えない** （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>署名に使う鍵の権限を、アップロード先の範囲だけに絞る</div><div class=ctl><span class="b eff">侵入を防げた</span>利用者ごとに鍵・接頭辞を分け、横断的な複製を不可能にする</div></td></tr><tr><td class=nowrap><span class="b stage">持ち出し</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（確認は本記録）〈重要〉—— **取得そのものは正規の操作であり、 複製の記録と突き合わせない限り区別できない**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>アップロード用の領域と配信用の領域を分け、上げた直後の読み出しを制限する</div><div class=ctl><span class="b eff">影響を限定できた</span>署名付き URL の有効期限を短くする</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**Act Security は2026年9月に影響ベンダーへ非公開で通報し、 個別の修正・CVE が出そろった12月14日に全体像を公表した** （出典1・3・4）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**機能したと評価する**（本記録の評価）〈重要〉—— **根拠——①先に個別のベンダーへ通報し、 OpenStack は9月24日、他の多くも公表前に修正を出せている。 ②公表時に、未修正の実装でも効く緩和策（鍵の権限を絞る）を 実測つきで示している。 留保——通報の正確な日付が公表されていないため、 猶予期間の妥当性そのものは評価できない**（出典1・3）〈未確定3〉。</td></tr><tr><td>**MinIO はオープンソース版を修正しない方針で、 開発の重心はクローズドソースの AIStor に移っている** （出典1・4）〈重要〉。</td><td class=nowrap><span class="b assess">不十分</span></td><td class=sm>**不十分だったと評価する**（本記録の評価）〈重要〉—— **理由——①最大の影響を受けた実装であり、 かつ他の多くの実装がその署名処理を流用していた （Act Security は「11の別のコードベースが同じ欠落を持つ」と記す）。 ②利用者に残される選択肢が、フォークへの移行か商用版への移行しかない。 ③CVE（CVE-2026-97731）は採番されているため、 脆弱性管理の仕組みには「未修正」として残り続ける**（出典1・2）。</td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**「互換」と書いてある製品は、本家と同じ安全性を持たない前提で選ぶ。**</div><div class=lw>**S3 には正式な仕様書が無く、互換実装は AWS の文書と 実クライアントとの互換試験で作られている**（出典1）〈重要〉—— **実クライアントが署名外の見出しを送らないため、 互換試験ではこの欠落が現れなかった。 AWS 自身の S3 は同じ要求を拒否する**（出典1）。</div><div class=la><b>取るべき行動</b> **①「S3 互換」製品の採用時に、互換性の試験範囲 （どのクライアントで何を確認したか）を確認する。 ②本家の挙動と差が出たときに誰が直すのか（上流か自社か）を 契約・体制の面で確認する。**</div></li><li><div class=lp>**署名付き URL を発行する鍵の権限を、経営レベルの統制項目にする。**</div><div class=lw>**露出の広さは鍵の権限の広さで決まる**（出典1・4）〈重要〉—— **Act Security の実測では、脆弱な実装のままでも 鍵を1利用者のフォルダに絞れば他人のファイルの複製は拒否された （403）。鍵の設計が唯一の防波堤になる場合がある**（出典1）。</div><div class=la><b>取るべき行動</b> **①自社サービスでアップロード用に使っている鍵の権限範囲を棚卸しする。 ②「1つの鍵で全バケットに届く」構成を禁止事項として明文化する。**</div></li><li><div class=lp>**上流の開発が終わった基盤部品を、無期限に使い続けない。**</div><div class=lw>**MinIO のオープンソース版には修正予定が無く、 利用者の選択肢はフォークへの移行か商用版への移行である** （出典1・4）〈重要〉—— **CVE（CVE-2026-97731）は残り続けるため、 監査・取引先審査で毎回指摘される状態になる。**</div><div class=la><b>取るべき行動</b> **①基盤として使っている OSS の開発状況（最終更新・保守体制）を 年1回棚卸しする。 ②開発終了が判明した部品には、移行の期限と予算を同時に決める。**</div></li><li><div class=lp>**番号（CVE）で追える範囲は、影響の一部でしかないと知っておく。**</div><div class=lw>**30種類を超える実装が影響を受けたが、 CVE が付いたのは5件である**（出典1）〈重要〉—— **脆弱性管理ツールは番号で動くため、 残りは「検出されない」。**</div><div class=la><b>取るべき行動</b> **①研究者の公表（一覧表つきのもの）を、 番号とは別の経路として取り込む担当を決める。 ②自社が使う実装が一覧に無い場合でも、 同じ型の試験を自分で行う判断ができるようにする。**</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**自社が使う S3 互換実装と版を、Act Security の一覧表と突き合わせる。**</div><div class=lw>**修正済み15実装・未修正6実装の一覧と、 修正版の版番号が公表されている**（出典1。数えたのは本記録）〈重要〉。</div><div class=la><b>取るべき行動</b> **①実装名と版を洗い出し、一覧の修正版より古いものを特定する。 ②一覧に無い実装を使っている場合は、 署名付き URL にコピー元の見出しを足した要求を 検証環境で自ら試す。**</div></li><li><div class=lp>**署名付きアップロード URL の鍵を、宛先の範囲だけに絞る。**</div><div class=lw>**署名は宿主名しか覆っておらず、 複製先の権限は署名した鍵の権限そのものである**（出典1）〈重要〉—— **未修正の実装でも効く唯一の手である。**</div><div class=la><b>取るべき行動</b> **①アップロード用の鍵を、対象バケット・対象接頭辞に限定した 専用の鍵に分ける。 ②鍵の権限を絞った状態で、他人のファイルの複製要求が 403 になることを実際に確認する。**</div></li><li><div class=lp>**OpenStack Swift を使っているなら、tempurl の設定も見る。**</div><div class=lw>**対象は tempurl ミドルウェアを有効にしている構成で、 影響範囲は &gt;=1.4.6 &lt;2.35.5／&gt;=2.36.0 &lt;2.36.4／ &gt;=2.37.0 &lt;2.37.4／&gt;=2.38.0 &lt;2.38.2 である**（出典3）〈重要〉—— **Swift では見出しの名前が `X-Copy-From` であり、 `x-amz-copy-source` を探しても見つからない**（出典3）。</div><div class=la><b>取るべき行動</b> **①該当版なら 2.38.2 等へ更新する。 ②即時に更新できない場合、`[filter:tempurl]` の `incoming_remove_headers` に `x-copy-from` を加える （ただし PUT が黙ってデータを保存しない挙動になる点に注意する）。**</div></li><li><div class=lp>**ストレージ側のアクセスログに、コピー元の見出しが残るかを確認する。**</div><div class=lw>**署名付き URL の利用はアプリケーション側のログに残らない構成が多く、 事後に調べられるかはストレージ側のログ次第である** （本記録の評価）〈重要〉—— **公表資料に検知指標の提示は無い**（出典1〜3。確認は本記録）。</div><div class=la><b>取るべき行動</b> **①ストレージのアクセスログで、PUT 要求に伴う `x-amz-copy-source`／`X-Copy-From` が記録されるかを確認する。 ②記録されないなら、記録する設定に変更するか、 前段のプロキシで記録する。**</div></li><li><div class=lp>**「署名した見出し以外を拒否するか」を、互換実装の受け入れ試験に入れる。**</div><div class=lw>**本件の原因は、届いた見出しを数え上げずに 申告された一覧だけを辿る実装である**（出典2）〈重要〉—— **同じ試験は、他の S3 互換機能（マルチパート・タグ付け等）にも使える。**</div><div class=la><b>取るべき行動</b> **①署名付き URL に署名外の `x-amz-*` 見出しを足した要求が 拒否されることを、受け入れ試験の項目に加える。 ②本家 S3 と挙動を比較する試験を、 互換実装の更新のたびに回す。**</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **S3 互換のオブジェクトストレージ（MinIO・Supabase Storage・Ceph・ Swift・JuiceFS・CubeFS 等）を自社または委託先で運用しているか。**</td><td class=sm>**対象は30種類を超える実装であり、 AWS 自身の S3 は影響を受けない**（出典1）〈重要〉—— **「S3 を使っている」のか「S3 互換を使っている」のかで、 当てはまるかどうかが変わる。**</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **署名付きアップロード URL を発行しているか。 その署名に使う鍵の権限はどこまで届くか。**</td><td class=sm>**露出の広さは鍵の権限の広さで決まる**（出典1・4）〈重要〉—— **鍵が複数のバケットに届くなら、1本の URL で横断的に読まれうる。**</td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **使っている実装の上流（MinIO の署名処理等）が 保守されているか。開発終了していないか。**</td><td class=sm>**MinIO のオープンソース版には修正予定が無い**（出典1・4）〈重要〉—— **上流が直らない部品は、フォークへの移行以外に手が無い。**</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **ストレージ側のアクセスログに、PUT 要求と一緒に届いた 見出しが記録されているか。**</td><td class=sm>**署名付き URL の利用はアプリケーション側に残らないことが多く、 事後調査の可否がストレージ側のログで決まる**（本記録の評価）〈重要〉。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **互換実装の受け入れ試験に「本家と挙動が違わないか」の 観点が入っているか。**</td><td class=sm>**互換試験は実クライアントの送る要求しか試さないため、 本件の型は現れなかった**（出典1）〈重要〉。</td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> **同じバケット・同じ鍵の配下に、異なる利用者のファイルを 混在させていないか。**</td><td class=sm>**Act Security の実測では、鍵の到達範囲を1利用者の フォルダに絞ったところ他人のファイルの複製は拒否された（403）** （出典1）〈重要〉—— **分離の設計が、そのまま被害範囲の上限になる。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年9月24日 OpenStack Vulnerability Management Team</span> <a href="https://www.openwall.com/lists/oss-security/2026/09/24/5" target="_blank" rel="noreferrer noopener nofollow">[OSSA-2026-041] OpenStack Swift: Cross-container information disclosure via Swift tempurl (CVE-2026-97149)</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（（**影響を受けたプロジェクト側による一次公表。 本記録が oss-security の投稿を直接取得して確認した**〈重要〉。 **記載内容**——①対象＝Swift &gt;=1.4.6 &lt;2.35.5／&gt;=2.36.0 &lt;2.36.4／ &gt;=2.37.0 &lt;2.37.4／&gt;=2.38.0 &lt;2.38.2。 tempurl ミドルウェアを有効にした構成のみ。 ②手口＝アカウント単位の鍵（`X-Account-Meta-Temp-URL-Key`）で署名された 単一オブジェクトの PUT TempURL に `X-Copy-From` を足すと、 同一アカウント内の任意のオブジェクトが宛先へ複製され、 2本目の GET TempURL で読み出せる。 ③制約＝複製は鍵を持つアカウント内に限られ、 攻撃者は対象のコンテナ名とオブジェクト名を知っている必要がある。 ④緩和策＝`[filter:tempurl]` の `incoming_remove_headers` に `x-copy-from` を加える（見出しは黙って除去され PUT はデータを保存しない。 修正版は 400 で拒否する）。 ⑤謝辞＝Oren Yomtov（ACT Security）と独立の研究者「swdb」が それぞれ別個に報告。原文英語。））</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年9月25日（NVD 登録。採番元 cve@mitre.org） NIST National Vulnerability Database（MITRE 採番）</span> <a href="https://nvd.nist.gov/vuln/detail/CVE-2026-97731" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-97731（MinIO）／CVE-2026-97149（OpenStack Swift）</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（（**本記録が NVD の API から2件とも直接取得して確認した**〈重要〉。 **CVE-2026-97731（MinIO・2026年9月25日登録）**—— 「MinIO through 7aac2a2 does not verify that every x-amz-* header present on a request also appears in the client-supplied X-Amz-SignedHeaders list.（中略）Because cmd/api-router.go dispatches CopyObject on the presence of x-amz-copy-source alone, the holder of a presigned PUT URL scoped to a single object can add that header to the unmodified URL」（原文英語。和訳＝ 「MinIO は、要求に付いてきた全ての `x-amz-*` 見出しが クライアントの申告した `X-Amz-SignedHeaders` の一覧にも 現れているかを検証しない。（中略）`cmd/api-router.go` が `x-amz-copy-source` の存在だけで CopyObject へ振り分けるため、 1ファイルに限定された署名付き PUT URL の保持者は、 URL を変えずにその見出しを足せる」）。 該当関数は `extractSignedHeaders()`（`cmd/signature-v4-utils.go`）。 **CVE-2026-97149（OpenStack Swift・2026年9月24日登録）**—— 2.38.2 より前の Swift の tempurl ミドルウェアが PUT 要求の `X-Copy-From` 見出しを拒否しない。原文英語。））</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月14日 Act Security</span> <a href="https://act.security/resources/pickbucket-s3-vulnerability" target="_blank" rel="noreferrer noopener nofollow">PickBucket: S3 upload links can leak private files</a> <span class="b kind">調査レポート</span><span class=sm>（（**発見者による一次公表。本記録が直接取得して確認した**〈重要〉。 **記載内容**——①30を超える S3 互換実装が影響（CoreWeave・Supabase を含む）。 AWS S3 は同じ要求を拒否する。 ②手口＝署名付きアップロード URL に `x-amz-copy-source` を足すと CopyObject として処理され、署名した鍵の権限で私有ファイルが複製される。 署名は宿主名しか覆っていない。 ③CVE 5件（CVE-2026-97731 MinIO／CVE-2026-97149 OpenStack Swift／ CVE-2026-94368 NooBaa／CVE-2026-115374 Incus／ CVE-2026-122267 Chainguard の MinIO フォーク）。 ④修正・状況の一覧表（修正済み15実装・未修正6実装。数えたのは本記録）。 ⑤広がった理由＝S3 に正式仕様が無い、MinIO の署名コードの流用、 互換試験が当該要求を覆っていない、 「11の別のコードベースが同じ欠落を6言語で別々に書いていた」。 ⑥緩和策＝署名鍵の権限を絞る。実測で、 1利用者のフォルダに絞ったところ 403 で複製が拒否された。 **記載が無いこと**——悪用の観測、影響環境数。原文英語。））</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月16日13時05分 UTC iThome Security（台湾）</span> <a href="https://www.ithome.com.tw/news/181375" target="_blank" rel="noreferrer noopener nofollow">逾30款S3相容儲存產品存在PickBucket漏洞，上傳連結恐遭濫用竊取私有檔案</a> <span class="b kind">記事</span><span class=sm>（（**報道。原文は繁体字中国語**〈重要〉。 **記載内容**——①Act Security が2026年12月14日に公表、 MinIO・Supabase Storage・CoreWeave を含む30種類超に影響。 ②露出範囲は署名付き URL の鍵の権限次第で、 権限が広ければ複数バケットに及ぶ。 ③原因＝S3 に正式標準が無く、多くの製品が MinIO の署名コードを流用し、 互換試験がこの種の要求を覆っていない。AWS の S3 は拒否する。 ④2026年9月にベンダーへ通報、CVE 5件、十数の製品が修正版を公開 （Supabase Storage 1.89.10・OpenStack Swift 2.38.2・RustFS 1.0.1 など）。 ⑤MinIO はオープンソース版を保存庫化し AIStor に注力、修正予定なし。 NooBaa・JuiceFS S3 ゲートウェイ・CubeFS も未修正。 ⑥推奨＝署名鍵の権限を絞る。実測で 403 になった。））</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月16日</span> <span class="b rev">新規作成</span> **2026年12月16日収集分の記事 〈output/articles/20261216/0226_ithome-security_30s3pickbucket.md〉を 端緒として作成した**〈重要〉—— **裏取りとして、Act Security の研究記事（出典1）を直接取得して 手口・CVE 5件・修正状況の一覧・緩和策の実測を確認し、 NVD の API から CVE-2026-97731 と CVE-2026-97149 の記述（出典2）を取得、 さらに OpenStack の OSSA-2026-041（出典3）を取得して 対象版・緩和策・謝辞を確認した。**</li></ul></div></div>
+<div class="blk " id="s22"><h3>タグ</h3><span class="b tag">PickBucket</span><span class="b tag">S3互換ストレージ</span><span class="b tag">署名付きURL</span><span class="b tag">presigned URL（署名付きURL・原文英語）</span><span class="b tag">x-amz-copy-source</span><span class="b tag">CopyObject</span><span class="b tag">MinIO</span><span class="b tag">Supabase Storage</span><span class="b tag">OpenStack Swift</span><span class="b tag">Ceph</span><span class="b tag">NooBaa</span><span class="b tag">CubeFS</span><span class="b tag">JuiceFS</span><span class="b tag">CVE-2026-97731</span><span class="b tag">CVE-2026-97149</span><span class="b tag">Act Security</span><span class="b tag">オブジェクトストレージ</span><span class="b tag">鍵の権限</span><span class="b tag">最小権限</span><span class="b tag">OSS保守終了</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-16 18:12 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
