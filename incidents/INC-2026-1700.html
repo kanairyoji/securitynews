@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Redis の開発基盤が侵害される — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1700</span>Redis の開発基盤が侵害される</h1>
+<header class="site-header">
+  <p class="subtitle">**Redis の開発・ビルド基盤が侵害され、エンジニア2名の GitHub
+アカウント経由で秘密情報を吐き出すワークフローが
+公開リポジトリ9件に置かれた**（出典1・3）〈重要〉——
+**Redis は2026年12月16日16時14分 UTC に事案を公表し、
+「12月14日、攻撃者は侵害された GitHub トークンを使って
+公開および内部の Redis リポジトリに悪性のワークフローを追加した」と
+述べている**（出典1。原文英語。日本語訳は本記録）。
+**起点は12月13日で、攻撃者はソフトウェアのテスト結果を管理する
+サービスに侵入し、同日中に侵害されたアクセスキーで
+保管されていた資格情報を読み出した**（出典1）〈重要〉——
+**この事案の読みどころは、侵入の起点が GitHub ではなく
+「CI の周辺にぶら下がっているサービス」だったことである**
+（本記録の指摘）〈重要〉。
+**確認された被害は3系統である**（出典1）——
+**①内部リポジトリで悪性ワークフローが実行され、
+限られた数の資格情報がジョブ出力に露出し、一部のリポジトリでは
+ファイルに書き出された。
+②第三者サービス経由で購入されたエントリーレベルの
+Redis データベース26件から、合計 8.4 MB のバックアップデータが
+取得された。
+③公開リポジトリ9件に悪性のワークフローファイルが見つかり、
+そこには Redis 8 および Redis Stack に Redis Search・RedisJSON・
+Redis Time Series の機能を提供するプロジェクトが含まれる**（出典1）〈重要〉。
+**Redis は12月15日までに、事案の棚卸し対象 208 リポジトリで
+GitHub Actions を無効化したことを確認した**（出典1）〈重要〉。
+**パッケージ署名鍵については、Redis は旧来の
+Open Source Redis 署名鍵を交換し、APT 用と RPM 用に分離したうえで、
+署名の生成を AWS Key Management Service（AWS KMS）で行う形に変えた**
+（出典1・2026年12月16日18時00分 UTC の追記）〈重要〉——
+**「これにより署名用の秘密鍵が GitHub Actions の外に置かれる」と
+説明している**（出典1。原文英語）——
+**packages.redis.io から導入・更新する利用者は、
+次回の導入・更新の前に旧鍵を削除して新しい鍵を設定する必要がある**
+（出典1）〈重要〉。
+**改ざんは現時点で確認されていない**（出典1）——
+**「レビューした配布ログと Docker Hub の操作記録の範囲では、
+Redis のパッケージおよびコンテナイメージの改ざんは確認していない。
+リリースのレビューは継続中である」**（出典1。日本語訳は本記録）〈重要〉——
+**署名鍵が複製されたか否かは、公表資料からは確定できない**
+（確認は本記録）〈未確定2〉。
+**CERT-FR（ANSSI）は12月16日に注意喚起 CERTFR-2026-AVI-1740 を出し、
+「2026年12月14日に公開された Redis および Redis Stack のバージョン」を
+影響対象として挙げたうえで、12月14日より前のバージョンへの固定を
+勧めている**（出典2。原文フランス語。日本語訳は本記録）〈重要〉。</p>
+  <div><span class="b type">不正アクセス・侵害</span><span class="b type2">委託先・再委託先起因で委託元多数に波及</span><span class="b st">続報が続いている</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">認証情報の悪用（使い回し・推測可能・窃取）</span><span class="b cause">委託先・供給元起因</span><span class="b cause">権限管理の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月16日16時14分 UTC（Redis による公表。同日18時00分 UTC に追記）</span>
+  <span>最終更新: 2026年12月16日18時00分 UTC（Redis の公表文の最終更新。パッケージ署名の追記）</span>
+</div>
+
+<div class="lead"><p><strong>Redis は2026年12月16日16時14分 UTC、自社の開発システムと ソフトウェアリリースに影響した事案を公表した</strong>（出典1）〈重要〉—— <strong>投稿者は Riaz Lakhani、同日18時00分 UTC にパッケージ署名に関する 追記が入っている</strong>（出典1）。 <strong>公表文は冒頭で「レビューの一部はまだ進行中である。 すべての答えを待つのではなく、現時点で確認できたことを公表し、 検証が進み次第この投稿を更新する」と述べている</strong> （出典1。原文英語。日本語訳は本記録）〈重要〉。<strong>経緯は次のとおりである</strong>（出典1。日本語訳は本記録）〈重要〉—— <strong>「12月13日、攻撃者はソフトウェアのテスト結果を管理するために 当社が使用しているサービスへのアクセスを得た。同日遅く、 攻撃者は侵害されたアクセスキーを使って保管されていた資格情報を 読み出した。12月14日、攻撃者は GitHub Actions を使って Redis のビルドおよびテストシステム上で未承認のコードを実行した」。</strong> <strong>内部リポジトリについては「悪性のワークフローが資格情報を ジョブ出力に露出させ、一部のリポジトリではファイルに書き出したことを 確認した」とし、公開リポジトリについては 「悪性のワークフローファイルが見つかった公開リポジトリ9件すべてで GitHub Actions を無効化した」と述べている</strong> （出典1。日本語訳は本記録）〈重要〉—— <strong>ワークフローは「ジョブログ、または一時ブランチへコミットされる ファイルを通じて資格情報を露出させるように作られていた」</strong>（出典1）。<strong>顧客データについては、第三者サービス向けのエントリーレベルの区分で 26件のデータベースのバックアップが露出し、 攻撃者が合計 8.4 MB のバックアップデータを取得したことを 確認している</strong>（出典1）〈重要〉—— <strong>「露出は他の区分には及ばない」「影響を受けたデータベースの 所有者全員に直接連絡した」としている</strong>（出典1）。<strong>ベンダー分析（出典3・Aikido Security、12月16日）は、 侵害された2つのアカウントのハンドル名と、 12月14日18時45分から19時00分 UTC までの15分間の操作を 分単位で時系列化している</strong>（出典3）〈重要〉—— <strong>本記録は、個人のハンドル名は転記しない</strong>（本記録の方針）〈重要〉。 <strong>同分析が窃取され得たものとして挙げるのは、AWS および EC2 の鍵、 GitHub App の秘密鍵2件、<code>jsonpath_rs</code> crate の crates.io 公開トークン、 OpenAI および Claude Code のトークンである</strong>（出典3）〈重要〉—— <strong>このうち Redis の公表文が明示的に触れているのは 「クラウドのアクセスキー、AI サービスの資格情報、 <code>jsonpath_rs</code> の crates.io 公開トークン」を資格情報レビューの対象に 含めるという記述までである</strong>（出典1。突き合わせは本記録）〈齟齬1〉。<strong>署名鍵については、12月16日18時00分 UTC の追記で対応が完了している</strong> （出典1）〈重要〉—— <strong>「公式の Redis クライアントライブラリはいずれも影響を受けていない」 「旧来の Open Source Redis 署名鍵を交換し、APT 用と RPM 用に 別々の署名鍵を作成した」「AWS Key Management Service（AWS KMS）で 署名を生成することでセキュリティ態勢をさらに改善している。 これにより署名用の秘密鍵が GitHub Actions の外に置かれる」 「packages.redis.io で現在提供している APT リポジトリのメタデータを 再署名し、RPM パッケージも署名し直した」</strong> （出典1。日本語訳は本記録）〈重要〉。<strong>攻撃者の属性、初期侵入に使われたテスト結果管理サービスの名称、 署名鍵が複製されたか否か、露出した資格情報の悪用の有無は、 いずれも公表されていない</strong>（出典1〜4。確認は本記録）〈重要〉〈未確定1・2・4〉。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（6件）">公表・報道からわかったこと（6件）</a></li><li><a href="#s12" title="事案の詳細">事案の詳細</a></li><li><a href="#s13" title="経過">経過</a></li><li><a href="#s14" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s15" title="波及の構造">波及の構造</a></li><li><a href="#s16" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s17" title="対応の評価">対応の評価</a></li><li><a href="#s18" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s19" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s20" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s21" title="出典">出典</a></li><li><a href="#s22" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s23" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>7</span></div><ul><li><span class=ui>初期侵入に使われたテスト結果管理サービスの名称と、そこへの侵入経路</span><span class="b rsn">公表されていない</span><div class=sm>**Redis は「ソフトウェアのテスト結果を管理するために当社が 使用しているサービス」としか書いていない**（出典1。確認は本記録）〈重要〉—— **SaaS なのか自社運用なのか、攻撃者がどのようにそこへ到達したのか、 なぜそこに GitHub へ書き込める資格情報が読み出せる形で 保管されていたのかは、いずれも説明されていない**〈重要〉—— **同種のサービスを使う組織が自社を点検するうえで、 ここが最も知りたい箇所である**（本記録の評価）〈重要〉。</div></li><li><span class=ui>パッケージ署名鍵が複製されたか否か</span><span class="b rsn">調査中</span><div class=sm>**Redis は署名鍵の交換を実施したが、 旧鍵が攻撃者の手に渡ったかどうかは述べていない** （出典1。確認は本記録）〈重要〉—— **公表文が書くのは「新しい署名プロセスのテストに成功した」 「旧鍵を交換した」までである**（出典1）—— **報道は「エンジニア2名のアカウントのうち2つのワークフローが、 Linux 向けパッケージの署名に使われる鍵を保持する ビルドシステムの部分に手を伸ばした」と書いている** （出典4。日本語訳は本記録）〈齟齬3〉—— **「手を伸ばした」ことと「取れた」ことは別である** （本記録の注記）〈重要〉。</div></li><li><span class=ui>バックアップが露出した26件のデータベースの所有者と、データの内容</span><span class="b rsn">公表されていない</span><div class=sm>**Redis は「影響を受けたデータベースの所有者全員に直接連絡した」と 述べるのみである**（出典1。確認は本記録）〈重要〉—— **所有者の数、国・地域、業種、バックアップに含まれていたデータの 性質（個人情報を含むか）は公表されていない**〈重要〉—— **「第三者サービス経由で購入された」という条件が付いているため、 自組織が該当するかは Redis への問い合わせでしか判断できない** （出典1。整理は本記録）。</div></li><li><span class=ui>攻撃者の属性と、GitHub アカウントが侵害された経緯</span><span class="b rsn">公表されていない</span><div class=sm>**Redis・CERT-FR・Aikido のいずれも、攻撃者の属性・国・群の名称に 触れていない**（出典1〜3。確認は本記録）〈重要〉—— **トークンのみが窃取されたのか、アカウント自体に到達されたのかも 区別されていない**〈重要〉—— **Redis の記述は一貫して「侵害された GitHub トークン」である** （出典1）。</div></li><li><span class=ui>露出した資格情報の件数と、内部リポジトリの件数</span><span class="b rsn">公表されていない</span><div class=sm>**「限られた数の資格情報」という表現にとどまり、 件数も種類別の内訳も示されていない**（出典1。確認は本記録）〈重要〉—— **悪性ワークフローが置かれた内部リポジトリの件数も公表されていない** （公開リポジトリのみ9件と示されている）〈重要〉—— **208 という数字は対応（Actions の無効化）の範囲であって、 被害の範囲ではない**（本記録の注記）〈重要〉。</div></li><li><span class=ui>Redis が事案を検知した日時</span><span class="b rsn">公表されていない</span><div class=sm>**公表文は12月13日・14日の攻撃者の動きと、 12月14日のトークン失効を書いているが、 「いつ気づいたか」を明示していない**（出典1。確認は本記録）〈重要〉—— **そのため「検知から公表まで」「侵入から検知まで」は算出できない** （本記録の確認）〈重要〉—— **また、気づいた端緒（自社の監視か、外部からの指摘か）も 書かれていない**〈重要〉。</div></li><li><span class=ui>露出した資格情報の悪用の有無</span><span class="b rsn">調査中</span><div class=sm>**「露出した資格情報のリスクは緩和した」とあるが、 露出から失効までのあいだに使われたかどうかは述べられていない** （出典1。確認は本記録）〈重要〉—— **配布ストレージについては「12月14日の監査記録を調べた範囲で、 攻撃者による書き込みや削除は見つからなかった」とある**（出典1）—— **一方で「リリースのレビューは継続中」とも書かれており、 確定ではない**（出典1）〈重要〉。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Redis Ltd.（Redis）</span><span class="b role">被害組織</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Redis のエンジニア2名の GitHub アカウント</span><span class="b role">悪用された資産の保有者</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>ソフトウェアのテスト結果を管理するサービス（名称非公表）</span><span class="b role">侵害の起点となった組織（損失を負う組織とは別のことがある）</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Aikido Security</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CERT-FR（ANSSI）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>悪性のワークフローファイルが見つかった公開リポジトリ</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9<span class=fu>リポジトリ</span></div><div class=fn>**Redis は「悪性のワークフローファイルが見つかった公開リポジトリ9件 すべてで GitHub Actions を無効化した」と述べている**（出典1）〈重要〉—— **これらには Redis 8 および Redis Stack に Redis Search・RedisJSON・ Redis Time Series の機能を提供するプロジェクトが含まれる**（出典1）—— **内部リポジトリの件数は公表されていない**〈未確定5〉。</div></div><div class=fig><div class=fh><span class=fl>GitHub Actions を無効化したことを確認したリポジトリ</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>208<span class=fu>リポジトリ</span></div><div class=fn>**「12月15日までに、事案の棚卸し対象である 208 リポジトリにわたって GitHub Actions が無効化されたことを確認した」** （出典1。日本語訳は本記録）〈重要〉—— **これは被害の件数ではなく、対応の範囲を示す値である** （本記録の注記）〈重要〉—— **208 が Redis の全リポジトリ数なのか、 棚卸しで対象に選んだ数なのかは公表されていない**〈未確定5〉。</div></div><div class=fig><div class=fh><span class=fl>交換した GitHub App の鍵（リリースに使われていたもの）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>3<span class=fu>鍵</span></div><div class=fn>**「Redis JSON、Redis Time Series、Redis Bloom のリリースに 使われていた GitHub App の鍵3件を交換した。旧鍵を失効させ、 各アプリに新しい鍵のみが登録されていることを検証した」** （出典1。日本語訳は本記録）〈重要〉。</div></div><div class=fig><div class=fh><span class=fl>バックアップが露出した顧客データベース（エントリーレベルの区分）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>26<span class=fu>データベース</span></div><div class=fn>**「第三者サービス経由で購入された、エントリーレベルの区分の データベース26件のバックアップが露出した。 露出は他のいかなる区分にも及ばない」** （出典1。日本語訳は本記録）〈重要〉—— **単位は「データベース」であり、組織数でも人数でもない** （本記録の注記）〈重要〉—— **所有者の数、国・地域の内訳、データの内容は公表されていない** 〈未確定3〉。</div></div><div class=fig><div class=fh><span class=fl>攻撃者が取得したバックアップデータの量</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>8.4<span class=fu>MB</span></div><div class=fn>**「攻撃者が、Redis の管理するストレージにある、 第三者サービス経由で購入された26件のエントリーレベル Redis データベースから 8.4 MB のバックアップデータを 取得したことも確認した」**（出典1。日本語訳は本記録）〈重要〉—— **「露出した」ではなく「取得した（retrieved）」と書かれている点が、 他の項目との違いである**（本記録の読み取り）〈重要〉。</div></div><div class=fig><div class=fh><span class=fl>起点（12月13日）から公表（12月16日16時14分 UTC）まで</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>3<span class=fu>日</span></div><div class=fn>**本記録の算出値**〈重要〉—— **12月13日の時刻が公表されていないため、日数の概算である** （出典1。算出は本記録）—— **なお Redis がいつ事案に気づいたか（検知日）は公表されておらず、 「検知から公表まで」は算出できない**〈未確定6〉—— **12月14日にトークンを失効させているため、 遅くとも同日には把握していたことになる**（出典1。読み取りは本記録）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**本記録が書くのは、Redis の公表文と CERT-FR の注意喚起、 およびベンダー分析に記された事実の整理である**（本記録の方針）〈重要〉—— **ワークフローの具体的な記述内容は書かない**（本記録の方針）。 **構図は単純である**（本記録の整理）〈重要〉—— **CI の周辺サービス → そこに保管されていた資格情報 → GitHub への書き込み → Actions による実行 → 秘密情報を GitHub の内側（ジョブログ・一時ブランチ）へ吐き出す、 という連鎖である。** **外部への通信を1度も必要としない点が、 この経路の厄介さである**（本記録の評価）〈重要〉。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**攻撃者が、Redis がソフトウェアのテスト結果を管理するために 使用しているサービスへのアクセスを得た（12月13日）**（出典1）〈重要〉—— **サービス名、到達の経路は公表されていない**〈未確定1〉。</div><div class=fn>根拠: 出典1「On December 13, the attacker gained access to a service we use to manage software test results.」 （日本語訳: 12月13日、攻撃者はソフトウェアのテスト結果を管理するために 当社が使用しているサービスへのアクセスを得た。原文英語）。</div></li><li><div class=stg><span class="b stage">2. 認証情報アクセス</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**攻撃者が、侵害されたアクセスキーを使って、 そのサービスに保管されていた資格情報を読み出した（12月13日中）** （出典1）〈重要〉—— **読み出された資格情報には、GitHub へ書き込めるトークンが 含まれていた**（出典1。読み取りは本記録）。</div><div class=fn>根拠: 出典1「Later that day, the attacker used a compromised access key to read stored credentials.」 （日本語訳: 同日遅く、攻撃者は侵害されたアクセスキーを使って 保管されていた資格情報を読み出した。原文英語）。</div></li><li><div class=stg><span class="b stage">3. 実行</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**攻撃者が、侵害された GitHub トークンを使って公開および内部の Redis リポジトリへ悪性のワークフローを追加し、 GitHub Actions を使って Redis のビルドおよびテストシステム上で 未承認のコードを実行した（12月14日）**（出典1）〈重要〉—— **悪性のワークフローファイルが見つかった公開リポジトリは9件** （出典1）。</div><div class=fn>根拠: 出典1「On December 14, the attacker used GitHub Actions to run unauthorized code on Redis build and test systems.」 および「We disabled GitHub Actions in all nine public repositories where we found malicious workflow files.」 （日本語訳: 12月14日、攻撃者は GitHub Actions を使って Redis の ビルドおよびテストシステム上で未承認のコードを実行した／ 悪性のワークフローファイルが見つかった公開リポジトリ9件すべてで GitHub Actions を無効化した。原文英語）。</div></li><li><div class=stg><span class="b stage">4. 認証情報アクセス</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**悪性のワークフローが、内部リポジトリで資格情報を ジョブ出力に露出させ、一部のリポジトリではファイルに 書き出した**（出典1）〈重要〉—— **Redis は監査ログを使って、それらのジョブへ渡された 資格情報を特定した**（出典1）。</div><div class=fn>根拠: 出典1「We confirmed that malicious workflows exposed credentials in job output and, in some repositories, wrote them to files.」 （日本語訳: 悪性のワークフローが資格情報をジョブ出力に露出させ、 一部のリポジトリではファイルに書き出したことを確認した。原文英語）。</div></li><li><div class=stg><span class="b stage">5. 持ち出し</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**秘密情報は、ジョブログ、または一時ブランチへコミットされる ファイルを通じて露出させる設計だった**（出典1）〈重要〉—— **あわせて、攻撃者は Redis の管理するストレージから、 第三者サービス経由で購入された26件のエントリーレベル データベースのバックアップ 8.4 MB を取得した**（出典1）〈重要〉。</div><div class=fn>根拠: 出典1「The workflows were designed to expose credentials through job logs or files committed to temporary branches.」 および「We also confirmed that the attacker retrieved 8.4 MB of backup data from a small set of 26 entry level Redis databases purchased through third-party services in Redis-managed storage.」 （日本語訳は本記録。原文英語）。</div></li><li><div class=stg><span class="b stage">6. 影響（暗号化・破壊・改ざん）</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**公表時点で確認されている影響は、資格情報の露出、 顧客データベース26件のバックアップの取得、 および署名鍵を含むリリース経路への到達の疑いである** （出典1・4）〈重要〉—— **パッケージ・コンテナイメージの改ざんは、 レビューした記録の範囲では確認されていない**（出典1）〈重要〉—— **リリースのレビューは継続中である**（出典1）〈未確定2〉。</div><div class=fn>根拠: 出典1「To date, we have no confirmed tampering of Redis packages or container images in the distribution logs and Docker Hub activity we reviewed. Our release review continues.」 （日本語訳: 現時点まで、レビューした配布ログと Docker Hub の 活動において、Redis のパッケージおよびコンテナイメージの改ざんは 確認していない。リリースのレビューは継続中である。原文英語）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml></div><div class=mv></div><div class=fn>**本記録の算出値。攻撃者が GitHub Actions で未承認のコードを 実行した12月14日と、Redis が GitHub トークンを失効させた 12月14日が同日であることによる**（出典1。算出は本記録）〈重要〉—— **検知の時刻が公表されていないため、時間単位では出せない** 〈未確定6〉—— **「1日」は上限であり、実際にはもっと短い可能性がある** （本記録の注記）。</div></div><div class=met><div class=ml></div><div class=mv></div><div class=fn>**本記録の算出値。12月14日（トークン失効の日。遅くともこの日には 把握していた）から、12月16日16時14分 UTC の公表までの概算** （出典1。算出は本記録）〈重要〉—— **検知日が公表されていないため、 「検知から公表まで」の厳密な値ではない**〈未確定6〉。</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**レビューが完了する前に、確認できたことだけを公表した** （出典1）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **未確定のまま出すぶん、「結局どこまで安全なのか」が 読者側で確定しない**（本記録の評価）〈重要〉—— **実際、CERT-FR は「Redis は露出し得た秘密情報の範囲を 示せる状態にない」と書いている**（出典2）〈重要〉—— **ただし、12月14日に公開された版がすでに配布されている以上、 待つあいだに入れてしまう利用者が増える** （本記録の評価）〈重要〉—— **本記録は、この場面では早く出す側が正しいとみる。**</div></li><li><div class=ui>**署名鍵を交換するだけでなく、鍵の置き場所を GitHub Actions の外（AWS KMS）へ移し、 APT 用と RPM 用に分離した**（出典1）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **利用者全員に作業が発生する**（本記録の評価）〈重要〉—— **packages.redis.io から導入・更新している環境は、 次回の導入・更新の前に旧鍵を削除して置き換える必要があり、 やらなければ検証が通らなくなる**（出典1）〈重要〉—— **署名検証を切って回避する利用者が出る懸念もある** （本記録の評価）—— **CERT-FR・Redis はいずれも、署名検証を有効のままにするよう 明記している**（出典1・2）。</div></li><li><div class=ui>**初期侵入に使われたサービスの名称と、 露出した資格情報の件数を公表していない**（出典1）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **同じサービスを使っている組織が、自社を点検できない** （本記録の評価）〈重要〉—— **本件の本質は「CI の周辺サービスが資格情報の保管庫に なっていた」ことであり、名称が出れば同種の構成を持つ組織が ただちに確認できる**（本記録の評価）〈重要〉—— **一方、公表すればそのサービスの他の利用者が 攻撃対象として名指しされることにもなる**（本記録の整理）。</div></li></ul></div>
+<section id="s6"><h2>侵入の起点は GitHub ではなく、テスト結果を管理するサービスだった<span class="b slot">原因・手口</span></h2><p><strong>この事案を「GitHub アカウントの乗っ取り」として読むと、対策の向きを間違えます</strong>（本記録の指摘）〈重要〉。</p>
+<p><strong>Redis の公表文が書く順序はこうです</strong>（出典1。日本語訳は本記録）〈重要〉—— <strong>「12月13日、攻撃者はソフトウェアのテスト結果を管理するために当社が使用しているサービスへのアクセスを得た。同日遅く、攻撃者は侵害されたアクセスキーを使って保管されていた資格情報を読み出した。12月14日、攻撃者は GitHub Actions を使ってRedis のビルドおよびテストシステム上で未承認のコードを実行した」。</strong></p>
+<p><strong>つまり GitHub トークンは、起点ではなく「そこで拾われたもの」です</strong>（出典1。整理は本記録）〈重要〉。</p>
+<p><strong>テスト結果の管理サービスは、多くの組織で「CI の付属品」として扱われています</strong>（本記録の評価）〈重要〉—— <strong>テストの実行結果を集めて可視化するだけのもの、という理解です。</strong> <strong>ところが実際には、CI から結果を送るための資格情報を持ち、CI の環境変数を記録することがあり、本件ではそこから GitHub へ書き込める資格情報が読み出せました</strong>（出典1。整理は本記録）〈重要〉。</p>
+<p><strong>サービス名は公表されていません</strong>〈未確定1〉—— <strong>そのため、同じ製品を使っている組織が「自社も対象か」を判断する手がかりがありません</strong>（本記録の指摘）〈重要〉—— <strong>CERT-FR の注意喚起も、この点には触れていません</strong>（出典2。確認は本記録）。</p>
+<p><strong>なぜそこに GitHub の資格情報が保管されていたのか、Redis は説明していません</strong>〈未確定1〉—— <strong>本記録が <code>privilege-management</code> を原因に挙げたのは、この一点によります</strong>（本記録の評価）〈重要〉。</p></section>
+<section id="s7"><h2>秘密情報の持ち出し口は「ジョブログ」と「一時ブランチへのコミット」だった<span class="b slot">原因・手口</span></h2><p><strong>Redis は、悪性ワークフローの設計意図をこう書いています</strong>（出典1。日本語訳は本記録）〈重要〉—— <strong>「ワークフローは、ジョブログ、または一時ブランチへコミットされるファイルを通じて資格情報を露出させるように作られていた」。</strong></p>
+<p><strong>内部リポジトリについては、実際に起きたこととして「悪性のワークフローが資格情報をジョブ出力に露出させ、一部のリポジトリではファイルに書き出したことを確認した」とあります</strong>（出典1）〈重要〉。</p>
+<p><strong>ベンダー分析（出典3）は、この2つの版の切り替わりを分単位で記録しています</strong>（出典3）〈重要〉—— <strong>18時46分から18時50分にかけて秘密情報をジョブログへ16進数でダンプする版が展開され、18時48分から18時53分に Base64 化してブランチへ書き戻す版へ切り替わり、初期版は書き戻し先のブランチ名が未設定で失敗して18時53分に修正された、というものです</strong>（出典3）。</p>
+<p><strong>ここで注目すべきは、どちらの出口も「外部への通信」を必要としないことです</strong>（本記録の評価）〈重要〉—— <strong>ジョブログも、リポジトリ上のブランチも、GitHub の中にあります。</strong> <strong>CI ランナーからの外向き通信を監視・制限していても、この経路は止まりません</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>Redis は「削除された実行について GitHub の監査記録をレビューし、リスクのある資格情報をローテーションした」と書いています</strong>（出典1）—— <strong>ブランチもワークフロー実行も削除されていたため、何が起きたかを知るには監査記録を見るしかなかったという形です</strong>（出典1。読み取りは本記録）〈重要〉。</p></section>
+<section id="s8"><h2>署名鍵は交換されたが、「複製されたか」は書かれていない<span class="b slot">再発防止</span></h2><p><strong>12月16日18時00分 UTC の追記で、署名まわりの対応はひととおり完了しています</strong>（出典1）〈重要〉—— <strong>①公式の Redis クライアントライブラリは影響を受けていない。②旧来の Open Source Redis 署名鍵を交換し、APT 用と RPM 用に別々の署名鍵を作成した。③署名の生成を AWS Key Management Service（AWS KMS）で行うことで、署名用の秘密鍵を GitHub Actions の外に置いた。④packages.redis.io の APT リポジトリのメタデータを再署名し、RPM パッケージも署名し直した</strong>（出典1。日本語訳は本記録）。</p>
+<p><strong>③は、本件への対応であると同時に設計の変更です</strong>（本記録の評価）〈重要〉—— <strong>署名鍵が GitHub Actions から参照できる場所にあったからこそ、「ワークフローを置ければ鍵に手が届く」構図が成立していました</strong>（本記録の整理）〈重要〉—— <strong>KMS に移せば、ワークフローが呼べるのは「署名してもらう操作」だけになり、鍵そのものは出ません。</strong></p>
+<p><strong>ただし、旧鍵が実際に複製されたかどうかは書かれていません</strong>〈未確定2〉—— <strong>報道は「2つのワークフローが、Linux 向けパッケージの署名に使われる鍵を保持するビルドシステムの部分に手を伸ばした」と記していますが</strong>（出典4。日本語訳は本記録）〈齟齬3〉、<strong>「手を伸ばした」ことと「取れた」ことは別です</strong>（本記録の注記）〈重要〉。</p>
+<p><strong>利用者側の作業は明確です</strong>（出典1）〈重要〉—— <strong>packages.redis.io から導入・更新しているなら、次回の導入・更新の前に旧鍵を削除して新しい鍵を設定する。</strong> <strong>設定しなければ、パッケージの検証が通らなくなります</strong>（本記録の整理）〈重要〉—— <strong>Redis は APT（Debian・Ubuntu）用と RPM（Rocky Linux・AlmaLinux）用の手順ページへのリンクを示しています</strong>（出典1）。</p></section>
+<section id="s9"><h2>「改ざんは確認されていない」は「改ざんが無かった」ではない<span class="b slot">未確定事項</span></h2><p><strong>Redis が検証したと述べているのは3点です</strong>（出典1。日本語訳は本記録）〈重要〉—— <strong>①配布ストレージ: 「攻撃者は Redis Software の配布に使うストレージ上のファイルを読んだ。そのストレージについて12月14日の監査記録を調べた範囲では、攻撃者による書き込みや削除は見つからなかった」。②コンテナイメージ: 「redis および redislabs の各組織について12月15日04時55分 UTC までの Docker Hub の活動をレビューした。その記録の範囲では攻撃者の活動を確認しなかった」。③Redis Cloud Terraform プロバイダ: 「12月14日に 2.21.0 を公開した。GitHub の監査により、悪性のワークフローがこのプロバイダのリポジトリへ push されていないことを確認した。一時ブランチの活動は別途レビュー中である。ソースおよびビルド記録に照らした 2.21.0 の検証は未了である」。</strong></p>
+<p><strong>いずれも「レビューした記録の範囲で」という限定が付いています</strong>（出典1。読み取りは本記録）〈重要〉—— <strong>冒頭の総括も「レビューした配布ログと Docker Hub の操作記録の範囲では、改ざんは確認していない。リリースのレビューは継続中である」です</strong>（出典1）〈重要〉。</p>
+<p><strong>CERT-FR はこの状態を、より踏み込んだ言い方で書いています</strong>（出典2。日本語訳は本記録）〈重要〉—— <strong>「現時点で、Redis は露出し、あるいは侵害され得た秘密情報の範囲を示せる状態にない。これにより攻撃者は、検証を通った、しかし罠が仕掛けられている可能性のあるリリースをpush できることになる」。</strong></p>
+<p><strong>つまり、同じ事実に対して当事者は「改ざんは確認していない」、注意喚起主体は「検証できていない」と書いています</strong>（出典1・2。突き合わせは本記録）〈重要〉—— <strong>利用者が取るべき姿勢は後者です</strong>（本記録の評価）〈重要〉—— <strong>12月14日以降に入れたものは、検証が終わるまで「未検証」として扱うのが妥当です。</strong></p></section>
+<section id="s10"><h2>顧客データの露出は「第三者サービス経由のエントリーレベル」に限られると説明されている<span class="b slot">被害規模・影響範囲</span></h2><p><strong>顧客データについての記述は短く、条件が3つ付いています</strong>（出典1。日本語訳は本記録）〈重要〉—— <strong>「第三者サービス向けのエントリーレベルの区分で、限られた数の顧客データベースのバックアップが露出したことを特定した。露出は他のいかなる区分にも及ばない。影響を受けるのは26件のデータベースである。影響を受けたデータベースの所有者全員に直接連絡した」。</strong></p>
+<p><strong>さらに冒頭では「攻撃者が、Redis の管理するストレージにある、第三者サービス経由で購入された26件のエントリーレベルRedis データベースから 8.4 MB のバックアップデータを取得したことも確認した」とあります</strong>（出典1）〈重要〉—— <strong>「露出した」ではなく「取得した」と書かれている点が、他の項目との違いです</strong>（本記録の読み取り）〈重要〉。</p>
+<p><strong>単位は「データベース」です</strong>（本記録の注記）〈重要〉—— <strong>組織数でも、個人の人数でもありません。</strong> <strong>1組織が複数のデータベースを持つこともあれば、1つのデータベースに多数の個人のデータが入ることもあります</strong>（本記録の整理）〈重要〉—— <strong>したがって、この26という数字から影響人数は導けません。</strong></p>
+<p><strong>バックアップに個人情報が含まれていたかどうかは述べられていません</strong>〈未確定3〉—— <strong>規制当局への報告についての記述も、公表文にはありません</strong>（出典1。確認は本記録）〈重要〉。</p>
+<p><strong>自組織が該当するかの判断については、Redis は「サブスクリプションとデータベースの ID を添えてサポートへ連絡してほしい」としています</strong>（出典1）〈重要〉—— <strong>逆に言えば、利用者側から自力で確認する手段は示されていません</strong>（本記録の整理）。</p></section>
+<section id="s11"><h2>公表の設計そのものは、この種の事案の一つの型になっている<span class="b slot">評価・解釈</span></h2><p><strong>本記録が評価に値するとみるのは、公表文の作り方です</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>第一に、未了であることを明示しています</strong>（出典1）〈重要〉—— <strong>「レビューの一部はまだ進行中である。すべての答えを待つのではなく、現時点で確認できたことを公表し、検証が進み次第この投稿を更新する」と冒頭に書いています</strong>（出典1。日本語訳は本記録）。</p>
+<p><strong>第二に、見出しを「何が起きたか／何をしたか／何を検証したか／顧客は何をすべきか」で分けています</strong>（出典1）〈重要〉—— <strong>とくに「何を検証したか（What we verified）」という節を独立させ、配布ストレージ・コンテナイメージ・Terraform プロバイダ・APT 署名鍵の4つについて、検証の範囲と未了の部分を分けて書いています</strong>（出典1）〈重要〉—— <strong>「確認した」と「まだ確認していない」が同じ節に並ぶ形です。</strong></p>
+<p><strong>第三に、追記に時刻を入れています</strong>（出典1）〈重要〉—— <strong>16時14分 UTC の初版と18時00分 UTC の追記が、それぞれ時刻付きで区別されています</strong>（出典1）—— <strong>続報を追う側は、どこまでが既読かを時刻で判断できます</strong>（本記録の評価）。</p>
+<p><strong>一方、欠けているものもあります</strong>（本記録の評価）〈重要〉—— <strong>①いつ気づいたかが書かれていない</strong>〈未確定6〉。<strong>②気づいた端緒（自社の監視か外部からの指摘か）が書かれていない。</strong> <strong>③露出した資格情報の件数が「限られた数」にとどまる</strong>〈未確定5〉。<strong>④初期侵入に使われたサービスの名称がない</strong>〈未確定1〉。</p>
+<p><strong>①と②は、読者が「自社なら気づけたか」を考えるための材料です</strong>（本記録の評価）〈重要〉—— <strong>本件では、攻撃者の活動が12月14日18時45分から19時00分までの15分間に集中しており</strong>（出典3）、<strong>その15分を検知できたかどうかが、対応の速さを決めています</strong>（本記録の評価）〈重要〉—— <strong>12月14日中にトークンを失効させている以上、それほど遅れてはいないはずですが、確かめる材料は公表されていません</strong>（出典1。整理は本記録）。</p></section>
+<div class="blk " id="s12"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>侵入経路</th><td>**ソフトウェアのテスト結果を管理するサービスへの侵入（12月13日）と、 そこに保管されていた資格情報の読み出し**（出典1）〈重要〉—— **翌12月14日、侵害された GitHub トークンを使って 公開および内部の Redis リポジトリに悪性のワークフローが追加され、 GitHub Actions 経由で Redis のビルド・テストシステム上で 未承認のコードが実行された**（出典1）〈重要〉。<span class="b rsn">stated</span><div class=fn>**テスト結果管理サービスの名称、そこへの侵入経路、 アクセスキーをどこで失ったかは公表されていない**〈未確定1〉—— **「GitHub アカウントの乗っ取り」が起点だったのではなく、 GitHub の資格情報は侵入後に拾われたものである** （出典1。整理は本記録）〈重要〉。</div></td></tr><tr><th>影響を受けたサービス</th><td>**Redis の開発・ビルド・テストシステム、および GitHub 上の 公開・内部リポジトリ**（出典1）〈重要〉—— **悪性のワークフローファイルが見つかった公開リポジトリは9件で、 Redis 8 および Redis Stack に Redis Search・RedisJSON・ Redis Time Series の機能を提供するプロジェクトを含む**（出典1）—— **CERT-FR は、利用者側で影響を受け得るものとして RediSearch・RedisJSON・RedisTimeSeries、`jsonpath_rs`、 `RedisLabs/terraform-provider-rediscloud`、`memtier_benchmark` 等の 性能測定ツールを挙げている**（出典2）〈重要〉—— **公式の Redis クライアントライブラリは影響を受けていない**（出典1）。<span class="b rsn">stated</span></td></tr><tr><th>leaked_items</th><td><ul class=cl><li>内部リポジトリのジョブ出力・ファイルに露出した資格情報（件数は「限られた数」とのみ公表）</li><li>第三者サービス経由で購入されたエントリーレベル Redis データベース26件のバックアップデータ（計 8.4 MB・取得が確認されている）</li></ul><span class="b rsn">stated</span><div class=fn>**Redis が資格情報レビューの対象として挙げているのは、 クラウドのアクセスキー、AI サービスの資格情報、 `jsonpath_rs` の crates.io 公開トークンである**（出典1）〈重要〉—— **ベンダー分析（出典3）はさらに AWS および EC2 の鍵、 GitHub App の秘密鍵2件、OpenAI および Claude Code のトークンを 挙げている**（出典3）〈齟齬1〉—— **バックアップに含まれていたデータの性質（個人情報を含むか）は 公表されていない**〈未確定3〉。</div></td></tr><tr><th>ログの有無</th><td>**GitHub の監査記録は残っており、Redis はこれを使って 「削除された実行」と「ジョブへ渡された資格情報」を特定している** （出典1）〈重要〉—— **「監査ログを使って、それらのジョブへ渡された資格情報を特定した」 「削除された実行について GitHub の監査記録をレビューした」** （出典1。日本語訳は本記録）—— **一方、ベンダー分析は「GitHub 上にワークフロー実行の記録が 残っていない」ことを指摘しており、実行の有無を外部からは 断定していない**（出典3）〈重要〉—— **Redis は内部リポジトリでの実行を確認したとしている**（出典1）。</td></tr><tr><th>packages_integrity</th><td>**「レビューした配布ログと Docker Hub の操作記録の範囲では、 Redis のパッケージおよびコンテナイメージの改ざんは確認していない。 リリースのレビューは継続中である」**（出典1。日本語訳は本記録）〈重要〉—— **Terraform プロバイダ 2.21.0 の、ソースおよびビルド記録に照らした 検証は未了である**（出典1）〈重要〉—— **CERT-FR は「Redis は露出し得た秘密情報の範囲を示せる状態になく、 これにより攻撃者は検証を通ったが罠が仕掛けられている可能性のある リリースを push できることになる」としている**（出典2）〈重要〉。<span class="b rsn">調査中</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s13"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年12月13日（Redis の公表による。時刻は公表されていない）</td><td class=nowrap><span class="b kind">発生</span></td><td>攻撃者が、Redis がソフトウェアのテスト結果を管理するために 使用しているサービスへのアクセスを得た。同日遅く、 侵害されたアクセスキーを使って、そこに保管されていた資格情報を 読み出した。サービス名は公表されていない。</td></tr><tr><td class="sm nowrap tw">2026年12月14日（Redis の公表による。時刻は公表されていない）</td><td class=nowrap><span class="b kind">発生</span></td><td>攻撃者が、侵害された GitHub トークンを使って、公開および内部の Redis リポジトリに悪性のワークフローを追加した。 GitHub Actions を使って、Redis のビルドおよびテストシステム上で 未承認のコードを実行した。</td></tr><tr><td class="sm nowrap tw">2026年12月14日18時45分〜19時00分 UTC（Aikido の分析による）</td><td class=nowrap><span class="b kind">発生</span></td><td>Aikido の分析によれば、18時45分に RediSearch/RediSearch へ テスト用のワークフローが push されてブランチが削除され、 18時46分から18時50分にかけて秘密情報をジョブログへ 16進数でダンプするワークフローが展開された。 18時48分から18時53分には、秘密情報を Base64 化して ブランチへ書き戻す版に切り替えられた。19時00分に 最後のブランチが削除された。</td></tr><tr><td class="sm nowrap tw">2026年12月14日（Redis の公表による。時刻は公表されていない）</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>Redis が GitHub トークンを失効させた。あわせて、影響を受けた 開発・テストシステムを隔離し、自動デプロイを制限し、 バックアップストレージへのアクセスに使われたアクセスキーを 無効化した。</td></tr><tr><td class="sm nowrap tw">2026年12月14日（Redis Cloud Terraform プロバイダ v2.21.0 の公開日）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>Redis が Redis Cloud Terraform プロバイダのバージョン 2.21.0 を 公開した。Redis は GitHub の監査記録により、悪性のワークフローが このプロバイダのリポジトリへ push されていないことを確認したとし、 一時ブランチの活動は別途レビュー中、ソースおよびビルド記録に 照らした 2.21.0 の検証は未了としている。</td></tr><tr><td class="sm nowrap tw">2026年12月15日04時55分 UTC（Docker Hub の活動をレビューした時点）</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>Redis が、redis および redislabs の各組織について Docker Hub の 活動をこの時点までレビューし、その記録の範囲では攻撃者の活動を 確認しなかったとしている。</td></tr><tr><td class="sm nowrap tw">2026年12月15日（Redis の公表による）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>Redis が、事案の棚卸し対象である 208 リポジトリにわたって GitHub Actions が無効化されたことを確認した。</td></tr><tr><td class="sm nowrap tw">2026年12月16日（CERT-FR の注意喚起の公表日）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>CERT-FR（ANSSI）が注意喚起 CERTFR-2026-AVI-1740 を公表した。 影響を受けるシステムとして「2026年12月14日に公開された Redis および Redis Stack のバージョン」を挙げ、Redis が現時点では露出し得た 秘密情報の範囲を示せていないと記し、12月14日より前のバージョンへの 固定、導入物の棚卸し、コミットとタグ・変更履歴の照合、 配備成果物とログの保全を勧めた。</td></tr><tr><td class="sm nowrap tw">2026年12月16日16時14分 UTC（Redis の公表文の初版）</td><td class=nowrap><span class="b kind">公表</span></td><td>Redis が「Security Incident: Update on Redis development systems and software releases」を公表した。何が起きたか、何をしたか、 何を検証したか、顧客が今すべきことを記し、レビューの一部は 進行中であると明示している。</td></tr><tr><td class="sm nowrap tw">2026年12月16日18時00分 UTC（Redis の公表文への追記）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>Redis が公表文に「Redis Open Source package signing update」を 追記した。公式クライアントライブラリは影響を受けていないこと、 旧署名鍵を交換して APT 用と RPM 用に分離したこと、 署名の生成を AWS KMS で行うことで秘密鍵を GitHub Actions の外に 置いたこと、packages.redis.io の APT メタデータと RPM パッケージを 再署名したこと、利用者は次回の導入・更新の前に旧鍵を削除して 置き換えることを記した。</td></tr><tr><td class="sm nowrap tw">2026年12月16日（Aikido のブログ公開日）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>Aikido Security が、2名の GitHub アカウントの操作を分単位で 時系列化したブログを公開した。窃取され得たものとして AWS・EC2 の鍵、 GitHub App の秘密鍵2件、jsonpath_rs の crates.io 公開トークン、 OpenAI および Claude Code のトークンを挙げ、12月14日より前の バージョンへの固定を勧めた。</td></tr><tr><td class="sm nowrap tw">2026年12月17日（本記録の作成時点）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>本記録の作成者が Redis の公表文を取得して全文を確認した。 掲載は2026年12月16日、最終更新は同日18時00分 UTC であり、 それ以降の追記は確認できなかった。リリースのレビューは 公表文の記述上まだ継続中である。</td></tr></tbody></table></div></div>
+<div id="s14"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**Redis が書くのは「資格情報レビューの対象は、 クラウドのアクセスキー、AI サービスの資格情報、 `jsonpath_rs` の crates.io 公開トークンに及ぶ」までである** （出典1。日本語訳は本記録）〈重要〉—— **ベンダー分析（出典3）はより具体的に、AWS および EC2 の鍵、 GitHub App の秘密鍵2件、`jsonpath_rs` crate の crates.io 公開トークン、 OpenAI および Claude Code のトークンを挙げている**（出典3）〈重要〉—— **両者は矛盾していないが、Redis の記述は 「レビューの対象」であって「露出が確認されたもの」ではない** （読み分けは本記録）〈重要〉—— **Redis が露出を確認したと明言しているのは 「限られた数の資格情報」という表現までである**（出典1）〈未確定5〉。</div></li><li><span class="b dk">一次資料が沈黙している</span><div class=sm>**Redis の公表文は一貫して「侵害された GitHub トークン （compromised GitHub tokens）」と書き、 アカウントの数にも所有者にも触れていない** （出典1。確認は本記録）〈重要〉—— **「エンジニア2名の GitHub アカウント」はベンダー分析（出典3）と 報道（出典4）の記述で、出典3は2つのハンドル名を挙げている**〈重要〉—— **本記録は個人のハンドル名を転記しない**（本記録の方針）〈重要〉—— **また、アカウント自体が乗っ取られたのか、 トークンだけが窃取されたのかは、いずれの資料でも 区別されていない**〈未確定4〉。</div></li><li><span class="b dk">一次資料に裏付けなし</span><div class=sm>**報道（出典4）は「それらのワークフローのうち2つが、 Linux 向けソフトウェアパッケージの署名に使われる鍵を保持する Redis のビルドシステムの部分に手を伸ばした」と書いている** （出典4。日本語訳は本記録）〈重要〉—— **Redis の公表文には、この記述に対応する文が無い** （出典1。確認は本記録）〈重要〉—— **Redis が書くのは「APT 署名鍵のローテーションが進行中である」 「新しい署名プロセスのテストに成功した」までで、 鍵が読まれたか否かには触れていない**（出典1）〈未確定2〉—— **ベンダー分析（出典3）も、攻撃者が APT 署名鍵に 到達したとは述べていない**（出典3。確認は本記録）〈重要〉—— **なお、本記録が取得した報道記事（出典4）は本文が途中で 切れており、記事全文との突き合わせはできていない** （本記録の自認）〈重要〉。</div></li><li><span class="b dk">裏取りできていない</span><div class=sm>**報道（出典4）は「2つのセキュリティ企業によれば」と書いており、 Aikido 以外にもう1社（検索結果では StepSecurity）が 本件を分析しているとみられる**（出典4。確認は本記録）〈重要〉—— **本記録が取得して確認したのは Aikido の分析（出典3）のみで、 もう1社の記事は参照していない**（本記録の自認）〈重要〉—— **したがって、両社の分析のあいだに食い違いがあるかどうかを 本記録は判定できない**〈重要〉。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s15"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>CI の周辺サービスから始まり、GitHub の内側で完結した持ち出し</div><div class=svgwrap><svg viewBox="0 0 1406 514" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,257.0 C193.0,257.0 193.0,257.0 220,257.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,257.0 C397.0,257.0 397.0,257.0 424,257.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,257.0 C601.0,257.0 601.0,257.0 628,257.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,257.0 C805.0,257.0 805.0,257.0 832,257.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,257.0 C1009.0,257.0 1009.0,60.0 1036,60.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,257.0 C1009.0,257.0 1009.0,155.0 1036,155.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,257.0 C1009.0,257.0 1009.0,250.0 1036,250.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,257.0 C805.0,257.0 805.0,352.0 1036,352.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,250.0 C1213.0,250.0 1213.0,257.0 1240,257.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,454.0 C1111.0,454.0 1111.0,250.0 1036,250.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="220.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="242.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（属性は公表されて</text><text x="91.0" y="256.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">いない）</text><text x="91.0" y="269.0" text-anchor="middle" fill="#f48fb1" font-size="10">国・群の名称への言及なし</text><text x="91.0" y="281.0" text-anchor="middle" fill="#f48fb1" font-size="10">（出典1〜3）</text><rect x="220" y="220.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="295.0" y="242.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">テスト結果を管理するサー</text><text x="295.0" y="256.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ビス（名称非公表）</text><text x="295.0" y="269.0" text-anchor="middle" fill="#64b5f6" font-size="10">12月13日に侵入。アク</text><text x="295.0" y="281.0" text-anchor="middle" fill="#64b5f6" font-size="10">セスキーで保管資格情報を</text><rect x="424" y="213.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="235.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">保管されていた資格情報（</text><text x="499.0" y="249.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GitHub トークンを</text><text x="499.0" y="263.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">含む）</text><text x="499.0" y="276.0" text-anchor="middle" fill="#ffcc80" font-size="10">「侵害されたアクセスキー</text><text x="499.0" y="288.0" text-anchor="middle" fill="#ffcc80" font-size="10">を使って読み出した」（出</text><rect x="628" y="213.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="235.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Redis の公開リポジ</text><text x="703.0" y="249.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">トリ9件・内部リポジトリ</text><text x="703.0" y="263.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（件数非公表）</text><text x="703.0" y="276.0" text-anchor="middle" fill="#f48fb1" font-size="10">悪性のワークフローファイ</text><text x="703.0" y="288.0" text-anchor="middle" fill="#f48fb1" font-size="10">ルを追加（出典1）</text><rect x="832" y="213.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="907.0" y="235.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GitHub Actio</text><text x="907.0" y="249.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ns（ビルド・テストシス</text><text x="907.0" y="263.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">テム）</text><text x="907.0" y="276.0" text-anchor="middle" fill="#64b5f6" font-size="10">12月14日、未承認のコ</text><text x="907.0" y="288.0" text-anchor="middle" fill="#64b5f6" font-size="10">ードを実行（出典1）</text><rect x="1036" y="16.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ジョブログへの露出（16</text><text x="1111.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">進・Base64 で符号</text><text x="1111.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">化）</text><text x="1111.0" y="79.0" text-anchor="middle" fill="#ffcc80" font-size="10">値一致のマスキングを素通</text><text x="1111.0" y="91.0" text-anchor="middle" fill="#ffcc80" font-size="10">りする（出典3。整理は本</text><rect x="1036" y="118.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="140.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">一時ブランチへコミットさ</text><text x="1111.0" y="154.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">れるファイル</text><text x="1111.0" y="167.0" text-anchor="middle" fill="#ffcc80" font-size="10">ブランチは作成後すぐ削除</text><text x="1111.0" y="179.0" text-anchor="middle" fill="#ffcc80" font-size="10">（出典1・3）</text><rect x="1036" y="206.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="228.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Linux パッケージ署</text><text x="1111.0" y="242.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">名鍵（旧 Open So</text><text x="1111.0" y="256.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">urce Redis …</text><text x="1111.0" y="269.0" text-anchor="middle" fill="#ffcc80" font-size="10">複製の有無は公表されてい</text><text x="1111.0" y="281.0" text-anchor="middle" fill="#ffcc80" font-size="10">ない（出典1・4）</text><rect x="1036" y="308.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="330.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">顧客データベース26件の</text><text x="1111.0" y="344.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">バックアップ（計 8.4</text><text x="1111.0" y="358.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> MB）</text><text x="1111.0" y="371.0" text-anchor="middle" fill="#ffcc80" font-size="10">第三者サービス経由で購入</text><text x="1111.0" y="383.0" text-anchor="middle" fill="#ffcc80" font-size="10">されたエントリーレベル（</text><rect x="1240" y="220.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="1315.0" y="242.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">12月14日以降に導入・</text><text x="1315.0" y="256.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">更新した利用者</text><text x="1315.0" y="269.0" text-anchor="middle" fill="#8892b0" font-size="10">版の固定と署名鍵の入れ替</text><text x="1315.0" y="281.0" text-anchor="middle" fill="#8892b0" font-size="10">えが必要（出典1・2）</text><rect x="1036" y="410.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1111.0" y="432.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">AWS KMS での署名</text><text x="1111.0" y="446.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">生成（APT／RPM を</text><text x="1111.0" y="460.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">分離）</text><text x="1111.0" y="473.0" text-anchor="middle" fill="#f48fb1" font-size="10">秘密鍵を GitHub </text><text x="1111.0" y="485.0" text-anchor="middle" fill="#f48fb1" font-size="10">Actions の外へ（</text></svg></div><div class=fn>**Redis の公表文（出典1）と CERT-FR の注意喚起（出典2）、
+ベンダー分析（出典3）に記された関係を、本記録が1枚に組み直したものである。**
+**実線は公表資料に記述がある関係、破線は本記録が整理として置いた関係を示す。**
+**左端は GitHub ではなく、テスト結果を管理するサービスである**
+（出典1）〈重要〉——
+**右側の持ち出し口（ジョブログ・一時ブランチ）はいずれも
+GitHub の内側にあり、外向き通信を必要としない**
+（出典1。整理は本記録）〈重要〉。
+**最下段は、同じ事案のなかで顧客データへ到達した経路である**
+（出典1）〈重要〉。
+</div></div></div>
+<div class="blk " id="s16"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">公表されていない</span><div class=sm>**Redis は、この段階で検知できたかどうかに触れていない** （出典1。確認は本記録）〈重要〉〈未確定6〉—— **SaaS 側のログインや API 利用の記録が自組織の監視に 流れていなければ、気づく手がかりがそもそも無い** （本記録の評価）〈重要〉—— **「CI の付属品」として導入されたサービスは、 この連携が省かれがちである**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>CI 周辺サービス（テスト結果管理・カバレッジ・成果物保管）を資産台帳に載せ、認証ログを自組織の監視へ取り込む<span class=sm>　**本件の起点は、このクラスのサービスである**（出典1）〈重要〉—— **「開発チームが自分たちで入れた便利なもの」は 資産台帳から漏れやすい**（本記録の評価）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>CI 周辺サービスへのアクセスキーを、保管せずに短命な OIDC トークンへ置き換える<span class=sm>　**「侵害されたアクセスキーを使って保管されていた資格情報を 読み出した」のが本件である**（出典1）〈重要〉—— **長命な鍵が1つあれば、そこから先が芋づるになる** （本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">公表されていない</span><div class=sm>**資格情報の読み出しが記録されていたか、 異常として扱われたかは公表されていない** （出典1。確認は本記録）〈重要〉〈未確定6〉—— **「保管されていた資格情報を読み出した」という表現から、 そのサービスが資格情報を保持し、読み出せる状態にあったことは 確かである**（出典1。読み取りは本記録）〈重要〉。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>CI の資格情報を、サービスごと・ワークフローごとに必要最小限へ分割し、GitHub への書き込み権限を持つトークンを周辺サービスへ渡さない<span class=sm>　**テスト結果を受け取るだけのサービスに、 リポジトリへ書き込める資格情報は要らない** （本記録の評価）〈重要〉。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>トークンの有効期間を短くし、定期的なローテーションを自動化する<span class=sm>　**12月13日に読み出され、12月14日に使われている** （出典1。整理は本記録）〈重要〉—— **有効期間が短ければ、この1日の猶予が消える。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ワークフローファイルの追加は、リポジトリへの push として 記録に残る**（本記録の評価）〈重要〉—— **ベンダー分析によれば、一連の操作は12月14日18時45分から 19時00分 UTC までの15分間に集中している**（出典3）〈重要〉—— **ブランチは作成後すぐ削除されており、 通常のリポジトリ画面からは見えなくなる**（出典3）—— **Redis が気づいた日時と端緒は公表されていない**〈未確定6〉—— **12月14日中にトークンを失効させているため、 その日のうちに把握したことは確かである**（出典1。読み取りは本記録）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>`.github/workflows/` への変更を、通常のコード変更とは別の警報対象にする（短命ブランチでの追加・削除を含む）<span class=sm>　**本件のワークフローは、作られてすぐ消されている** （出典3）〈重要〉—— **「現在のリポジトリの状態」を見る検査では見つからず、 監査ログか push イベントを見るしかない** （本記録の評価）〈重要〉。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>保護ブランチでのレビュー必須化と、ワークフロー変更への承認要求<span class=sm>　**Redis は本件についてブランチ保護の有無を述べていない** （出典1。確認は本記録）〈未確定7〉—— **本記録は、本件でレビューが設定されていたかを 確認していない**（本記録の自認）〈重要〉。</span></div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ジョブログへの大量の出力は、ログの長さとして現れる** （本記録の評価）〈重要〉—— **ただし GitHub のシークレットマスキングは 「登録された値と完全一致する文字列」を伏せる仕組みであり、 16進数や Base64 に変換されたものは素通りする** （本記録の整理。同種の手口は INC-2026-1701 を参照）〈重要〉—— **公表資料は検知の可否に触れていない**〈未確定6〉。</div></td><td><div class=ctl><span class="b eff">検知できた</span>ジョブログの異常な長さ・高エントロピーな長い文字列を検査の対象にする<span class=sm>　**符号化された秘密情報は、値の一致では見つからない** （本記録の評価）〈重要〉—— **長さと見た目で拾うしかない。**</span></div><div class=ctl><span class="b eff">侵入を防げた</span>署名鍵・公開トークン等の高権限な秘密を、ワークフローの環境変数から外し、KMS・OIDC 経由の操作に置き換える<span class=sm>　**Redis が本件への対応として実際に行った変更がこれである** （出典1）〈重要〉—— **「AWS KMS で署名を生成することで、 署名用の秘密鍵を GitHub Actions の外に置く」**（出典1）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">持ち出し</span></td><td><span class="b do">公表されていない</span><div class=sm>**バックアップストレージへのアクセスについて、 Redis は「アクセスに使われたアクセスキーを無効化した」と 述べるのみで、検知の経緯には触れていない** （出典1。確認は本記録）〈重要〉〈未確定6〉—— **8.4 MB という具体的な量が出ていることから、 ストレージ側のアクセスログは残っていたとみられる** （本記録の読み取り）〈重要〉。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>顧客データのバックアップ保管先へのアクセスを、CI から到達できる資格情報から切り離す<span class=sm>　**本件で、開発基盤の侵害が顧客データの持ち出しに つながった接点がここである**（出典1。整理は本記録）〈重要〉—— **開発系の侵害が本番データに届くかどうかは、 この分離で決まる**（本記録の評価）。</span></div><div class=ctl><span class="b eff">検知できた</span>バックアップストレージの読み出しについて、量と頻度の異常を検知する<span class=sm>　**平時に読み出されることが少ない領域ほど、 量の異常は検知しやすい**（本記録の評価）〈重要〉。</span></div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">検知した</span><div class=sm>**Redis は配布ストレージの監査記録と Docker Hub の活動記録を 突き合わせており、記録そのものは存在している** （出典1）〈重要〉—— **ただし「記録をレビューした範囲で」という限定が付く** （出典1。読み取りは本記録）〈重要〉—— **CERT-FR は、この状態を「罠が仕掛けられている可能性のある リリースを push できる状態」と表現している**（出典2）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>配布物の署名を、ビルド環境の外（KMS・HSM）で生成する<span class=sm>　**Redis が本件後に採った構成である**（出典1）〈重要〉—— **ワークフローを置けても鍵は出ない形になる。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>利用者側で、更新を一時停止して版を固定し、入れたものの版・コンテナのダイジェスト・パッケージのハッシュを記録する<span class=sm>　**CERT-FR と Aikido がともに勧めている対応である** （出典2・3）〈重要〉—— **「12月14日より前のバージョンに固定する」 「12月14日以降に導入・更新したものを棚卸しする」**（出典2・3）。</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s17"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**レビューが完了する前に、確認できたことだけを公表した** （出典1）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**「未了を明示したうえで早く出す」という設計が機能している** （本記録の評価）〈重要〉—— **根拠は、CERT-FR が同日中に注意喚起を出せていることである** （出典2。読み取りは本記録）〈重要〉—— **公表が遅れていれば、利用者側の「版を固定する」判断も 遅れていた。**</td></tr><tr><td>**署名鍵を交換するだけでなく、鍵の置き場所を GitHub Actions の外（AWS KMS）へ移し、 APT 用と RPM 用に分離した**（出典1）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**交換で終えず構成を変えた点を、本記録は評価する** （本記録の評価）〈重要〉—— **根拠は、同じ侵害が再度起きてもワークフローからは 鍵が取れない形になっていることである**（出典1。整理は本記録）—— **ただし、旧鍵が複製されたか否かが公表されていないため、 「交換が間に合ったのか、事後の手当てなのか」は判断できない** 〈未確定2〉。</td></tr><tr><td>**初期侵入に使われたサービスの名称と、 露出した資格情報の件数を公表していない**（出典1）〈重要〉。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>**「何が起きたか」の構図は十分に書かれているが、 「自社に当てはまるか」を判断するための固有名詞が無い** （本記録の評価）〈重要〉—— **本記録が `partial` とする根拠は、 対応の記述（208 リポジトリ・鍵3件・26データベース・8.4 MB と 具体的である）と、原因の記述（サービス名なし・件数は 「限られた数」）の粒度の差そのものである**（出典1。 突き合わせは本記録）〈重要〉。</td></tr></tbody></table></div></div>
+<div id="s18"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**CI の「周辺サービス」を資産台帳に載せる。 テスト結果の可視化・カバレッジ・成果物保管は、 資格情報の保管庫になっている。**</div><div class=lw>**本件の起点は GitHub ではなく、 ソフトウェアのテスト結果を管理するサービスである**（出典1）〈重要〉—— **「12月13日、攻撃者はそのサービスへのアクセスを得た。同日遅く、 侵害されたアクセスキーを使って保管されていた資格情報を 読み出した」**（出典1。日本語訳は本記録）—— **この種のサービスは開発チームが自分たちで契約することが多く、 情報システム部門の台帳に載らない**（本記録の評価）〈重要〉—— **本件ではサービス名が公表されていないため、 台帳が無い組織は自社が同じ製品を使っているかすら 調べられない**〈未確定1〉。</div><div class=la><b>取るべき行動</b> **①CI／CD から外部へ出て行く連携先をすべて列挙する （テスト結果・カバレッジ・成果物・通知・コードスキャン）。 ②各連携先に渡している資格情報の種類と権限を書き出す。 ③そのうち「リポジトリへ書き込める」ものを特定し、 読み取り専用または OIDC の短命トークンへ置き換える。 ④連携先の認証ログが自組織の監視に流れているかを確認する** （本記録の推奨）〈重要〉。</div></li><li><div class=lp>**開発基盤の侵害が、顧客データに届く経路があるかを確認する。 本件では届いた。**</div><div class=lw>**Redis は、開発・ビルド基盤の侵害と同じ事案のなかで、 第三者サービス経由で購入された26件のエントリーレベル データベースから 8.4 MB のバックアップデータが 取得されたことを確認している**（出典1）〈重要〉—— **対応として「バックアップストレージへのアクセスに使われた アクセスキーを無効化した」と書かれていることから、 同じ資格情報の系統で到達されたとみられる** （出典1。読み取りは本記録）〈重要〉—— **「開発環境の事故」で済まなかったのは、この接点による** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **①本番データ・顧客データのバックアップ保管先に、 CI から到達できる資格情報が存在するかを調べる。 ②存在する場合、その経路が業務上必要かを問い直す （多くは「かつて必要だった」で残っている）。 ③残す場合は、読み出しの量と頻度に対する警報を設ける。 ④開発環境の侵害を想定した訓練に、 「本番データへ到達されたか」の確認手順を入れる** （本記録の推奨）〈重要〉。</div></li><li><div class=lp>**「改ざんは確認されていない」という表現を、 「改ざんが無かった」と読み替えない。**</div><div class=lw>**Redis の記述は「レビューした配布ログと Docker Hub の活動に おいて、改ざんは確認していない。リリースのレビューは継続中である」 である**（出典1。日本語訳は本記録）〈重要〉—— **一方 CERT-FR は「Redis は露出し、あるいは侵害され得た 秘密情報の範囲を示せる状態にない」と書いている** （出典2。日本語訳は本記録）〈重要〉—— **同じ事実に対し、当事者は「確認していない」、 注意喚起主体は「検証できていない」と書いている** （突き合わせは本記録）〈重要〉—— **利用者の判断は後者に寄せるのが妥当である**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **①供給元の公表文を読む手順に、 「確認済み」と「未了」を分けて書き出す工程を入れる。 ②未了の項目が残っているあいだは、 該当する版の導入を止める（または固定する）判断基準を あらかじめ決めておく。 ③判断の根拠（どの文のどの限定句を見たか）を記録に残す** （本記録の推奨）〈重要〉。</div></li><li><div class=lp>**公表は「未了を明示して早く出す」形が取れる。 自社の公表方針に、その型を用意しておく。**</div><div class=lw>**Redis は冒頭で「レビューの一部はまだ進行中である。 すべての答えを待つのではなく、現時点で確認できたことを公表し、 検証が進み次第この投稿を更新する」と書いている** （出典1。日本語訳は本記録）〈重要〉—— **節の構成も「何が起きたか／何をしたか／何を検証したか／ 顧客は何をすべきか」に分かれ、 追記には時刻（16時14分 UTC・18時00分 UTC）が入っている** （出典1）〈重要〉—— **この形があったから、CERT-FR は同日中に注意喚起を出せている** （出典2。読み取りは本記録）〈重要〉。</div><div class=la><b>取るべき行動</b> **①自社の公表テンプレートに「現時点で確認できたこと／ まだ確認できていないこと」の2つの節を標準で置く。 ②追記は本文を書き換えず、時刻付きで積む形にする。 ③「顧客が今すべきこと」を、調査の進捗とは独立した節として 先頭近くに置く**（本記録の推奨）〈重要〉—— **本件で欠けていた「いつ・何で気づいたか」も、 自社のテンプレートには入れておく**〈未確定6〉。</div></li></ul></div></div>
+<div id="s19"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**秘密情報の持ち出し口は、外向き通信だけではない。 ジョブログと一時ブランチも出口である。**</div><div class=lw>**Redis は「ワークフローは、ジョブログ、または一時ブランチへ コミットされるファイルを通じて資格情報を露出させるように 作られていた」と書いている**（出典1。日本語訳は本記録）〈重要〉—— **どちらも GitHub の内側で完結し、 CI ランナーからの外向き通信を遮断していても止まらない** （本記録の評価）〈重要〉—— **ベンダー分析によれば、初期の版は16進数でのダンプ、 次の版は Base64 化してブランチへ書き戻す形だった**（出典3）—— **GitHub のシークレットマスキングは登録値との完全一致で動くため、 符号化された値は素通りする**（本記録の整理）〈重要〉。</div><div class=la><b>取るべき行動</b> **①CI のジョブログについて、異常な長さと高エントロピーな 長い文字列（Base64・16進）の検査を入れる。 ②リポジトリへの push のうち、 短命ブランチの作成・削除と `.github/workflows/` 配下の変更を 別立ての警報にする。 ③公開リポジトリのログは「外部への出口」として 脅威モデルに入れる**（本記録の推奨）〈重要〉—— **同じ手口の詳細は INC-2026-1701（Bex）を参照。**</div></li><li><div class=lp>**署名鍵をワークフローの環境変数に置かない。 KMS／HSM で「署名してもらう」形にする。**</div><div class=lw>**Redis は本件への対応として、旧来の署名鍵を交換したうえで、 署名の生成を AWS Key Management Service で行う形に変えた** （出典1）〈重要〉—— **理由も明示されている。「これにより署名用の秘密鍵が GitHub Actions の外に置かれる」**（出典1。日本語訳は本記録）〈重要〉—— **ワークフローを置ける攻撃者にとって、 環境変数に入っている鍵は取れる鍵である**（本記録の評価）〈重要〉—— **KMS 経由なら、取れるのは「署名してもらう権限」までで、 権限を失効させれば止まる。**</div><div class=la><b>取るべき行動</b> **①自社のリリース経路で、署名・公開に使う秘密 （GPG 鍵・パッケージレジストリのトークン・コード署名証明書）が どこに置かれているかを列挙する。 ②環境変数・リポジトリシークレットに置いているものを、 KMS／HSM の署名操作、または OIDC の短命トークンへ移す。 ③移せないものは、署名を行うジョブを専用のリポジトリ・ 専用の環境に隔離し、承認を必須にする**（本記録の推奨）〈重要〉。</div></li><li><div class=lp>**削除されたブランチとワークフロー実行は、 リポジトリの現在の状態からは見えない。監査ログを引く。**</div><div class=lw>**本件の操作は12月14日18時45分から19時00分 UTC の15分間で、 ブランチは作成後すぐ削除されている**（出典3）〈重要〉—— **ベンダー分析は「GitHub 上にワークフロー実行の記録が 残っていない」ことを指摘し、実行の有無を外部からは 断定していない**（出典3）〈重要〉—— **一方 Redis は「削除された実行について GitHub の監査記録を レビューした」「監査ログを使って、それらのジョブへ渡された 資格情報を特定した」と書いている**（出典1。日本語訳は本記録）〈重要〉—— **同じ事案を、外から見るか監査ログを持っているかで 分かることがまったく違う**（本記録の評価）〈重要〉。</div><div class=la><b>取るべき行動</b> **①自組織の GitHub（または同等の基盤）の監査ログについて、 取得可能な期間・エクスポート手段・保存先を事前に確認する。 ②インシデント手順に「削除されたブランチ・実行を 監査ログと Events API から復元する」工程を書く。 ③監査ログを組織外（SIEM・ログ基盤）へ日次で転送し、 基盤側の保存期間に依存しない状態にする**（本記録の推奨）〈重要〉。</div></li><li><div class=lp>**供給元の侵害に対して、利用者側が取れる手は 「版の固定」と「入れたものの記録」である。**</div><div class=lw>**CERT-FR と Aikido はともに、同じ対応を勧めている** （出典2・3）〈重要〉—— **「Redis パッケージの自動更新を停止し、 2026年12月14日より前のバージョンに固定する」 「すべての Redis パッケージを棚卸しし、 その日以降に導入されたものをすべて確認する」 「新しいリリースのコミットを、タグおよび変更履歴に照らして 確認する」「配備成果物とログを保全し、 以前のバージョンへの復元が可能であることを確かめる」** （出典2。日本語訳は本記録）〈重要〉—— **RediSearch・RedisJSON・RedisTimeSeries は Redis 8 と Redis Stack に同梱されるため、 「Redis を使っているつもりがなくても対象になる」** （出典1。整理は本記録）〈重要〉。</div><div class=la><b>取るべき行動</b> **①`packages.redis.io` から導入している環境を洗い出し、 Redis の手順に従って APT／RPM の署名鍵を入れ替える （入れ替えないと検証が通らなくなる）。 ②署名検証そのものは有効のままにする （鍵の問題を検証の無効化で回避しない）。 ③12月14日以降に Redis 系のパッケージ・コンテナイメージ・ Helm チャート・Terraform プロバイダを導入・更新した環境を特定し、 版・ダイジェスト・ハッシュを記録する。 ④`jsonpath_rs` crate と `memtier_benchmark` 等の 性能測定ツールも対象に含める**（本記録の推奨）〈重要〉。</div></li><li><div class=lp>**CI に渡す資格情報は、ワークフロー単位で必要最小限に絞る。 1つのトークンが全部に効く状態をやめる。**</div><div class=lw>**本件では、テスト結果管理サービスに保管されていた 資格情報から GitHub への書き込みに到達し、 そこから複数リポジトリの秘密情報と、 さらに顧客データのバックアップ保管先まで連鎖している** （出典1。整理は本記録）〈重要〉—— **Redis の資格情報レビューの対象が 「クラウドのアクセスキー、AI サービスの資格情報、 `jsonpath_rs` の crates.io 公開トークン」と 広範囲に及んでいることが、集約の度合いを示している** （出典1。読み取りは本記録）〈重要〉。</div><div class=la><b>取るべき行動</b> **①リポジトリ・組織レベルのシークレットを棚卸しし、 「どのワークフローが実際に使っているか」を突き合わせる。 ②使っていないワークフローから見える位置にあるものを外す。 ③組織レベルのシークレットは、 必要なリポジトリだけに公開範囲を限定する。 ④長命な鍵を OIDC の短命トークンへ順次置き換える** （本記録の推奨）〈重要〉。</div></li></ul></div></div>
+<div class="blk " id="s20"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **2026年12月14日以降に、Redis 系のパッケージ・コンテナイメージ・ Helm チャート・Terraform プロバイダを導入または更新したか。 版・ダイジェスト・ハッシュを記録しているか。**</td><td class=sm>**CERT-FR は影響を受けるシステムを「2026年12月14日に公開された Redis および Redis Stack のバージョン」としている**（出典2）〈重要〉—— **Redis 自身も「12月14日以降に Redis Software を導入または 更新した場合は、上記の案内に従ってほしい」と書いている** （出典1。日本語訳は本記録）〈重要〉—— **この日付の前後で、必要な作業が変わる。**</td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **`packages.redis.io` から APT／RPM で導入しているか。 署名鍵の入れ替え手順を実施したか。**</td><td class=sm>**Redis は旧署名鍵を交換し、APT 用と RPM 用に分離したうえで リポジトリメタデータと RPM パッケージを再署名している** （出典1）〈重要〉—— **「導入または更新の前に、旧鍵を削除して置き換えを設定すること」と 明記されている**（出典1。日本語訳は本記録）〈重要〉—— **入れ替えないと次回の更新で検証が通らず、 検証を切って回避する誘惑が生じる**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **Redis Search・RedisJSON・Redis Time Series、`jsonpath_rs`、 `memtier_benchmark` のいずれかを使っているか。 「Redis 8／Redis Stack の同梱物として」使っていないか。**</td><td class=sm>**悪性のワークフローが見つかった公開リポジトリ9件には、 Redis 8 および Redis Stack にこれらの機能を提供する プロジェクトが含まれる**（出典1）〈重要〉—— **個別に導入した覚えがなくても、 Redis 8／Redis Stack に同梱されている**（出典1。整理は本記録）〈重要〉—— **CERT-FR は `jsonpath_rs` と性能測定ツールも 影響を受け得るものとして挙げている**（出典2）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **CI から外部へ出て行く連携先（テスト結果管理・カバレッジ・ 成果物保管・通知）を列挙できるか。 それぞれに渡している資格情報の権限を把握しているか。**</td><td class=sm>**本件の起点は、ソフトウェアのテスト結果を管理するサービスであり、 そこに保管されていた資格情報が読み出された**（出典1）〈重要〉—— **サービス名は公表されていないため、 台帳が無ければ自社が同じ構成かを調べる起点がない** 〈未確定1〉〈重要〉。</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **署名鍵・パッケージレジストリの公開トークン・ コード署名証明書が、ワークフローから参照できる位置 （環境変数・リポジトリシークレット）にあるか。**</td><td class=sm>**本件の構図は「ワークフローを置ければ、 ワークフローから見える秘密は全部取れる」というものである** （出典1。整理は本記録）〈重要〉—— **Redis は対応として、署名の生成を AWS KMS へ移し、 秘密鍵を GitHub Actions の外に置いた**（出典1）〈重要〉—— **置き場所を変えないかぎり、鍵の交換は何度でも必要になる** （本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> **顧客データ・本番データのバックアップ保管先へ、 CI から到達できる資格情報が存在するか。**</td><td class=sm>**本件では、開発基盤の侵害と同じ事案のなかで、 26件の顧客データベースから 8.4 MB のバックアップが 取得されている**（出典1）〈重要〉—— **Redis は「バックアップストレージへのアクセスに使われた アクセスキーを無効化した」と書いており、 同じ資格情報の系統で到達されたとみられる** （出典1。読み取りは本記録）〈重要〉—— **この分離の有無が、「開発環境の事故」で済むかどうかを決める** （本記録の評価）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s21"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月16日16時14分 UTC（初版）／同日18時00分 UTC（パッケージ署名の追記） Redis Ltd.</span> <a href="https://redis.io/blog/security-incident-redis-development-systems-122026/" target="_blank" rel="noreferrer noopener nofollow">Security Incident: Update on Redis development systems and software releases</a> <span class="b kind">ブログ</span><span class=sm>（（**本件の一次公表。本記録が全文を取得して確認した**〈重要〉—— **投稿者 Riaz Lakhani、カテゴリ News、 ページ上の「Last updated」は2026年12月16日18時00分 UTC。** **確認できた主な記載**——①「12月14日、攻撃者は侵害された GitHub トークンを使って公開および内部の Redis リポジトリに 悪性のワークフローを追加した。ワークフローは内部リポジトリで実行され、 限られた数の資格情報を露出させた」。 ②「攻撃者が、Redis の管理するストレージにある、第三者サービス経由で 購入された26件のエントリーレベル Redis データベースから 8.4 MB のバックアップデータを取得したことも確認した」。 ③「12月13日、攻撃者はソフトウェアのテスト結果を管理するために 当社が使用しているサービスへのアクセスを得た。同日遅く、 攻撃者は侵害されたアクセスキーを使って保管されていた資格情報を 読み出した。12月14日、攻撃者は GitHub Actions を使って Redis のビルドおよびテストシステム上で未承認のコードを実行した」。 ④「悪性のワークフローファイルが見つかった公開リポジトリ9件すべてで GitHub Actions を無効化した。これらのリポジトリには、 Redis 8 および Redis Stack に Redis Search、RedisJSON、 Redis Time Series の機能を提供するプロジェクトが含まれる。 ワークフローは、ジョブログ、または一時ブランチへコミットされる ファイルを通じて資格情報を露出させるように作られていた」。 ⑤「12月15日までに、事案の棚卸し対象である 208 リポジトリにわたって GitHub Actions が無効化されたことを確認した」。 ⑥「Redis JSON、Redis Time Series、Redis Bloom のリリースに 使われていた GitHub App の鍵3件を交換した」。 ⑦「現時点まで、レビューした配布ログと Docker Hub の活動において、 Redis のパッケージおよびコンテナイメージの改ざんは確認していない。 リリースのレビューは継続中である」。 ⑧Docker Hub のレビューは12月15日04時55分 UTC まで。 Terraform プロバイダ 2.21.0 は12月14日公開、 ソースおよびビルド記録に照らした検証は未了。 ⑨「エントリーレベルの区分で26件のデータベースのバックアップが 露出した。露出は他のいかなる区分にも及ばない。 影響を受けたデータベースの所有者全員に直接連絡した」。 ⑩12月16日18時00分 UTC の追記「公式の Redis クライアントライブラリは いずれも影響を受けていない。旧来の Open Source Redis 署名鍵を交換し、 APT 用と RPM 用に別々の署名鍵を作成した。AWS Key Management Service （AWS KMS）で署名を生成することで、署名用の秘密鍵を GitHub Actions の外に置いている。packages.redis.io で現在提供している APT リポジトリのメタデータを再署名し、RPM パッケージも署名し直した。 packages.redis.io から導入または更新する場合は、 次回の導入・更新の前に旧鍵を削除して置き換えを設定すること」。 **原文英語。日本語訳はすべて本記録による**〈重要〉。 **検知の日時、検知の端緒、初期侵入に使われたサービスの名称、 露出した資格情報の件数、署名鍵が複製されたか否かについての 記載は無い**（本記録の確認）〈重要〉〈未確定1・2・5・6〉。））</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月16日 CERT-FR（ANSSI・フランス）</span> <a href="https://www.cert.cyber.gouv.fr/avis/CERTFR-2026-AVI-1740/" target="_blank" rel="noreferrer noopener nofollow">Compromission de l&#x27;environnement de développement Redis（CERTFR-2026-AVI-1740）</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（（**フランスの政府 CSIRT による注意喚起。 2026年12月16日収集分の記事として本記録が全文を確認した**〈重要〉—— **確認できた記載**——①リスク「データの完全性の侵害／ データの機密性の侵害／遠隔からの任意コード実行」。 ②影響を受けるシステム「2026年12月14日に公開された Redis および Redis Stack のバージョン」。 ③「2026年12月14日、攻撃者が Redis の開発者2名のアカウントを侵害し、 RediSearch、RedisJSON、RedisTimeSeries および Redis Cloud Terraform プロバイダを含む同社の複数のリポジトリへ悪性のワークフローを push した」。 ④「現時点で、Redis は露出し、あるいは侵害され得た秘密情報の範囲を 示せる状態にない。これにより攻撃者は、検証を通った、しかし罠が 仕掛けられている可能性のあるリリースを push できることになる」。 ⑤影響を受け得る利用者として RediSearch／RedisJSON／RedisTimeSeries、 `jsonpath_rs`、`RedisLabs/terraform-provider-rediscloud`、 `memtier_benchmark` その他の Redis 性能測定ツールを列挙。 ⑥推奨「Redis パッケージの自動更新を停止し、2026年12月14日より前の バージョンに固定する／すべての Redis パッケージを棚卸しし、 その日以降に導入されたものを確認する／新しいリリースのコミットを タグおよび変更履歴に照らして確認する／配備成果物とログを保全し、 以前のバージョンへの復元が可能であることを確かめる」。 ⑦参照資料として Redis 公式サイト（12月15日）と Aikido のブログ（12月16日）を掲載。 **原文フランス語。日本語訳はすべて本記録による**〈重要〉—— **④は、当事者の「改ざんは確認していない」とは 立ち位置の異なる記述である**（突き合わせは本記録）〈重要〉。））</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月16日 Aikido Security</span> <a href="https://www.aikido.dev/blog/redis-github-accounts-compromised" target="_blank" rel="noreferrer noopener nofollow">Redis GitHub accounts compromised</a> <span class="b kind">ブログ</span><span class=sm>（（**CERT-FR（出典2）が参照資料として挙げているベンダー分析。 本記録が取得して確認した**〈重要〉—— **確認できた記載**——①侵害されたアカウントは2件で、 いずれも Redis のエンジニアのもの（ハンドル名が記載されているが、 本記録は転記しない）。 ②12月14日18時45分 UTC に RediSearch/RediSearch へ テスト用ワークフローを push してブランチを削除。 18時46分〜18時50分に秘密情報をジョブログへ16進数でダンプする ワークフローを展開。18時48分〜18時53分に Base64 化して ブランチへ書き戻す版へ切り替え（初期版は書き戻し先のブランチ名が 未設定で失敗し、18時53分に修正）。19時00分に最後のブランチを削除。 ③窃取され得たものとして AWS および EC2 の鍵、GitHub App の秘密鍵2件、 `jsonpath_rs` crate の crates.io 公開トークン、 OpenAI および Claude Code のトークンを列挙。 ④GitHub 上にワークフロー実行の記録が残っていないことを指摘し、 実行の有無を断定していない。 ⑤推奨は自動更新の停止と12月14日より前のバージョンへの固定、 導入物の棚卸し、コミットとタグ・変更履歴の照合、 ログと配備成果物の保全。 ⑥12月14日以降のリリースは、検証が終わるまで 「未検証」として扱うべきとの見解。 **原文英語。日本語訳は本記録による**〈重要〉—— **本記録が確認した範囲では、同分析は攻撃者が APT 署名鍵に 到達したとは述べていない**（本記録の確認）〈重要〉〈齟齬3〉。））</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月16日12時54分 UTC The Hacker News</span> <a href="https://thehackernews.com/2026/12/two-redis-engineers-github-accounts.html" target="_blank" rel="noreferrer noopener nofollow">Two Redis Engineers&#x27; GitHub Accounts Hijacked in Attack Targeting Linux Package-Signing Key</a> <span class="b kind">記事</span><span class=sm>（（**本記録の起点となった報道**〈重要〉—— **本記録が収集した本文は冒頭の数文で途切れており、 記事全文は確認できていない**（本記録の自認）〈重要〉〈齟齬4〉—— **確認できた記載**——①「攻撃者は月曜日、Redis のエンジニア2名の GitHub アカウントを使って、Redis のコードリポジトリ9件へ 秘密情報を吐き出すワークフローを push した。2つのセキュリティ企業に よる」。②「Redis は12月16日に攻撃を確認した」。 ③「それらのワークフローのうち2つが、Linux 向けソフトウェアパッケージの 署名に使われる鍵を保持する Redis のビルドシステムの部分に 手を伸ばした」。④「攻撃者は秘密情報を入手した」。 **原文英語。日本語訳は本記録による**〈重要〉—— **③は一次公表（出典1）に対応する記述が無く、 本記録は裏付けを確認できていない**〈齟齬3〉〈未確定2〉。））</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s22"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月17日</span> <span class="b rev">新規作成</span> **2026年12月16日収集分の記事 〈output/articles/20261216/0342_the-hacker-news_two-redis-engineers-github-accounts-hijacked-in-at.md、 0391_cert-fr-anssi_compromission-de-lenvironnement-de-dveloppement-re.md〉を 起点に作成した。** **一次公表は Redis の「Security Incident: Update on Redis development systems and software releases」（2026年12月16日16時14分 UTC 初版・ 同日18時00分 UTC 追記）を本記録が取得して全文を確認している**〈重要〉—— **CERT-FR の注意喚起（CERTFR-2026-AVI-1740）と Aikido のベンダー分析も取得して確認した。** **報道（出典4）は本文が途中で切れており、全文は確認できていない** 〈齟齬4〉。 **「エンジニア2名のアカウント」「署名鍵に手を伸ばした」は 一次公表に対応する記述が無く、齟齬2・3として記録した**〈重要〉。 **Redis 自身がリリースのレビュー継続を明記しているため status は `updating` とした**〈未確定2〉。 **個人のハンドル名は、出典3に記載があるが転記していない** （本記録の方針）〈重要〉。</li></ul></div></div>
+<div class="blk " id="s23"><h3>タグ</h3><span class="b tag">Redis</span><span class="b tag">GitHub Actions</span><span class="b tag">CI/CD</span><span class="b tag">サプライチェーン</span><span class="b tag">署名鍵</span><span class="b tag">パッケージ署名</span><span class="b tag">資格情報窃取</span><span class="b tag">ジョブログ</span><span class="b tag">AWS KMS</span><span class="b tag">CERT-FR</span><span class="b tag">ANSSI</span><span class="b tag">OSS</span><span class="b tag">IT・通信</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-17 08:54 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
