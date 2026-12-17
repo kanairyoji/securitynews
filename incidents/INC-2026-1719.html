@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Linux kTLSにDirty Wrap、root奪取 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1719</span>Linux kTLSにDirty Wrap、root奪取</h1>
+<header class="site-header">
+  <p class="subtitle">Linux カーネルの kTLS に8年間潜んでいた権限昇格の欠陥「Dirty Wrap」（CVE-2026-145930）。 読み取り権限しかないファイルのページキャッシュを書き換えて root を取り、 既定構成の Docker コンテナからホストへ抜けた例も示された</p>
+  <div><span class="b type">脆弱性</span><span class="b st">続報が続いている</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月16日（oss-security メーリングリストでの公表）</span>
+  <span>最終更新: 2026年12月17日</span>
+</div>
+
+<div class="lead"><p><strong>2026年12月16日、Linux カーネルの kTLS モジュールにある権限昇格の脆弱性CVE-2026-145930（通称 Dirty Wrap）が oss-security メーリングリストで公表された</strong>（出典1）。<strong>攻撃者が対象システム上でプログラムを実行できる状態であれば、読み取り権限しかないファイルのメモリ上のページキャッシュを書き換えられる</strong> ——<strong>公表された実証では <code>/bin/su</code> の内容を書き換え、次にそれを実行した利用者が root 権限を得る</strong>（出典1・2）。</p>
+<p><strong>欠陥のあるコードは2018年12月の Linux 4.20 で入り、修正がメインラインに取り込まれたのは2026年12月3日、v7.4-rc6 として出たのが12月6日である</strong>（出典2）。<strong>サポート中の安定版すべてへの修正は12月14日に配布された（6.1.195・6.6.165・6.12.122・6.18.68・7.3.9）</strong>（出典1・2）。<strong>つまり、この8年間に出たほぼすべての Linux が対象になりうる</strong>（出典3。整理は本記録）。</p>
+<p><strong>公表された検証では、既定構成のクラウドイメージ14通り（Ubuntu・Debian・RHEL・SLES・openSUSE Leap・Amazon Linux 2023・Fedora）でいずれも root の取得に成功している</strong>（出典2）。<strong>RHEL 8.10 のように、4.18 系でありながら脆弱なコードが後から取り込まれているディストリビューション版も対象になる</strong> ——<strong>「4.20 より古いから安全」とは言えない</strong>（出典1・2）。<strong>RHEL 7.9 と SLES 12 SP5 は影響を受けないと報告されている</strong>（出典2）。</p>
+<p><strong>さらに、Ubuntu 22.04 と 24.04 では、マウントも追加権限も無い既定構成の Docker コンテナからホストの root へ抜けることに成功している</strong>（出典2）。<strong>成立の条件は「ホスト側で <code>tls</code> モジュールが既に読み込まれていること」で、Ubuntu 22.04／24.04 と AWS 上の SLES 16.1 は起動時またはログイン時にこれを読み込む</strong>（出典2）。<strong>コンテナ自身は <code>tls</code> を読み込めないため、ホストの状態が分かれ目になる。</strong></p>
+<p><strong>緩和策はカーネルの更新だが、間に合わないあいだは <code>tls</code> モジュールの読み込みを塞ぐ</strong>（出典1・2）—— <strong>ただし <code>blacklist tls</code> では足りない。<code>bonding</code> が依存として <code>tls</code> を引き込むため、<code>install tls /bin/false</code> を置いたうえで <code>bonding</code> ごと外す必要がある</strong>（出典2）。<strong>この緩和はネットワークの冗長化（bonding）と、kTLS を使うアプリケーションの機能を止める</strong>（出典2。注意は本記録）。</p>
+<p><strong>改ざんはメモリ上の複製にとどまり、ディスク上のファイルは変わらない</strong>（出典1・2）——<strong>再起動またはキャッシュの破棄（root による<code>echo 3 &gt; /proc/sys/vm/drop_caches</code>）で元に戻る。</strong> <strong>裏を返せば、ディスクのファイル完全性監視では検知できず、再起動した時点で痕跡も消える</strong>（本記録の評価）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s9" title="事案の詳細">事案の詳細</a></li><li><a href="#s10" title="経過">経過</a></li><li><a href="#s11" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s12" title="波及の構造">波及の構造</a></li><li><a href="#s13" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s14" title="対応の評価">対応の評価</a></li><li><a href="#s15" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s16" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s17" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s18" title="出典">出典</a></li><li><a href="#s19" title="この記録の更新履歴">この記録の更新履歴</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>5</span></div><ul><li><span class=ui>実環境での悪用の有無</span><span class="b rsn">公表されていない</span></li><li><span class=ui>ディストリビューション各社の修正版パッケージの提供状況</span><span class="b rsn">公表されていない</span></li><li><span class=ui>CVSS スコアの算定主体と、kernel.org CNA による公式の評価</span><span class="b rsn">公表されていない</span></li><li><span class=ui>コンテナからの脱出が成立するホストの網羅的な条件</span><span class="b rsn">公表されていない</span></li><li><span class=ui>この欠陥を探索・発見した手段</span><span class="b rsn">見解が分かれる</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Juan Agustin Niccolini（研究者）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Kyle Zeng、Eddy Tsalolikhin（研究者）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Linux カーネル開発コミュニティ（kernel.org）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Linux ディストリビューション利用組織</span><span class="b role">被害組織</span><span class="b lc">推定</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>脆弱なコードが存在した期間</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>8<span class=fu>年</span></div><div class=fn>**2018年12月の Linux 4.20（コミット d829e9c4）から、 2026年12月6日の v7.4-rc6 での修正までを本記録の作成者が算出した値**（出典2）。 **この間に出たほぼすべての Linux が対象になりうる** ——**ただし、後方移植により 4.20 より古い系統 （RHEL 8.10 の 4.18 系など）も対象になるため、 「4.20 以降」で区切ると取りこぼす**（出典1・2。注記は本記録）。</div></div><div class=fig><div class=fh><span class=fl>既定構成で root の取得に成功したディストリビューション版の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>14<span class=fu>版</span></div><div class=fn>**研究者が公開した試験結果（2026年12月12日時点の公式クラウドイメージ・16版を試験）の うち14版で root を取得**（出典2）—— **Ubuntu 24.04.5／22.04（AWS）／22.04（GA）、Debian 13／12、 RHEL 10.3／9.9／8.10、SLES 16.1／15 SP7、openSUSE Leap 16.1、 Amazon Linux 2023、Fedora 45／43。** **残る2版（RHEL 7.9・SLES 12 SP5）は影響を受けないと報告されている。** **件数は「ディストリビューション名」ではなく「試験されたイメージの版」の数である** （本記録の注記。iThome は7系統と報じており、数え方が異なる）。</div></div><div class=fig><div class=fh><span class=fl>公開パッチの投稿から CVE 採番・公表まで</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>47<span class=fu>日</span></div><div class=fn>**2026年10月30日（Kyle Zeng による公開パッチの投稿）から 2026年12月16日（CVE 採番と公表）までを本記録の作成者が算出した値**（出典2）。 **この期間、欠陥そのものはカーネルのメーリングリスト上で公開されていた一方、 脆弱性としての告知は行われていなかった**（本記録の整理）—— **パッチの差分を追える者にとっては、公表の47日前から手がかりがあったことになる。** **ただし、この期間に実際に悪用が行われたという報告は無い**（留保）。</div></div><div class=fig><div class=fh><span class=fl>報道が伝えた CVSS 深刻度</span><span class="b conf">確定</span><span class="b org">報道値</span></div><div class=fv>7.8<span class=fu>スコア</span></div><div class=fn>**iThome が CVSS 7.8 と報じた値**（出典3）—— **本記録は kernel.org の CVE 記録でこの値を確認できていない**（本記録の留保）。 **権限昇格の脆弱性に典型的なスコア帯だが、 スコアの出所と算定主体は確認できていないため、 優先順位の判断材料としては「ローカル権限昇格・既定構成で成立・実証コード公開済み」 という性質のほうを見るべきである**（本記録の評価）。</div></div></div></div>
+<section id="s4"><h2>読み取り権限しかないファイルのページキャッシュを書き換えて root を取る——kTLS の輪状構造の回り込み<span class="b slot">原因・手口</span><span class=srcs>出典 [1] [2] [3]</span></h2><p><strong>kTLS は TLS のレコードを、要素が環状に並んだ構造から組み立てる</strong>（出典2）。</p>
+<ul>
+<li><strong><code>send()</code></strong> はデータを緩衝区へ<strong>複製して</strong>積む</li>
+<li><strong><code>splice()</code></strong> はページキャッシュのページを<strong>複製せずに</strong>参照として貼り付ける</li>
+</ul>
+<p><strong>欠陥は、直前の呼び出しが残した位置（カーソル）を検査しないことにある</strong>（出典2）。</p>
+<ol>
+<li><code>splice()</code> でファイルのページキャッシュのページを貼り付ける</li>
+<li><strong><code>send()</code> の緩衝区が、直前の要素の終端とちょうど同じ位置から始まると、カーネルは新しい要素を足さず、その要素を延長してしまう</strong></li>
+<li><strong>結果としてカーソルは空の枠に残り、複製は環を回り込んで先頭の要素——すなわち <code>splice()</code> で貼り付けたファイルのページキャッシュ——へ書き込む</strong></li>
+</ol>
+<p><strong>これにより、読み取り権限しかないファイルのメモリ上の内容を一般利用者が書き換えられる</strong>（出典1・2）。<strong>公表された実証は <code>/bin/su</code> を書き換える</strong> ——<strong>setuid が付いたプログラムであるため、次にそれを実行した利用者が root 権限を得る</strong>（出典1・3）。</p>
+<p><strong>成立のしかたは2通りある</strong>（出典2）。</p>
+<table>
+<thead>
+<tr>
+<th>経路</th>
+<th>対象</th>
+<th>成立</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>決定的（deterministic）</strong></td>
+<td><code>splice_to_socket()</code> を持つ版（おおむね v6.5 以降）</td>
+<td><strong>一発で成立する</strong></td>
+</tr>
+<tr>
+<td><strong>競合（race）</strong></td>
+<td>それより前の版</td>
+<td>2つのスレッドの競合に勝つ必要があるが、<strong>研究者は「1秒以内に勝てる」としている</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>本記録が重く見るのは、この欠陥が「特権の無い操作だけ」で成立する点である</strong>（本記録の評価）—— <strong>socket・pipe・splice という、どれも一般利用者に許された呼び出しだけで足りる。</strong> <strong>カーネルの脆弱性にありがちな「特権的な機能が有効な構成でのみ」という絞り込みが効かない。</strong></p></section>
+<section id="s5"><h2>8年ぶんのカーネルが対象で、「4.20 より古いから安全」も成り立たない<span class="b slot">被害規模・影響範囲</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>脆弱なコードは2018年12月の Linux 4.20 で入り、修正は2026年12月6日の v7.4-rc6 に入った</strong>（出典2）——<strong>約8年である。</strong></p>
+<p><strong>しかし「4.20 以降が対象」という読み方は危険である</strong>（出典1・2。評価は本記録）。<strong>ディストリビューションのカーネルは上流の版番号とは別に、脆弱なコードを後から取り込んでいることがある。</strong></p>
+<blockquote>
+<p><strong>RHEL 8.10 は 4.18 系のカーネルを積んでいるが、脆弱なコードが後方移植されており、実証コードが成立する</strong>（出典1・2）</p>
+</blockquote>
+<p><strong>研究者が公開した試験結果（2026年12月12日時点の公式クラウドイメージ）は次のとおり</strong>（出典2）。</p>
+<table>
+<thead>
+<tr>
+<th>ディストリビューション</th>
+<th>カーネル</th>
+<th>経路</th>
+<th>結果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ubuntu 24.04.5</td>
+<td>7.0.0-1021-aws</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>Ubuntu 22.04（AWS）</td>
+<td>6.8.0-1070-aws</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>Ubuntu 22.04（GA）</td>
+<td>5.15.0-1125-gcp</td>
+<td>競合</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>Debian 13</td>
+<td>6.12.121+deb13-cloud-amd64</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>Debian 12</td>
+<td>6.1.0-57-cloud-amd64</td>
+<td>競合</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>RHEL 10.3</td>
+<td>6.12.0-264.22.1.el10_3</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>RHEL 9.9</td>
+<td>5.14.0-741.29.1.el9_9</td>
+<td>競合</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>RHEL 8.10</td>
+<td>4.18.0-553.191.1.el8_10</td>
+<td>競合</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>SLES 16.1</td>
+<td>6.12.0-160100.9-default</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>SLES 15 SP7</td>
+<td>6.4.0-150700.53.90-default</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>openSUSE Leap 16.1</td>
+<td>6.12.0-160100.9-default</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>Amazon Linux 2023</td>
+<td>6.18.65-133.195.amzn2023</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>Fedora 45</td>
+<td>7.3.8-300.fc45</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>Fedora 43</td>
+<td>7.2.15-100.fc43</td>
+<td>決定的</td>
+<td><strong>root</strong></td>
+</tr>
+<tr>
+<td>RHEL 7.9</td>
+<td>3.10.0-1160.119.1.el7</td>
+<td>—</td>
+<td>影響なし</td>
+</tr>
+<tr>
+<td>SLES 12 SP5</td>
+<td>4.12.14-122.339</td>
+<td>—</td>
+<td>影響なし</td>
+</tr>
+</tbody>
+</table>
+<p><strong>いずれも「既定構成のまま、一般利用者の権限で」実行した結果である</strong>（出典2）。<strong>自組織のカーネル版が対象かどうかは、上流の版番号ではなくディストリビューションの提供情報で確かめる必要がある</strong>（本記録の助言）。</p></section>
+<section id="s6"><h2>既定構成の Docker コンテナからホストの root へ抜けた——分かれ目はホスト側で tls が読み込まれているか<span class="b slot">波及・関係先</span><span class=srcs>出典 [2]</span></h2><p><strong>研究者は、Ubuntu 22.04 と 24.04 において、マウントも追加権限（capability）も無い既定構成の Docker コンテナからホストの root へ抜けることに成功したと報告している</strong>（出典2）。</p>
+<p><strong>成立する理由と条件</strong>（出典2）:</p>
+<ul>
+<li><strong>必要なのは socket・pipe・splice の呼び出しだけで、Docker の既定の seccomp プロファイルはこれらを許可している</strong></li>
+<li><strong>既定構成のコンテナは <code>tls</code> モジュールを自分で読み込めない</strong> ——<strong>したがって、ホスト側で既に <code>tls</code> が読み込まれていることが条件になる</strong></li>
+<li><strong>Ubuntu 22.04／24.04、および AWS 上の SLES 16.1 は、起動時またはログイン時に <code>tls</code> を読み込む</strong></li>
+</ul>
+<p><strong>ここから読めることは2つある</strong>（本記録の評価）。</p>
+<p><strong>① コンテナの境界は、この欠陥に対しては防壁にならない。</strong>特権コンテナでもなく、ホストのディレクトリをマウントしてもいない、教科書どおりの「安全な」コンテナから抜けている。<strong>マルチテナントのコンテナ基盤・CI の実行環境・顧客にコンテナを貸す形のサービスでは、「コンテナの中で任意のコードが動く」ことが前提の設計になっている</strong> ——<strong>その前提と本件は正面からぶつかる。</strong></p>
+<p><strong>② 分かれ目はホスト側の状態である。</strong> <code>lsmod | grep -w tls</code> が何を返すかで、コンテナからの到達可能性が変わる（出典2）。<strong>自組織のコンテナホストについて、この一行の結果を知らないまま「コンテナなので影響は限定的」と報告することはできない</strong>（本記録の助言）。</p></section>
+<section id="s7"><h2>緩和策は tls を塞ぐことだが、bonding ごと外す必要がありネットワークの冗長化が止まる<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>研究者が示した緩和手順</strong>（出典1・2）:</p>
+<pre><code>echo &quot;install tls /bin/false&quot; | sudo tee /etc/modprobe.d/dirtywrap.conf
+sudo modprobe -r bonding tls
+</code></pre>
+<p><strong>確認は <code>lsmod | grep -w tls</code> で、何も出なければ読み込まれていない</strong>（出典2）。</p>
+<p><strong>注意点が3つある</strong>（出典2）。</p>
+<ul>
+<li><strong><code>blacklist tls</code> では足りない。</strong> <code>bonding</code> が依存として <code>tls</code> を引き込む</li>
+<li><strong>特権の無いユーザー名前空間を制限するだけでは足りない。</strong> Ubuntu 22.04／24.04、AWS 上の SLES 16.1 のように、システム側が <code>tls</code> を独自に読み込む構成では意味がない</li>
+<li><strong>この緩和は <code>bonding</code> と、kTLS を使うアプリケーション（一部のウェブサーバー等）の機能を止める。</strong> どちらかに依存するホストはカーネルを更新するしかない</li>
+</ul>
+<p><strong><code>bonding</code> を外すという点を、本記録は特に重く見る</strong>（本記録の評価）—— <strong>bonding はネットワークインターフェイスの冗長化・帯域集約に使われる。これを外す緩和は、可用性のための構成を落とすことと引き換えになる。</strong> <strong>物理サーバーや、NIC を束ねている基盤では、緩和策そのものが採れない。</strong></p>
+<p><strong>なお、改ざんはメモリ上の複製にとどまり、ディスク上のファイルは変わらない</strong>（出典1・2）——<strong>root による <code>echo 3 &gt; /proc/sys/vm/drop_caches</code>、あるいは再起動で元に戻る。</strong> <strong>これは復旧が容易である一方、ディスクのファイル完全性監視（FIM）では検知できず、再起動した時点で痕跡が消えることを意味する</strong>（本記録の評価）。</p></section>
+<section id="s8"><h2>欠陥の存在は公表の47日前からメーリングリスト上で公開されていた<span class="b slot">背景・過去事例</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>技術解説が示した経緯</strong>（出典2）:</p>
+<table>
+<thead>
+<tr>
+<th>日付</th>
+<th>出来事</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2026年10月30日</td>
+<td><strong>Kyle Zeng が公開のパッチを投稿</strong>（CVE 割り当て前）</td>
+</tr>
+<tr>
+<td>2026年11月13日</td>
+<td>Juan Agustin Niccolini が独立に発見し、実証コードを作成。既存パッチに気づく</td>
+</tr>
+<tr>
+<td>2026年11月20日</td>
+<td>Zeng が第2版を投稿。保守担当者は根本原因を直す修正を望む旨を述べ、自らのパッチを投稿</td>
+</tr>
+<tr>
+<td>2026年11月23日</td>
+<td>Niccolini が「根本原因に届いていない」として自分のパッチを投稿</td>
+</tr>
+<tr>
+<td>2026年11月30日</td>
+<td>Willem de Bruijn が Niccolini のパッチを受け入れ</td>
+</tr>
+<tr>
+<td>2026年12月3日</td>
+<td>メインラインに取り込み</td>
+</tr>
+<tr>
+<td>2026年12月6日</td>
+<td>v7.4-rc6 として公開</td>
+</tr>
+<tr>
+<td>2026年12月14日</td>
+<td>安定版すべてに修正（6.1.195・6.6.165・6.12.122・6.18.68・7.3.9）</td>
+</tr>
+<tr>
+<td>2026年12月16日</td>
+<td><strong>CVE-2026-145930 採番・公表・実証コード公開</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>公開パッチの投稿から公表まで47日ある</strong>（出典2。算出は本記録）。<strong>この間、欠陥そのものは公開のメーリングリスト上にあった一方で、脆弱性としての告知は無かった</strong> ——<strong>CVE を起点に動く運用では、この47日間は見えない</strong>（本記録の評価）。</p>
+<p><strong>本記録はこれを非難の材料としては書かない</strong>（本記録の注記）—— <strong>カーネルの修正は公開の場で議論されるのが通常であり、「静かな修正」はカーネル開発では珍しくない。</strong> <strong>記録しておくべきなのは、「CVE が出た日＝危険が始まった日ではない」という運用上の含意のほうである。</strong> <strong>なお、この期間に実際の悪用があったという報告は無い</strong>（出典1・2。留保）。</p></section>
+<div class="blk " id="s9"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>概要</th><td>**本記録は、攻撃の再現手順（実証コードの構成や、書き換えを成立させる呼び出しの並べ方）を 書かない**（本記録の方針）—— **書くのは「どの構成が対象か」「何が起きうるか」「運用としてどう塞ぎ、どう調べるか」の 3点に限る。** **技術的な原理は、防御側が対象範囲と緩和策の副作用を判断するのに必要な粒度までとする。**</td></tr><tr><th>緩和策</th><td><div class=sub><b>手順:</b> **カーネルを修正版へ更新する**（出典1・2）—— **上流の安定版は 6.1.195・6.6.165・6.12.122・6.18.68・7.3.9（2026年12月14日）。 実際に当てるのは各ディストリビューションが提供するパッケージであり、 自組織の版に対応する提供状況を確認する。**　<b>副作用:</b> **カーネルの更新は再起動をともなう**（本記録の注意）—— **停止調整が要る基盤（データベース・仮想化ホスト・24時間稼働の業務系）では 適用が夜間・休日に押し出される。** **ライブパッチ（kpatch・kGraft・Ubuntu Livepatch）を使っている組織は、 本件がライブパッチで配布されるかを個別に確認する必要がある。**</div><div class=sub><b>手順:</b> **更新できないあいだは `tls` モジュールの読み込みを塞ぐ**（出典1・2）—— **`install tls /bin/false` を `/etc/modprobe.d/` に置き、 `bonding` ごと外したうえで `lsmod | grep -w tls` が空であることを確認する。** **`blacklist tls` では `bonding` が依存として引き込むため足りない。**　<b>副作用:</b> **`bonding`（ネットワークインターフェイスの冗長化・帯域集約）が使えなくなる** （出典2。評価は本記録）—— **NIC を束ねている物理サーバーや基盤では、可用性のための構成を落とすことになり、 緩和策そのものが採れない場合がある。** **また、kTLS の負荷軽減を使っているアプリケーション（一部のウェブサーバー等）の 性能・機能にも影響する。** **特権の無いユーザー名前空間の制限は、 システム側が `tls` を独自に読み込む構成では効かない。**</div><div class=sub><b>手順:</b> **コンテナホストについて `lsmod | grep -w tls` の結果を確認し、 「コンテナから到達できる状態か」を判定する**（出典2。手順の位置づけは本記録）。　<b>副作用:</b> **確認そのものに副作用は無いが、判定の網羅性には限界がある**（本記録の注意）—— **研究者が条件を確認したのは Ubuntu 22.04／24.04 と AWS 上の SLES 16.1 であり、 それ以外のホスト構成については列挙されていない。** **「いま読み込まれていない」ことは「今後も読み込まれない」ことを意味しない （bonding の設定変更や、利用者のログインを契機に読み込まれうる）。**</div><div class=sub><b>手順:</b> **一般利用者・コンテナに実行環境を与えている系統を棚卸しし、 更新の優先順位を付ける**（本記録の判断）—— **共用サーバー、CI の実行環境、学術計算機、 顧客にコンテナやシェルを貸すサービス、Web アプリからのコード実行経路がある系統。**　<b>副作用:</b> **棚卸しは時間がかかり、その間は対象が分からないまま更新を進めることになる** （本記録の注意）—— **「ローカル権限昇格だから優先度は低い」という既定の扱いのままにすると、 最も危ない系統が後回しになる。**</div><div class=sub><b>手順:</b> **侵害が疑われるホストでは、再起動する前に揮発性の証跡を保全する**（本記録の判断）—— **改ざんはメモリ上のページキャッシュにとどまるため、 再起動・キャッシュ破棄で消える。**　<b>副作用:</b> **メモリ上の改ざんを検出する確立した手順が公表されていない**（本記録の注意）—— **研究者も防御側向けの検知方法は示しておらず、IoC も無い。** **復旧（再起動）と証跡保全が相反するため、 運用としてはまず復旧を選ばざるを得ない場面が多い。**</div><div class=fn>**本件の緩和策は、副作用が「可用性のための構成を落とす」方向に働く点が特徴である** （本記録の整理）—— **WAF や権限設計では塞げず、コンテナの境界も防壁にならず、 残るのは「更新する」か「bonding ごと tls を外す」かの二択になる。** **そのため、実務上は「更新を早める」以外の選択肢がほとんど無い事案として扱うのが正しい。**</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s10"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2018年12月（Linux 4.20）</td><td class=nowrap><span class="b kind">発生</span></td><td>**kTLS に脆弱なコードが入る（コミット d829e9c4）**（出典2）。 **以後、メインラインでは v7.4-rc6 まで、 またディストリビューション版では後方移植された版まで、この欠陥が残り続けた。**</td></tr><tr><td class="sm nowrap tw">2026年10月30日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**Kyle Zeng が、この欠陥に対する公開のパッチを投稿**（出典2）—— **この時点では CVE は割り当てられておらず、 脆弱性としての公表も行われていない**（本記録の読み）。</td></tr><tr><td class="sm nowrap tw">2026年11月13日</td><td class=nowrap><span class="b kind">判明</span></td><td>**Juan Agustin Niccolini が独立して同じ欠陥を発見し、実証コードを作成。 その過程で Kyle Zeng の既存パッチの存在に気づく**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年11月20日〜11月30日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**パッチの作り方をめぐるやり取りが続く**（出典2）—— **11月20日に Zeng が第2版を投稿し、保守担当者は根本原因を直す修正を望む旨を述べて 自らのパッチを投稿。11月23日に Niccolini が「それでは根本原因に届いていない」として 自分のパッチを投稿。11月30日に Willem de Bruijn が Niccolini のパッチを受け入れた。**</td></tr><tr><td class="sm nowrap tw">2026年12月3日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**修正がメインラインに取り込まれる（コミット 80a14190）**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月6日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**修正が v7.4-rc6 として公開される**（出典2・3）。</td></tr><tr><td class="sm nowrap tw">2026年12月12日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**公表された検証に使われたクラウドイメージの基準日**（出典2）—— **この時点の既定構成の公式イメージに対して、 一般利用者の権限で同じ手順を実行する形で試験が行われた。**</td></tr><tr><td class="sm nowrap tw">2026年12月14日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**サポート中の安定版すべてに修正が配布される**（出典1・2・3）—— **6.1.195・6.6.165・6.12.122・6.18.68・7.3.9。**</td></tr><tr><td class="sm nowrap tw">2026年12月16日</td><td class=nowrap><span class="b kind">公表</span></td><td>**CVE-2026-145930 が採番され、oss-security メーリングリストで公表。 技術解説と実証コードも同時に公開された**（出典1・2）。</td></tr><tr><td class="sm nowrap tw">2026年12月16日〜17日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**各国のメディアが報道**（出典3・4・5）。 The Hacker News は「特定の条件下で Docker コンテナからホストへ抜けた」点を含めて報じ （出典4）、iThome は CVSS 7.8・影響を受ける7系統のディストリビューションとして伝えた （出典3）。Habr の投稿は「ほぼすべてのディストリビューションが影響を受け、 SELinux も AppArmor も助けにならない」とした（出典5）。</td></tr><tr><td class="sm nowrap tw">2026年12月17日（本記録の確認）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の作成者が CISA の KEV カタログ（JSON フィード・catalogVersion 2026.12.16・ 収載1,850件）を取得して突き合わせたところ、CVE-2026-145930 は収載されていなかった** （出典6）。 **公表された資料にも、実環境での悪用の報告は含まれていない**（出典1・2）。</td></tr></tbody></table></div></div>
+<div id="s11"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>6</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**研究者の技術解説は、16版のクラウドイメージを試験して14版で root を取得したと 記している**（出典2。Ubuntu 3版・Debian 2版・RHEL 3版・SLES 2版・ openSUSE Leap 1版・Amazon Linux 2023・Fedora 2版）。 **一方 iThome は「7款常見的Linux發行版」（7つの主要なディストリビューション）と 報じ、The Hacker News も「major distributions」とだけ述べている**（出典3・4）。 **数え方（ディストリビューションの系統を数えるか、試験した版を数えるか）が 異なるためで、矛盾ではない**（本記録の整理）—— **本記録は F2 に「版の数」として記録し、注記で数え方の違いを明示した。**</div></li><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**公表文と技術解説は、発見者として Kyle Zeng・Eddy Tsalolikhin・ Juan Agustin Niccolini の3名を挙げている**（出典1・2）。 **一方 iThome は「資安研究人員Juan Agustin Niccolini揭露」として、 Niccolini 単独の名を挙げている**（出典3）。 **公表と実証コードの公開を行ったのが Niccolini である点は一致しており、 報道は公表者を発見者として記述したものと読める**（本記録の整理）—— **本記録は一次資料（出典1・2）に従い3名を記載した。**</div></li><li><span class="b dk">一次資料に裏付けなし</span><div class=sm>**Habr の投稿は「AI による脆弱性探索のまたひとつの驚き」として本件を紹介し、 あわせて「SELinux も AppArmor も助けにならない」と述べている**（出典5）。 **しかし、公表文と技術解説（出典1・2）は、発見の手段について何も述べていない** ——**発見者として研究者3名を挙げるのみである。** **SELinux／AppArmor が効かない点についても、一次資料に明示の記述は確認できていない** （本記録の留保）—— **カーネル内のページキャッシュ改ざんという性質上そう読めるが、 本記録は裏付けのある記述としては扱わない。**</div></li><li><span class="b dk">裏取りできていない</span><div class=sm>**iThome は CVSS の深刻度を 7.8 と報じている**（出典3）。 **本記録は kernel.org の CVE 記録を取得しておらず、この値の出所を確認できていない** （本記録の留保）—— **figures には「報道が示した値（一次資料に裏付けを確認できない）」として記録した。** **各ディストリビューションが独自に付ける深刻度とも異なりうる。**</div></li><li><span class="b dk">一次資料が沈黙している</span><div class=sm>**公表文・技術解説のいずれにも、実環境での悪用の報告は無い**（出典1・2）。 **CISA の KEV カタログにも、本記録の確認時点（catalogVersion 2026.12.16・ 収載1,850件）では収載されていない**（出典6）。 **同時に、防御側がページキャッシュの改ざんを検知する方法も、IoC も示されていない** ——**改ざんがメモリ上にとどまりディスクに残らない以上、 「侵害されていないことの確認」は現時点では成立しない**（本記録の評価）。</div></li><li><span class="b dk">本記録による推定</span><div class=sm>**技術解説は経緯を日付つきで列挙しているが（2026年10月30日の公開パッチ投稿から 12月16日の公表まで）、「47日間の空白」という論点を立ててはいない**（出典2）。 **その差を算出し、「CVE 起点の運用では見えない期間である」と読んだのは 本記録の整理である**（F3・本文の背景節）。 **この期間に実際の悪用があったという報告は無く、 カーネル開発では公開の場で修正が進むのが通常であるため、 本記録はこれを非難ではなく運用上の含意として扱う。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s12"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>一般利用者の権限だけで read 専用ファイルのページキャッシュを書き換え、root とホストへ届く構造</div><div class=svgwrap><svg viewBox="0 0 1406 252" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,126.0 C193.0,126.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C397.0,87.0 397.0,87.0 424,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,87.0 C601.0,87.0 601.0,126.0 628,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,126.0 C805.0,126.0 805.0,126.0 832,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,126.0 C1009.0,126.0 1009.0,87.0 1036,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,165.0 C295.0,165.0 295.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,165.0 C397.0,165.0 397.0,165.0 220,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,165.0 C703.0,165.0 703.0,87.0 1036,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,48.0 C907.0,48.0 907.0,87.0 424,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,126.0 C907.0,126.0 907.0,87.0 424,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,126.0 C1315.0,126.0 1315.0,204.0 1240,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,87.0 C1111.0,87.0 1111.0,165.0 1036,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">一般利用者の権限でコード</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">を実行できる者
+（正規利</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">用者・CI のジョブ・…</text><rect x="220" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">socket / pip</text><text x="295.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">e / splice の</text><text x="295.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">呼び出し
+特権・追加権…</text><rect x="424" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">kTLS（カーネル内の </text><text x="499.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">TLS 処理）
+直前のカ</text><text x="499.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ーソルを検査しないまま…</text><rect x="628" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">読み取り専用ファイルのペ</text><text x="703.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ージキャッシュ
+（spl</text><text x="703.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ice で貼り付けたペ…</text><rect x="832" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">/bin/su（setu</text><text x="907.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">id）のメモリ上の内容
+</text><text x="907.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">次に実行した利用者が …</text><rect x="1036" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1111.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ホストの root 権限</text><text x="1111.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">
+既定構成のクラウドイメ</text><text x="1111.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ージ14版で成功
+（R…</text><rect x="220" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="295.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">既定構成の Docker</text><text x="295.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> コンテナ
+マウント無し</text><text x="295.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">・追加権限無し
+自分で…</text><rect x="424" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="499.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ホスト側で tls が読</text><text x="499.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">み込み済み
+（Ubunt</text><text x="499.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">u 22.04/24.…</text><rect x="1240" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1315.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正
+2026/12/6</text><text x="1315.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> v7.4-rc6
+20</text><text x="1315.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">26/12/14 安定…</text><rect x="1240" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1315.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">緩和: install </text><text x="1315.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">tls /bin/fal</text><text x="1315.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">se
+＋ bondin…</text><rect x="1240" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">緩和の代償
+bondin</text><text x="1315.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">g（NIC 冗長化）が止</text><text x="1315.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">まる
+kTLS 利用ア…</text><rect x="1036" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">痕跡
+FIM では見えず</text><text x="1111.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">、再起動・
+キャッシュ破</text><text x="1111.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">棄で消える（IoC 公…</text></svg></div><div class=fn>CVE-2026-145930（Dirty Wrap）は Linux カーネルの kTLS モジュールにおける 緩衝区処理の論理の誤り。`splice()` で貼り付けたページキャッシュへ `send()` の複製が 環を回り込んで書き込まれ、読み取り権限しかないファイル（実証では setuid の /bin/su）の メモリ上の内容を一般利用者が書き換えられる。必要なのは socket・pipe・splice という 特権の要らない呼び出しだけで、Docker の既定 seccomp でも許可されている。 脆弱なコードは2018年12月の Linux 4.20 で入り、修正は2026年12月6日の v7.4-rc6、 安定版は12月14日（6.1.195・6.6.165・6.12.122・6.18.68・7.3.9）。既定構成の クラウドイメージ14版で root の取得に成功し、Ubuntu 22.04／24.04 では既定構成の Docker コンテナからホストの root へ抜けている（条件はホスト側で tls が読み込み済み）。 改ざんはメモリ上にとどまり、再起動やキャッシュ破棄で復旧すると同時に痕跡も消える。</div></div></div>
+<div class="blk " id="s13"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class="absent">公表された情報では攻撃の段階を分解できないため、段階ごとの検知機会と対策は整理できていません。外部からの攻撃ではない事案では、この節は該当しません。</div></div>
+<div class="blk " id="s14"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class="absent">対応の巧拙を評価できる材料が公表資料から得られていません。</div></div>
+<div id="s15"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**「ローカル権限昇格だから優先度は低い」という既定の扱いを、 一般利用者やコンテナに実行環境を与えている系統には適用しない**</div><div class=lw>**本件は socket・pipe・splice という一般利用者に許された呼び出しだけで成立し、 既定構成のクラウドイメージ14版で root の取得に成功している**（出典2）。 **さらに、マウントも追加権限も無い既定構成の Docker コンテナから ホストの root へ抜けた例が示されている**（出典2） ——**「コンテナの中で任意のコードが動く」ことを前提にした基盤では、 これは実質的に基盤全体の侵害に等しい**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **「第三者（顧客・学生・CI のジョブ・開発者）のコードが動く系統」を一覧にし、 ローカル権限昇格の脆弱性については、その一覧に載る系統だけ 緊急更新の対象に引き上げる運用に変える。** **一覧が無いなら、本件を機に作る。**</div></li><li><div class=lp>**緩和策が可用性の構成（ネットワークの冗長化）を壊す場合がある。 「更新までのつなぎ」が常に存在すると想定しない**</div><div class=lw>**推奨される緩和は `tls` の読み込みを塞ぐことだが、 `bonding` が依存として引き込むため `bonding` ごと外す必要がある**（出典2） ——**NIC を束ねている基盤では、冗長化を捨てることと引き換えになる** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **緊急時の判断材料として、「この系統は緩和策が採れるか」を 資産台帳の属性として持つ（bonding の利用・kTLS 利用アプリケーションの有無）。** **採れない系統については、更新のための停止窓をあらかじめ確保しておく。**</div></li><li><div class=lp>**CVE が出た日は、危険が始まった日ではない。 台帳が CVE だけを見ていると、47日間の空白が見えない**</div><div class=lw>**本件は、2026年10月30日に公開のパッチが投稿され、 CVE 採番と公表は2026年12月16日である**（出典2） ——**47日間、欠陥はメーリングリスト上で公開されていた一方、 脆弱性としての告知は無かった**（本記録の整理。この間の悪用の報告は無い）。</div><div class=la><b>取るべき行動</b> **カーネルやミドルウェアの「静かな修正」を前提に、 重要な系統では安定版の更新そのものを定期的に当てる運用 （CVE が出てから動く運用ではなく）に寄せる。** **少なくとも、「最後にカーネルを更新したのはいつか」を系統ごとに言える状態にする。**</div></li><li><div class=lp>**公表資料に IoC も検知方法も無い事案では、 「侵害されていない」とは報告できない。報告様式にその選択肢を用意しておく**</div><div class=lw>**改ざんはメモリ上のページキャッシュにとどまり、 ディスク上のファイルは変わらない**（出典1・2） ——**ファイル完全性監視では検知できず、再起動で痕跡も消える**（本記録の評価）。 **研究者も防御側向けの検知手順を示していない。**</div><div class=la><b>取るべき行動</b> **経営への報告では「悪用の報告は公表されていない」「自組織での侵害の有無は 現時点では判定できない」を分けて書く。** **判定不能の理由（痕跡が揮発性であること）を添える。**</div></li></ul></div></div>
+<div id="s16"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**自組織のカーネルが対象かどうかを、上流の版番号で判断しない**</div><div class=lw>**RHEL 8.10 は 4.18 系でありながら脆弱なコードが後方移植されており、 実証コードが成立する**（出典1・2） ——**「4.20 より古いから安全」は成り立たない。** **逆に RHEL 7.9・SLES 12 SP5 は影響を受けないと報告されている**（出典2）。</div><div class=la><b>取るべき行動</b> **`uname -r` の結果を集め、ディストリビューション各社のセキュリティ情報 （CVE-2026-145930 に対する提供状況）と突き合わせる。** **上流の安定版番号（6.1.195 ほか）との比較だけで判定しない。**</div></li><li><div class=lp>**コンテナホストで `lsmod | grep -w tls` を確認する。 この一行の結果が、コンテナからの到達可能性を分ける**</div><div class=lw>**既定構成のコンテナは自分で `tls` を読み込めないため、 ホスト側で既に読み込まれていることが脱出の条件になる**（出典2）。 **Ubuntu 22.04／24.04、AWS 上の SLES 16.1 は起動時またはログイン時に読み込む。**</div><div class=la><b>取るべき行動</b> **全コンテナホストで `lsmod | grep -w tls` を一括実行し、 読み込まれているホストを更新の最優先に置く。** **読み込まれていないホストについても、 bonding の設定や利用者のログインを契機に後から読み込まれうることを前提に、 定期的に再確認する。**</div></li><li><div class=lp>**緩和策を入れる前に、bonding と kTLS の利用を確認する。 `blacklist tls` だけでは効かない**</div><div class=lw>**`bonding` が `tls` を依存として引き込むため、 `install tls /bin/false` を置いたうえで `bonding` ごと外す必要がある**（出典2） ——**そして、その緩和は bonding と kTLS 利用アプリケーションを止める。**</div><div class=la><b>取るべき行動</b> **`cat /proc/net/bonding/*` の有無と、 kTLS を使うアプリケーション（TLS オフロードを有効にしたウェブサーバー等）の 有無を確認してから緩和を判断する。** **どちらかを使っているホストは、緩和ではなく更新（と再起動）を計画する。**</div></li><li><div class=lp>**復旧はキャッシュの破棄・再起動で足りるが、それは痕跡の消去でもある**</div><div class=lw>**改ざんはメモリ上の複製にとどまり、ディスク上の `/bin/su` は変わらない** （出典1・2） ——**`echo 3 &gt; /proc/sys/vm/drop_caches`（root 実行）または再起動で元に戻る。**</div><div class=la><b>取るべき行動</b> **侵害が疑われるホストでは、復旧の前にメモリ取得と プロセス・ログインの記録（auth ログ、監査ログ、実行履歴）を保全する。** **FIM の結果が「異常なし」であることを、侵害が無い根拠として扱わない。**</div></li><li><div class=lp>**実証コードが公開されている前提で、ログの観測点を決める**</div><div class=lw>**実証コードは公開され、v6.5 以降相当では決定的に成立する（運に頼らない）** （出典1・2）——**一方で IoC は公表されていない**（本記録の整理）。</div><div class=la><b>取るべき行動</b> **`/bin/su` を含む setuid プログラムの実行と、 それに続く root セッションの発生を監査ログで追えるようにする （auditd の execve 監視、`su`・`sudo` の成功/失敗の記録）。** **ページキャッシュの改ざん自体は見えないため、 「その後に起きること」の側で観測点を取る。**</div></li></ul></div></div>
+<div class="blk " id="s17"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **Linux 4.20（2018年12月）以降のカーネル、または 脆弱なコードが後方移植されたディストリビューション版（RHEL 8.10 など）を使っている** （出典1・2）。</td><td class=sm>**これが対象の条件である。** 版番号だけでは判定できず、 **ディストリビューションの提供情報で確かめる必要がある。** **RHEL 7.9・SLES 12 SP5 は影響を受けないと報告されている。**</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **コンテナ基盤を運用しており、ホストで `tls` モジュールが読み込まれている （`lsmod | grep -w tls` に出力がある）。**</td><td class=sm>**この条件が揃うと、既定構成のコンテナからホストの root へ抜ける経路が成立しうる** （出典2）—— **マウントも追加権限も無いコンテナから実証されている以上、 「特権コンテナを使っていない」ことは根拠にならない。**</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **第三者（顧客・学生・開発者）や自動化のジョブが、 自組織のホスト上で任意のコードを実行できる （共用サーバー・CI 実行環境・学術計算機・貸しコンテナ・Web アプリの実行経路）。**</td><td class=sm>**本件はローカルでのコード実行を出発点とする**（出典1・2）—— **「外部から侵入されなければ関係ない」とは言えず、 むしろ正規の利用者が出発点になりうる**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **ネットワークインターフェイスの冗長化・帯域集約に `bonding` を使っている、 または kTLS（TLS のカーネルオフロード）を使うアプリケーションがある。**</td><td class=sm>**推奨される緩和策（`tls` の読み込み阻止）がそのまま使えない**（出典2）—— **更新と再起動以外の選択肢が無くなるため、停止調整を先に始める必要がある。**</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **カーネルの更新に再起動の停止調整が要る系統（仮想化ホスト・DB・24時間稼働の業務系）を 抱えている。**</td><td class=sm>**適用が夜間・休日へ押し出され、そのあいだ対象のまま残る**（本記録の評価）—— **ライブパッチを使っている場合は、本件がライブパッチで配布されるかを 個別に確認する必要がある。**</td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> **脆弱性対応を CVE の公表を起点に動かしており、 上流の安定版更新を定期的には当てていない。**</td><td class=sm>**本件は公開パッチの投稿から CVE 採番まで47日ある**（出典2。算出は本記録）—— **CVE 起点の運用では、その期間は台帳に現れない。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s18"><h3>出典</h3><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[6]</span> <span class=sm>catalogVersion 2026.12.16 CISA（Cybersecurity and Infrastructure Security Agency）</span> <a href="https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" target="_blank" rel="noreferrer noopener nofollow">Known Exploited Vulnerabilities Catalog（JSON フィード）</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**本記録の作成者が取得して突き合わせた。** **catalogVersion 2026.12.16・収載1,850件の時点で、 CVE-2026-145930 は収載されていない。** **実環境での悪用の報告が公表資料に無いことと整合するが、 実証コードが公開され既定構成で決定的に成立する以上、 「未収載＝急がなくてよい」とは読めない**（本記録の注記）。）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月16日 Juan Agustin Niccolini（oss-security メーリングリスト）</span> <a href="https://seclists.org/oss-sec/2026/q4/1214" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-145930 &quot;Dirty Wrap&quot;: Linux privilege escalation on every kernel from v4.20 (2018) to v7.4-rc6</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**本件の一次公表。** CVE-2026-145930（kernel.org の CNA 経由で採番）。 **kTLS の緩衝区処理における論理の誤りで、 読み取り権限しかないファイルのページキャッシュを一般利用者が書き換えられる。** **脆弱なコードは v4.20（2018年12月・コミット d829e9c4）で入り、 修正は v7.4-rc6（コミット 80a14190）。** **安定版の修正は 6.1.195・6.6.165・6.12.122・6.18.68・7.3.9（2026年12月14日）。** **後方移植により 4.20 より古い版（RHEL 8.10 の 4.18 系）も対象。** **緩和は `install tls /bin/false` ＋ `bonding` ごとの取り外し （`blacklist tls` では不十分）。** **発見者は Kyle Zeng、Eddy Tsalolikhin、Juan Agustin Niccolini、 修正は Niccolini、査読・取り込みは Willem de Bruijn。**）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月16日 Juan Agustin Niccolini</span> <a href="https://agus.red/DirtyWrap" target="_blank" rel="noreferrer noopener nofollow">Dirty Wrap (CVE-2026-145930) — 技術解説と実証コード</a> <span class="b kind">調査レポート</span><span class=sm>（**技術解説。** 本記録の技術記述の多くはここで裏を取った。 **欠陥の成立過程（`splice()` が貼ったページキャッシュへ、 `send()` の複製が環を回り込んで書き込む）、 決定的経路（`splice_to_socket()` を持つ版）と競合経路の区別、 既定構成のクラウドイメージ16版の試験結果（14版で root 取得。 RHEL 7.9・SLES 12 SP5 は影響なし。基準日 2026年12月12日）、 Ubuntu 22.04／24.04 における既定構成 Docker コンテナからの脱出と その条件（ホスト側で `tls` 読み込み済み）、 緩和策とその副作用（`bonding`・kTLS 利用アプリの停止）、 復旧（`echo 3 &gt; /proc/sys/vm/drop_caches`）、 および2026年10月30日から12月16日までの経緯を記載している。** **実証コードは同サイトおよび github.com/agusnicco/DirtyWrap で公開されている （本記録は実証コードの内容を記載しない）。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月17日 11:36 UTC iThome Security（台湾）</span> <a href="https://www.ithome.com.tw/news/181417" target="_blank" rel="noreferrer noopener nofollow">Linux核心存在近8年的權限提升漏洞Dirty Wrap，Docker容器恐遭突破</a> <span class="b kind">記事</span><span class=sm>（**本記録の起点となった記事。** CVSS 7.8、CVE-2026-145930、 2018年12月の Linux 4.20 で導入、12月6日に v7.4-rc6 で初めて修正、 12月14日に安定版（6.1.195・6.6.165・6.12.122・6.18.68・7.3.9）、 `/bin/su` の改ざんによる root 取得、メモリ上のみの改ざん、 Docker コンテナからホストへの突破、 Copy Fail・Dirty Frag と同型だが緩和策は相互に効かない点を伝えている。 **ディストリビューションを「7款」と数える点、 発見者を Niccolini 単独とする点は一次資料と数え方・記述が異なる** （discrepancies に記録）。）</span></li><li><span class=rid>[4]</span> <span class=sm>2026年12月16日 19:26 UTC The Hacker News</span> <a href="https://thehackernews.com/2026/12/new-linux-dirty-wrap-exploit-lets.html" target="_blank" rel="noreferrer noopener nofollow">New Linux &#x27;Dirty Wrap&#x27; Exploit Lets Unprivileged Users Gain Root Across Major Distributions</a> <span class="b kind">記事</span><span class=sm>（**英語圏の報道。** 収集時の本文は途中までしか取得できておらず （`content_source: fetch_failed`）、 **本記録の作成時の再取得も HTTP 403 で本文を確認できなかった** ——**取得できた範囲は、CVE 番号・kTLS であること・ 特定の条件下で Docker コンテナからホストへ抜けたという研究者の報告までである。** **本記録はこの記事に依拠した固有の記述を置いていない**（本記録の注記）。）</span></li><li><span class=rid>[5]</span> <span class=sm>2026年12月16日 23:40 UTC Habr（情報セキュリティHUB）</span> <a href="https://habr.com/ru/articles/1121022/" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-145930 (Dirty Wrap)</a> <span class="b kind">SNS投稿</span><span class=sm>（**ロシア語圏の短信。** 「カーネルの TLS モジュールの欠陥で、 メモリ上の `su` を書き換えられる」「ほぼすべてのディストリビューションが影響を受け、 SELinux も AppArmor も助けにならない」「4.20 より古いほぼすべてのカーネルが対象」 「AI による脆弱性探索のまたひとつの成果」と述べている。 **このうち「AI による発見」と「SELinux／AppArmor が効かない」は 一次資料で確認できていない**（discrepancies に記録）。 **また「4.20 より古いほぼすべてのカーネルが対象」は不正確で、 正しくは「4.20 以降、および脆弱なコードが後方移植された版」である**（出典1・2）。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s19"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月17日</span> <span class="b rev">新規作成</span> 新規作成。2026年12月17日の iThome Security の記事（出典3）を起点に、 **研究者の一次公表（oss-security メーリングリストでの公表・出典1）と 技術解説（出典2）を取得して裏を取った。** **一次資料でしか取れなかった要素が多い**—— 欠陥の成立過程（カーソル未検査と環の回り込み）、 決定的経路と競合経路の区別、 既定構成のクラウドイメージ16版の試験結果（14版で root 取得・RHEL 7.9 と SLES 12 SP5 は影響なし・基準日 2026年12月12日）、 コンテナ脱出の条件（ホスト側で `tls` 読み込み済み）、 緩和策が `bonding` ごとの取り外しを要する点とその副作用、 2026年10月30日から12月16日までの経緯は、いずれも出典1・2で確認した。 **報道との食い違いは3点を discrepancies に残した**—— ディストリビューションの数え方（7系統 vs 試験16版・root 取得14版）、 発見者の人数（Niccolini 単独 vs 3名）、 および Habr の「AI による発見」「SELinux／AppArmor が効かない」という 裏付けの無い記述。 **CVSS 7.8 は報道値であり kernel.org の CVE 記録で未確認のため、 origin: media_reported として記録し self_unverified に残した。** **CISA KEV は JSON フィードを取得して照合し、 catalogVersion 2026.12.16 の時点で未収載であることを確かめた**（出典6）。 **本記録が軸に置いたのは2点である**—— ①「コンテナの境界が防壁にならない」こと （マウントも追加権限も無い既定構成のコンテナから脱出している）、 ②「緩和策の副作用が可用性の構成（bonding による NIC 冗長化）を壊す」こと。 どちらも、更新を早める以外の逃げ道が乏しいという実務上の結論につながるため、 sections と lessons の双方に置いた。 **攻撃の再現手順（実証コードの構成）は書かない方針とし、 detail.summary に明記した。** japan_relevance は、国内の組織が当事者でも、 国内への波及が確認されたわけでもないため overseas-watch とする ——**ただし対象は Linux を使うあらゆる組織であり、 「関係が薄い」という意味ではない**（分類上の区分である）。 status は、各ディストリビューションの提供状況の確定、 悪用の観測、KEV 収載といった追加公表が見込まれるため updating とする。</li></ul></div></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-17 18:25 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
