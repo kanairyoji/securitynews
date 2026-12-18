@@ -1,0 +1,1043 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>GroupSession に認証後RCEとSQL注入 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1726</span>GroupSession に認証後RCEとSQL注入</h1>
+<header class="site-header">
+  <p class="subtitle">**日本トータルシステム株式会社は2026年12月17日、
+グループウェア「GroupSession」に2件の脆弱性があると公表した**
+（出典1・2）〈重要〉——
+**JPCERT/CC と IPA は同日 JVN#10589590 として公開した**（出典1）。
+**重いほうは CVE-2026-148246（安全でないリフレクション・CWE-470）で、
+CVSS v4.0 基本値 8.7／v3.0 基本値 8.8**（出典1）〈重要〉——
+**「細工したリクエストの送信により、サーバ上で任意のファイルが
+作成されたり、任意のコマンドが実行されたりする」**（出典1）。
+**もう1件は CVE-2026-137157（SQLインジェクション・CWE-89）で、
+CVSS v4.0 5.3／v3.0 6.3、データベース内の情報の取得・改ざんにつながる**
+（出典1）。
+**2件とも成立条件は「当該製品にログインしたユーザ」である**（出典1・2）
+——**攻撃元区分はネットワーク（AV:N）、必要な権限は低（PR:L）、
+利用者の関与は不要（UI:N）。**
+**グループウェアは全従業員がアカウントを持つ前提の製品であるため、
+PR:L は実質的に「社内の誰でも」、
+認証情報が漏れていれば「社外からでも」を意味する**（本記録の評価）〈重要〉。
+**対象は GroupSession 無料版 v5.7.5 より前、
+GroupSession ZION v5.7.5 より前、
+GroupSession byCloud v5.7.3 より前である**（出典1・2）。
+**このうち SaaS 版の byCloud は2026年10月22日に
+パッチ適用済みと明記されている**（出典1・2）〈重要〉——
+**自社で運用する版（無料版・ZION）の利用者に修正が知らされたのは
+12月17日で、その間56日ある**（算出は本記録）。
+**CVE-2026-137157 は GMO サイバーセキュリティ byイエラエ株式会社の
+上田 将嗣 氏が情報セキュリティ早期警戒パートナーシップに基づき
+IPA へ報告したもので、
+CVE-2026-148246 は開発者自身が
+「製品利用者への周知を目的に」JPCERT/CC へ報告したものである**
+（出典1）〈重要〉。
+**ベンダーの告知ページは、攻撃につながるおそれがあるとして
+対象機能と再現手順を公開していない**（出典2）——
+**CVE 番号も記載していない**〈齟齬1〉。
+**悪用の有無については、JVN もベンダーも何も述べていない**
+（出典1・2）〈齟齬3〉。</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">日本の組織が当事者</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月17日（JVN#10589590 およびベンダー告知ページの公開）</span>
+  <span>最終更新: 2026年12月18日</span>
+</div>
+
+<div class="lead"><p><strong>グループウェア GroupSession に、ログイン済みのユーザが任意のコマンドを実行できる脆弱性（CVE-2026-148246・CVSS v4.0 8.7）と、データベースを読み書きできる SQL インジェクション（CVE-2026-137157・同 5.3）が見つかった</strong>（出典1・2）。</p>
+<p><strong>本記録が要点に置くのは次の3点である。</strong></p>
+<ul>
+<li><strong>「ログイン済み」が防御にならない製品であること</strong>（本記録の評価）。<strong>2件とも AV:N／PR:L／UI:N で、必要なのは一般利用者のアカウント1つである。</strong> <strong>グループウェアは全従業員がアカウントを持つ前提の製品だから、PR:L は「社内の誰でも」と読むのが実務的に正しい。</strong> <strong>フィッシングや使い回しで認証情報が1つ漏れれば、社外からでも CVE-2026-148246 に到達できる。</strong></li>
+<li><strong>SaaS 版が2か月先に直っていたこと。</strong> <strong>byCloud は2026年10月22日にパッチ適用済みと明記されている一方、自社運用版の利用者に修正が知らされたのは12月17日である</strong>（出典1・2）——<strong>56日の差がある</strong>（算出は本記録）。<strong>調整済み公表の手順としては不自然ではないが、「同じ製品の SaaS 版が先に直る」構図は、オンプレ利用者が自分の露出期間を知る手がかりになる</strong>（本記録の評価）。</li>
+<li><strong>ベンダーの告知に CVE 番号が無いこと</strong>〈齟齬1〉。<strong>CVE 番号で資産や脆弱性情報を突き合わせている組織は、ベンダーの告知だけを見ていると自社の管理台帳に紐づけられない。</strong> <strong>CVE 番号は JVN 側にしかない。</strong></li>
+</ul></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s22" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>どの機能のどの入力が脆弱なのか——ベンダーが意図的に非開示としている</span><span class="b rsn">意図的に非開示</span><div class=sm>**ベンダーの告知ページは
+「対象機能や再現手順は攻撃につながるおそれがあるため
+公開していない」と明示している**（出典2）〈重要〉。
+**理由を説明したうえでの非開示であり、
+単なる記載漏れとは区別する**（本記録の評価）。
+
+**ただし利用者側には実務上の影響がある。**
+**「その機能を使っていないから影響を受けない」という
+自己判断ができず、また侵害の有無を事後に確認しようにも
+どのリクエストを探せばよいかが分からない**（本記録の評価）。
+**確認の手がかりは、特定のパラメータではなく
+「アプリケーションが生成した想定外のファイル」や
+「Web プロセスからの想定外のプロセス起動」といった
+結果側の痕跡に限られる。**
+</div></li><li><span class=ui>CVE-2026-137157 の届出時期と、修正までに要した期間</span><span class="b rsn">公表されていない</span><div class=sm>**JVN は報告者名を載せているが、届出の日付は書いていない**（出典1）。
+**分かっているのは SaaS 版が2026年10月22日に
+パッチ適用済みであることだけで、
+そこから逆算しても届出時期は定まらない**（出典1・2）。
+**「報告から公表まで何日かかったか」は算出できない。**
+</div></li><li><span class=ui>導入組織数と、脆弱なバージョンのまま稼働しているサーバ数</span><span class="b rsn">公表されていない</span><div class=sm>**GroupSession の導入実績も、
+無料版・ZION が何台稼働しているかも公表されていない**
+（出典1・2）。
+**自社運用のグループウェアは、
+インターネットに公開されているものと
+社内 LAN に閉じているものが混在するため、
+外部からの観測でも全体像は測れない**（本記録の評価）。
+**本記録は普及規模を推定していない。**
+</div></li><li><span class=ui>悪用の有無</span><span class="b rsn">公表されていない</span><div class=sm>**JVN もベンダーの告知も、悪用について何も述べていない**
+（出典1・2）〈齟齬3〉。
+**侵害指標（IoC）も示されていない。**
+**「悪用されていない」と書かれているのではなく、
+言及そのものが無いことに注意する**（本記録の評価）。
+**確認の手段は各組織のサーバ上のログと痕跡だけである。**
+</div></li><li><span class=ui>SaaS 版が先に直ってから公表までの56日間に、自社運用版の利用者へ個別の連絡があったか</span><span class="b rsn">公表されていない</span><div class=sm>**byCloud は2026年10月22日にパッチ適用済みとされる一方、
+無料版・ZION の利用者向けの告知は12月17日である**（出典1・2）。
+**その間に、保守契約のある ZION 利用者などへ
+個別に連絡が行われたかどうかは公表されていない**（本記録の評価）。
+**公開情報だけからは「56日間まったく知らされなかった」とも
+「個別には伝わっていた」とも断定できない。**
+**本記録はこの点を推定せず、
+56日は「公開の告知どうしの間隔」としてのみ扱う。**
+</div></li><li><span class=ui>修正版 v5.7.5 の公開日</span><span class="b rsn">公表されていない</span><div class=sm>**ベンダーの告知は「最新版へのアップデートを検討してください」と
+案内しているが、v5.7.5 がいつ公開されたかを書いていない**（出典2）。
+**告知と同日なのか、それ以前から配布されていたのかが分からない**
+（本記録の評価）——
+**同日でないなら、利用者は気づかないまま
+修正版を使わずにいた期間がさらにあることになる。**
+</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>日本トータルシステム株式会社</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>JPCERT/CC（一般社団法人 JPCERT コーディネーションセンター）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>独立行政法人情報処理推進機構（IPA）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>GMO サイバーセキュリティ byイエラエ株式会社（報告者: 上田 将嗣 氏）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>GroupSession 無料版・ZION を脆弱なバージョンで運用する組織</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">推定</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>今回公表された脆弱性の件数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>2<span class=fu>件</span></div><div class=fn>**CVE-2026-137157（CWE-89）と CVE-2026-148246（CWE-470）の2件**
+（出典1）。
+</div></div><div class=fig><div class=fh><span class=fl>CVE-2026-148246（安全でないリフレクション）の CVSS v4.0 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>8.7<span class=fu>スコア</span></div><div class=fn>**ベクタは CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:H/
+SC:N/SI:N/SA:N**（出典1）。
+**ネットワーク越し・低い権限・利用者の関与不要で、
+機密性・完全性・可用性のすべてに高い影響がある。**
+</div></div><div class=fig><div class=fh><span class=fl>CVE-2026-148246（安全でないリフレクション）の CVSS v3.0 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>8.8<span class=fu>スコア</span></div><div class=fn>**ベクタは CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H**（出典1）。
+**v4.0（8.7）とほぼ同じ値で、版による順位の入れ替わりは無い。**
+</div></div><div class=fig><div class=fh><span class=fl>CVE-2026-137157（SQLインジェクション）の CVSS v4.0 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>5.3<span class=fu>スコア</span></div><div class=fn>**ベクタは CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:L/VI:L/VA:L/
+SC:N/SI:N/SA:N**（出典1）。
+**影響が機密性・完全性・可用性ともに「低」とされている点が
+CVE-2026-148246 との差である。**
+</div></div><div class=fig><div class=fh><span class=fl>CVE-2026-137157（SQLインジェクション）の CVSS v3.0 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>6.3<span class=fu>スコア</span></div><div class=fn>**ベクタは CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:L**（出典1）。
+**v4.0（5.3）より 1.0 高く、
+多くの組織の基準では v3.0 で「中」、v4.0 で「中」に収まる**
+（本記録の評価）。
+</div></div><div class=fig><div class=fh><span class=fl>SaaS 版のパッチ適用から脆弱性公表までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>56<span class=fu>日</span></div><div class=fn>**2026年10月22日（byCloud のパッチ適用）から
+2026年12月17日（JVN 公開・ベンダー告知）まで56日**
+（算出は本記録の作成者による。出典1・2）。
+**この日数は、自社運用版（無料版・ZION）の利用者が
+修正の存在を知らないまま稼働していた期間の下限にあたる**
+（本記録の評価）——
+**実際の露出はこれより前、脆弱性の作り込みの時点から続いている。**
+**ベンダーも JVN も、この差について説明していない**〈齟齬2〉。
+</div></div><div class=fig><div class=fh><span class=fl>影響を受ける製品の版（エディション）の数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>3<span class=fu>版</span></div><div class=fn>**GroupSession 無料版・GroupSession ZION・GroupSession byCloud の3つ**
+（出典1・2）。
+**このうち byCloud は2026年10月22日に対応済み。**
+**残る2つは利用組織側での更新が必要である。**
+</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**公表されているのは2件の CWE 分類・CVSS ベクタ・
+想定される影響・対策までである**（出典1・2）。
+**ベンダーは対象機能と再現手順を意図的に非開示としているため**
+（出典2）〈未確定1〉、
+**以下の各段階は「CVSS ベクタと想定影響から読み取れる成立条件」を
+整理したものである**（本記録の評価）。
+
+**2件に共通する前提は「当該製品にログインしたユーザ」であること**
+（出典1）。
+**AV:N（ネットワーク）／PR:L（低い権限）／UI:N（利用者の関与不要）で、
+必要なのは一般利用者のアカウント1つである。**
+</p><ol class=chain><li><div class=stg><span class="b stage">1. 認証情報アクセス</span><span class="b conf">推定</span><span class=srcs>[1]</span></div><div>**攻撃者は GroupSession の利用者アカウントを1つ得る必要がある**
+（出典1 の CVSS ベクタ PR:L）。
+**これは脆弱性ではなく前提条件である。**
+
+**グループウェアという製品の性質上、
+この前提は組織内部からは最初から満たされている**
+（本記録の評価）〈重要〉——
+**全従業員・派遣・委託先の担当者がアカウントを持つのが通常だからである。**
+**外部からの攻撃者にとっては、
+フィッシング、認証情報の使い回し、
+インフォスティーラーのログからの窃取が経路になる。**
+**本件の CVSS が PR:L で止まっているのは
+「権限が要る」からだが、
+グループウェアでは PR:L の壁は薄い**（本記録の評価）。
+</div><div class=fn>根拠: JVN#10589590 の CVSS ベクタ（PR:L）および想定影響の「当該製品にログインしたユーザによって」の記述</div></li><li><div class=stg><span class="b stage">2. 実行</span><span class="b conf">disclosed</span><span class=srcs>[1] [2]</span></div><div>**CVE-2026-148246（安全でないリフレクション・CWE-470）**
+（出典1）〈重要〉——
+**「細工したリクエストの送信により、サーバ上で任意のファイルが
+作成されたり、任意のコマンドが実行されたりする」**（出典1 の想定影響）。
+**CVSS v4.0 8.7／v3.0 8.8。**
+
+**リフレクションは、実行時にクラス名やメソッド名を
+文字列から解決してコードを呼び出す仕組みである**（本記録の説明）。
+**外部からの入力がその文字列に届くと、
+開発者が意図しないコードが呼び出される。**
+**「任意のファイルが作成される」という影響が併記されていることから、
+Web サーバの公開領域にファイルを置く経路——
+いわゆる Web シェルの設置——が成立しうると読める**
+（本記録の推定。公表資料にその記述は無い）。
+
+**どの機能のどの入力が該当するかは非開示である**（出典2）〈未確定1〉。
+</div><div class=fn>根拠: JVN#10589590（CWE-470・CVSS v4.0 8.7／v3.0 8.8）および想定される影響の記述</div></li><li><div class=stg><span class="b stage">3. 収集</span><span class="b conf">disclosed</span><span class=srcs>[1]</span></div><div>**CVE-2026-137157（SQLインジェクション・CWE-89）**（出典1）——
+**「データベース内の情報が取得されたり改ざんされたりする」**
+（出典1 の想定影響）。
+**CVSS v4.0 5.3／v3.0 6.3で、
+影響は機密性・完全性・可用性ともに「低」とされている。**
+
+**スコアは控えめだが、
+グループウェアのデータベースに何が入っているかを
+考えると評価は変わる**（本記録の評価）——
+**スケジュール、社内掲示、稟議、
+宛先を含むメッセージ、組織図、従業員の連絡先。**
+**「低」は1回の攻撃で取得・改ざんできる範囲の評価であって、
+データの機微さの評価ではない。**
+
+**どのテーブル・どの画面が対象かは非開示である**〈未確定1〉。
+</div><div class=fn>根拠: JVN#10589590（CWE-89・CVSS v4.0 5.3／v3.0 6.3）および想定される影響の記述</div></li><li><div class=stg><span class="b stage">4. 影響（暗号化・破壊・改ざん）</span><span class="b conf">disclosed</span><span class=srcs>[1]</span></div><div>**公表されている影響は2つである**（出典1）。
+**①データベース内の情報の取得・改ざん（CVE-2026-137157）、
+②サーバ上での任意のファイル作成・任意のコマンド実行
+（CVE-2026-148246）。**
+
+**②が成立した場合、
+影響はグループウェアのデータにとどまらず
+サーバそのものの掌握に及ぶ**（本記録の評価）——
+**グループウェアは社内ネットワークの中枢に置かれ、
+ディレクトリサービスやファイルサーバと
+連携していることがあるため、
+横展開の起点になりうる。**
+**ただしこれは公表資料に書かれていない一般論である。**
+</div><div class=fn>根拠: JVN#10589590 の想定される影響の記述</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**対象機能と再現手順を公開しないことを選び、
+その理由（攻撃につながるおそれ）を告知に明記した**（出典2）。
+</div><div class=fn><b>トレードオフ:</b> **捨てたのは、利用者が自己判断する材料である**（本記録の評価）。
+**「その機能を使っていないから影響を受けない」という
+切り分けができず、
+侵害の有無を事後に確認する際にも
+探すべきリクエストの形が分からない。**
+**得たのは、公表から更新までの期間に
+攻撃手法が出回る速度を下げられることである。**
+</div></li><li><div class=ui>**自社サイトのセキュリティ告知ページで公表し、
+JVN と同日に出した**（出典1・2）。
+**CVE 番号は記載せず、
+問い合わせ窓口（GroupSession サポート）を案内した**（出典2）。
+</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **同日公表はそろえられており、
+JVN を見た利用者がベンダーの記載もすぐ確認できる**
+（本記録の評価）。
+**一方、CVE 番号を書かなかったことで、
+脆弱性管理ツールや資産台帳と CVE で突き合わせている組織は
+ベンダー告知だけでは紐づけられない**〈齟齬1〉。
+**番号は JVN 側にしかない。**
+</div></li><li><div class=ui>**SaaS 版（byCloud）には2026年10月22日にパッチを適用し、
+公表は2026年12月17日に行った**（出典1・2）。
+</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **自社が運用する SaaS を先に直すことは、
+その利用者の露出を最短で終わらせる**（本記録の評価）。
+**捨てた（少なくとも後回しにした）のは、
+自社運用版（無料版・ZION）の利用者が
+修正の存在を知る時機である。**
+**公開の告知どうしの間隔は56日ある**（算出は本記録）。
+**ただし、その間に保守契約者へ個別の連絡があったかは
+公表されていないため、
+「56日間まったく知らされなかった」とは断定できない**〈未確定5〉。
+</div></li></ul></div>
+<section id="s6"><h2>「ログイン済みのユーザ」が条件でも、グループウェアではそれが全社員を意味する<span class="b slot">原因・手口</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>2件の脆弱性は、いずれも「当該製品にログインしたユーザによって」成立する</strong>（出典1）。<strong>CVSS ベクタは2件ともAV:N（ネットワーク）／AC:L（容易）／PR:L（低い権限）／UI:N（利用者の関与不要）である</strong>（出典1）。</p>
+<p><strong>本記録が最初に置きたいのは、この PR:L の読み方である</strong>（本記録の評価）〈重要〉。</p>
+<p><strong>グループウェアは、全従業員がアカウントを持つことを前提に導入される製品である。</strong> <strong>派遣社員、委託先の常駐者、場合によっては退職手続き中の元社員も含まれる。</strong> <strong>つまり「低い権限が必要」という条件は、組織の内部から見れば最初から満たされている。</strong></p>
+<p><strong>外部の攻撃者にとっても壁は薄い</strong>（本記録の評価）。<strong>必要なのはアカウント1つであり、フィッシング、パスワードの使い回し、インフォスティーラーのログからの窃取で得られる。</strong> <strong>そして攻撃元区分は AV:N であるから、サーバをインターネットに公開していればそのまま到達できる。</strong></p>
+<p><strong>その先にあるのが CVE-2026-148246（安全でないリフレクション）で、CVSS v4.0 8.7／v3.0 8.8、「サーバ上で任意のファイルが作成されたり、任意のコマンドが実行されたりする」</strong>（出典1）。<strong>アカウント1つから、サーバでのコマンド実行まで到達する。</strong></p>
+<p><strong>したがって本記録は、本件を「認証後の脆弱性だから優先度は中程度」と扱うべきではないと考える。</strong> <strong>判断材料にすべきなのは、①サーバを社外に公開しているか、②ログインに多要素認証を要しているか、③不要アカウントが残っていないか、の3点である。</strong></p></section>
+<section id="s7"><h2>SaaS 版は2か月前に直っていた——自社運用の利用者が知ったのは12月17日<span class="b slot">評価・解釈</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>JVN の対象製品欄には、ひとつ目立つ記載がある</strong>（出典1）〈重要〉—— <strong>「GroupSession byCloud v5.7.3より前のバージョン（2026年10月22日にパッチ適用済み）」。</strong> <strong>ベンダーの告知も、byCloud は同日のメンテナンスで対応済みとしている</strong>（出典2）。</p>
+<p><strong>一方、無料版と ZION の利用者がこの脆弱性を知ったのは2026年12月17日である。</strong> <strong>公開の告知どうしの間隔は56日ある</strong>（算出は本記録）。</p>
+<p><strong>本記録はこれをベンダーの落ち度としては扱わない</strong>（本記録の評価）。<strong>自社が運用する SaaS を先に直すのは、その利用者の露出を最短で終わらせる判断であり、調整済み公表では、修正版の準備・検証・配布の都合で公表日が後ろにずれるのも通常である。</strong> <strong>評価に要る材料——CVE-2026-137157 の届出時期、v5.7.5 がいつ完成したか、保守契約者への個別連絡があったか——はいずれも公表されていない</strong>〈未確定2・5・6〉。<strong>だから本記録は、この判断を「評価できる材料がない」として扱っている。</strong></p>
+<p><strong>記録として残す意味は別のところにある。</strong> <strong>自社運用版を使う組織にとって、この日付は「自分がいつから知らずに使っていたか」の手がかりになる</strong>（本記録の評価）〈重要〉。<strong>10月22日の時点で修正が存在していたのなら、そこから12月17日までの間、自社のサーバは脆弱なまま、しかも「直すべきと知らないまま」稼働していたことになる。</strong> <strong>実際の露出はもっと前——脆弱性が作り込まれた時点——から続いているが、「修正が存在したのに適用できなかった期間」の下限は56日である。</strong></p>
+<p><strong>この構図は GroupSession 固有のものではない</strong>（本記録の評価）。<strong>同じ製品を SaaS とオンプレの両方で提供するベンダーは多く、修正の適用順はほぼ必ず SaaS が先になる。</strong> <strong>導入時に確認すべきなのは、「オンプレ利用者へいつどう知らせるか」の運用である。</strong></p></section>
+<section id="s8"><h2>重いほうの脆弱性は開発者自身が JPCERT/CC へ報告していた<span class="b slot">組織の対応</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>JVN は2件の報告経路を分けて記載している</strong>（出典1）〈重要〉。</p>
+<ul>
+<li><strong>CVE-2026-137157（SQLインジェクション）</strong>—— <strong>「情報セキュリティ早期警戒パートナーシップに基づき下記の方が IPA に報告し、JPCERT/CC が開発者との調整を行いました。報告者：GMOサイバーセキュリティ byイエラエ株式会社 上田 将嗣 氏」</strong></li>
+<li><strong>CVE-2026-148246（安全でないリフレクション）</strong>—— <strong>「製品利用者への周知を目的に、開発者が JPCERT/CC に報告し、JPCERT/CC が開発者との調整を行いました」</strong></li>
+</ul>
+<p><strong>本記録はこの2つ目を評価する</strong>（本記録の評価）。</p>
+<p><strong>外部から届出があった脆弱性は、パートナーシップの枠組みで公表まで進む。</strong> <strong>しかし開発者が自分で見つけた（あるいは把握した）脆弱性は、黙って次のリリースで直すこともできる。</strong> <strong>実際、それは広く行われている——同じ国内ベンダーのヤマハの件（INC-2026-0798）では、修正版が公表の119日前から「機能追加版」として配布されていたことが後から分かっている。</strong></p>
+<p><strong>本件で開発者は、番号を振って周知する経路を選んだ。</strong> <strong>しかも、そちらが重いほうの脆弱性である</strong> ——<strong>CVSS v4.0 8.7、任意のコマンド実行。</strong> <strong>自社に不利な情報を自分から出した判断として記録に残す。</strong></p>
+<p><strong>あわせて、ベンダーの告知には「対象機能や再現手順は攻撃につながるおそれがあるため公開していない」と理由が明示されている</strong>（出典2）。<strong>非開示そのものは珍しくないが、理由を書いているため、記載漏れと区別できる</strong>（本記録の評価）。</p>
+<p><strong>ただし、この2つの判断は利用者側に副作用を残す。</strong> <strong>非開示のため、「その機能を使っていないから影響を受けない」という自己判断ができず、侵害の有無を確認しようにも探すべきリクエストの形が分からない</strong>〈未確定1〉。<strong>本記録はこの点を次節で扱う。</strong></p></section>
+<section id="s9"><h2>探すべきリクエストが分からない以上、見るのは「結果」のほうになる<span class="b slot">未確定事項</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>ベンダーは対象機能と再現手順を公開していない</strong>（出典2）〈未確定1〉。<strong>JVN も CWE 分類と想定される影響までである</strong>（出典1）。<strong>悪用についてはどちらも一言も述べておらず、侵害指標（IoC）も無い</strong>（出典1・2）〈齟齬3〉。</p>
+<p><strong>したがって、本件では「特定のリクエストを探す」形の事後確認ができない</strong>（本記録の評価）。<strong>WAF のシグネチャも作れないし、アクセスログを grep する対象も決まらない。</strong></p>
+<p><strong>見るべきは結果の側である</strong>（本記録の評価）。<strong>公表された影響から逆算すると、次の4つになる。</strong></p>
+<ul>
+<li><strong>公開ディレクトリに現れた見覚えのないファイル</strong>—— <strong>CVE-2026-148246 の影響に「サーバ上で任意のファイルが作成される」が含まれる</strong>（出典1）。<strong>書き込める場所が公開領域なら Web シェルが置ける（これは本記録の推定で、公表資料にその記述は無い）</strong>〈齟齬5〉。<strong>ファイル完全性監視（FIM）があれば拾える。</strong></li>
+<li><strong>Web プロセスを親とする想定外の子プロセスの起動</strong>—— <strong>「任意のコマンドが実行される」の直接の痕跡</strong>（出典1）。<strong>EDR のプロセスツリーで見る。</strong></li>
+<li><strong>データベースへの想定外のクエリ</strong>—— <strong>CVE-2026-137157 の痕跡</strong>（出典1）。<strong>DB の監査ログを取っていなければ確認できない。</strong></li>
+<li><strong>サーバからの外向き通信</strong>—— <strong>侵害後の動きを捉える最後の網。</strong></li>
+</ul>
+<p><strong>ここで問題になるのが、これらのログがそもそも取得されているかである</strong>（本記録の評価）。<strong>GroupSession 無料版は無償で配布されており、小規模組織での導入が想定される—— EDR も FIM も DB 監査ログも無い環境が相応にあると見込まれる（これは本記録の推定で、導入規模の統計は公表されていない）</strong>〈未確定3〉。</p>
+<p><strong>その場合の答えは単純である。</strong> <strong>「侵害の有無は確認できない」ことを先に確定させ、そのうえで更新と権限の見直しを進める。</strong> <strong>確認できないことを曖昧にしたまま「問題なし」と報告しないことが、本件でいちばん大事な作法である</strong>（本記録の評価）。</p></section>
+<section id="s10"><h2>更新は1回で済むが、停止枠と暫定策はセットで決める<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>対策は明快である</strong>（出典1・2）—— <strong>無料版・ZION を v5.7.5 以降へ更新する。</strong> <strong>2件とも同じ版で直るため、作業は1回で済む。</strong> <strong>byCloud 利用者は2026年10月22日に対応済みで、利用者側の作業は不要である。</strong> <strong>回避策は示されていない</strong>（出典1）。</p>
+<p><strong>実務の難所は、更新そのものではなく停止枠である</strong>（本記録の評価）。<strong>グループウェアは全従業員が日中使う業務基盤であり、自社運用版では更新作業・動作確認・切り戻し手順を各組織が自前で用意する必要がある。</strong> <strong>メール・勤怠・ファイルサーバとの連携やカスタマイズがある環境では、更新後の疎通確認も要る。</strong></p>
+<p><strong>したがって、更新までの間の暫定策をセットで決める。</strong> <strong>以下はベンダーが示したものではなく、2件の成立条件（AV:N・PR:L）から本記録が導いた一般策である。</strong></p>
+<ul>
+<li><strong>社外からのアクセスを送信元 IP・VPN・端末証明書で絞る</strong>—— <strong>副作用として、在宅勤務や外出先からの予定確認ができなくなる。</strong></li>
+<li><strong>ログインに多要素認証を要求する</strong> <strong>（製品が対応していなければ前段に IdP やリバースプロキシを置く）</strong>—— <strong>副作用として、全利用者の登録作業と、端末を持たない利用者への代替手段が要る。</strong></li>
+<li><strong>退職者・異動者・委託終了者のアカウントを棚卸しして無効化する</strong>—— <strong>PR:L の母数そのものを減らす。副作用は小さい。</strong></li>
+<li><strong>アプリケーション実行ユーザと DB アカウントの権限を最小化する</strong>—— <strong>脆弱性は塞がらないが、成立後の被害範囲を狭める。</strong> <strong>絞りすぎると機能が動かなくなるため検証環境での確認が要る。</strong></li>
+</ul>
+<p><strong>優先順位をつけるなら、サーバを社外に公開している組織は到達性の制限を先に、社内に閉じている組織はアカウントの棚卸しを先に行う</strong>（本記録の評価）。<strong>社内に閉じていても、PR:L の母数は全従業員なので安全ではない。</strong></p></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>affected_product</th><td>**日本トータルシステム株式会社のグループウェア「GroupSession」**
+（出典1・2）。
+**3つの版があり、対象バージョンは次のとおり**——
+
+| 版 | 対象バージョン | 対応 |
+|---|---|---|
+| GroupSession 無料版 | v5.7.5 より前 | v5.7.5 以降へ更新（利用者側で実施） |
+| GroupSession ZION | v5.7.5 より前 | v5.7.5 以降へ更新（利用者側で実施） |
+| GroupSession byCloud | v5.7.3 より前 | **2026年10月22日にパッチ適用済み** |
+
+**無料版と ZION は利用組織が自社で運用する版であり、
+更新は各組織が行う**（出典2）。
+</td></tr><tr><th>vulnerabilities</th><td>**CVE-2026-148246 — 安全でないリフレクション（CWE-470）**（出典1）〈重要〉
+- **想定される影響**: 当該製品にログインしたユーザが細工したリクエストを
+  送信することで、サーバ上で任意のファイルが作成されたり、
+  任意のコマンドが実行されたりする
+- **CVSS v4.0**: 8.7（AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N）
+- **CVSS v3.0**: 8.8（AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H）
+- **報告経路**: 製品利用者への周知を目的に、**開発者が JPCERT/CC に報告**し、
+  JPCERT/CC が開発者との調整を行った
+
+**CVE-2026-137157 — SQLインジェクション（CWE-89）**（出典1）
+- **想定される影響**: 当該製品にログインしたユーザによって、
+  データベース内の情報が取得されたり改ざんされたりする
+- **CVSS v4.0**: 5.3（AV:N/AC:L/AT:N/PR:L/UI:N/VC:L/VI:L/VA:L/SC:N/SI:N/SA:N）
+- **CVSS v3.0**: 6.3（AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:L）
+- **報告経路**: 情報セキュリティ早期警戒パートナーシップに基づき、
+  GMO サイバーセキュリティ byイエラエ株式会社の上田 将嗣 氏が IPA へ報告
+
+**2件に共通する前提**: いずれも「当該製品にログインしたユーザ」が
+成立条件であり、未認証では成立しない（出典1）。
+</td></tr><tr><th>fix</th><td>**無料版・ZION は v5.7.5 以降へのバージョンアップ**（出典1・2）。
+**byCloud は2026年10月22日のメンテナンスで対応済みのため、
+利用者側の作業は不要**（出典2）。
+
+**v5.7.5 がいつ公開されたかは告知に書かれていない**〈未確定6〉。
+</td></tr><tr><th>workaround</th><td>**回避策は示されていない**（出典1・2）。
+**JVN の対策欄は「開発者が提供する情報をもとに、
+最新版へアップデートしてください」のみである**（出典1）。
+
+**本記録として付け加えるなら、
+更新までの間に取りうるのは到達性と権限の制限である**（本記録の評価）——
+**①社外からのアクセスを送信元 IP・VPN・端末証明書で絞る、
+②多要素認証を要求してアカウント1つの窃取では到達させない、
+③アプリケーション実行ユーザの権限と
+DB アカウントの権限を絞って被害範囲を狭める。**
+**いずれもベンダーが示したものではなく、
+2件の成立条件（PR:L・AV:N）から導いた一般策である。**
+</td></tr><tr><th>exploitation</th><td><b>状況:</b> 公表されていない　<b>時点:</b> 2026年12月18日　<b>補足:</b> **JVN もベンダーの告知も悪用について何も述べていない**
+（出典1・2）〈齟齬3〉。
+**侵害指標（IoC）も示されていない。**
+**「悪用は確認されていない」と書かれているのではなく、
+言及そのものが無い**（本記録の評価）。
+</td></tr><tr><th>ログの有無</th><td>**ログについて公表資料は何も述べていない**（出典1・2）。
+**本件で事後確認を難しくしているのは、
+ベンダーが対象機能と再現手順を非開示としていることである**
+（出典2）〈未確定1〉——
+**特定のリクエストを探す検知が作れない。**
+
+**したがって見るべきは結果側の痕跡になる**（本記録の評価）——
+**①公開ディレクトリに現れた見覚えのないファイル、
+②Web プロセスを親とする想定外のプロセス起動、
+③データベースへの想定外のクエリ（DB 監査ログを取っている場合）、
+④グループウェアのサーバからの外向き通信。**
+**無料版は小規模組織での導入が想定されるため、
+これらのログが未取得の環境が多いと見込まれる（本記録の推定）。**
+</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> GroupSession 無料版・ZION を v5.7.5 以降へ更新する　<b>副作用:</b> **グループウェアは全従業員が日中使う業務基盤であるため、
+更新のための停止枠を取りにくい**（本記録の評価）。
+**自社運用のため、更新作業・動作確認・切り戻し手順を
+各組織が自前で用意する必要がある。**
+**カスタマイズや外部連携（メール・勤怠・ファイルサーバ）を
+行っている場合は、更新後の疎通確認が要る。**
+　<b>出典:</b> 1、2</div><div class=sub><b>数え方:</b> 社外からのアクセスを送信元 IP・VPN・端末証明書で制限する　<b>副作用:</b> **在宅勤務・外出先からの利用ができなくなる**（本記録の評価）。
+**グループウェアは外出先からの予定確認に使われることが多く、
+業務影響が出やすい。**
+**ベンダーが示した対策ではなく、
+成立条件（AV:N）から導いた一般策である。**
+　<b>出典:</b> 1</div><div class=sub><b>数え方:</b> ログインに多要素認証を要求する（または IdP に寄せて条件付きアクセスを掛ける）　<b>副作用:</b> **利用者全員の登録作業と、
+端末を持たない利用者への代替手段の用意が要る**（本記録の評価）。
+**製品が多要素認証に対応していない場合は、
+前段にリバースプロキシや IdP を置く構成変更が必要になる。**
+**これもベンダーが示した対策ではない。**
+　<b>出典:</b> 1</div><div class=sub><b>数え方:</b> アプリケーション実行ユーザと DB アカウントの権限を最小化する　<b>副作用:</b> **権限を絞りすぎると製品の一部機能が動作しなくなるため、
+検証環境での確認が要る**（本記録の評価）。
+**脆弱性そのものは塞がらず、
+成立した場合の被害範囲を狭めるだけである。**
+　<b>出典:</b> 1</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">公表されていない（CVE-2026-137157 の届出）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**GMO サイバーセキュリティ byイエラエ株式会社の上田 将嗣 氏が、
+情報セキュリティ早期警戒パートナーシップに基づき
+CVE-2026-137157（SQLインジェクション）を IPA へ報告した**（出典1）。
+**報告の時期は公表されていない**〈未確定2〉——
+**本記録は日付を推定していない。**
+</td></tr><tr><td class="sm nowrap tw">2026年10月22日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**SaaS 版「GroupSession byCloud」にパッチが適用された**
+（出典1・2）〈重要〉。
+**JVN の対象製品欄に
+「GroupSession byCloud v5.7.3より前のバージョン
+（2026年10月22日にパッチ適用済み）」と明記されている**（出典1）。
+**ベンダーの告知も、byCloud は同日のメンテナンスで
+対応済みとしている**（出典2）。
+</td></tr><tr><td class="sm nowrap tw">2026年12月17日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**JPCERT/CC・IPA が JVN#10589590
+「GroupSessionにおける複数の脆弱性」を公開した**（出典1）。
+**CVE-2026-137157（CWE-89・CVSS v4.0 5.3／v3.0 6.3）と
+CVE-2026-148246（CWE-470・同 8.7／8.8）、
+対象バージョン、想定される影響、
+対策（最新版へのアップデート）、
+および2件それぞれの報告経路が示された。**
+</td></tr><tr><td class="sm nowrap tw">2026年12月17日</td><td class=nowrap><span class="b kind">公表</span></td><td>**日本トータルシステム株式会社が自社サイトで
+セキュリティ告知を公開した**（出典2）。
+**対象バージョン（無料版・ZION は v5.7.5 より前、
+byCloud は v5.7.3 より前で10月22日に適用済み）、
+2件の脆弱性の内容、最新版へのバージョンアップの案内、
+および「対象機能や再現手順は攻撃につながるおそれがあるため
+公開していない」旨が記載されている。**
+**CVE 番号は記載されていない**〈齟齬1〉。
+</td></tr><tr><td class="sm nowrap tw">2026年12月18日（本記録の作成者による確認）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の作成者が JVN#10589590 と
+ベンダーの告知ページを取得して突き合わせた**（出典1・2）。
+**確認したのは、①ベンダー告知に CVE 番号が無いこと**〈齟齬1〉、
+**②byCloud のパッチ適用（10月22日）から公表（12月17日）まで
+56日あること**（算出は本記録）、
+**③悪用に関する記述がどちらにも無いこと**〈齟齬3〉、
+**④ベンダーが対象機能と再現手順を意図的に非開示としていること**
+〈未確定1〉である。
+</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>6</span></div><ul><li><span class="b dk">一次資料が沈黙している</span><span class=ui>ベンダーの告知ページに CVE 番号が記載されていない</span><div class=sm>**JVN#10589590 は CVE-2026-137157 と CVE-2026-148246 の
+2件を明示している**（出典1）。
+**一方、日本トータルシステムの告知ページには
+CVE 番号の記載が無い**（出典2。本記録の作成者が取得して確認）。
+
+**実務上の影響は、CVE 番号で資産台帳や脆弱性管理ツールと
+突き合わせている組織が、
+ベンダー告知だけでは紐づけられないことである**（本記録の評価）。
+**同じ国内ベンダーの例として、
+ヤマハの NWR100 の件（INC-2026-0798）でも
+告知の初報に CVE 番号が無く、翌日に追記された。**
+**個別の手落ちというより、
+国内ベンダーの告知の作り方として繰り返し見られる形である。**
+</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>SaaS 版のパッチ適用から公表まで56日あることを、ベンダーも JVN も説明していない</span><div class=sm>**JVN の対象製品欄は
+「GroupSession byCloud v5.7.3より前のバージョン
+（2026年10月22日にパッチ適用済み）」と記載している**（出典1）。
+**ベンダーの告知も byCloud は同日のメンテナンスで
+対応済みとしている**（出典2）。
+**公表日は2026年12月17日であるから、
+公開の告知どうしで56日の差がある**（算出は本記録）。
+
+**どちらの資料も、この差について触れていない**——
+**自社運用版（無料版・ZION）の利用者に
+その間どう対応したのか（個別連絡の有無）も書かれていない**
+〈未確定5〉。
+
+**本記録はこれを不当な遅れとは断定しない**（本記録の評価）——
+**修正版の準備・検証・配布の都合で公表が後ろにずれるのは
+調整済み公表では通常であり、
+評価に要る材料（届出時期・v5.7.5 の完成時期）が
+いずれも公表されていない。**
+**記録として残すのは、
+「SaaS 版が先に直っていた」事実が明記されていること、
+そしてそれが自社運用版の利用者にとって
+露出期間を知る手がかりになることである。**
+</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>悪用の有無について、JVN もベンダーも一言も述べていない</span><div class=sm>**両者とも「悪用が確認されている」とも
+「確認されていない」とも書いていない**（出典1・2）。
+**侵害指標（IoC）も示されていない。**
+**さらにベンダーが対象機能と再現手順を
+非開示としているため**（出典2）〈未確定1〉、
+**利用者側で「悪用の痕跡を探す」ための手がかりも
+公表資料からは得られない**（本記録の評価）。
+**確認は結果側の痕跡（想定外のファイル・プロセス・通信）に頼るしかない。**
+</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>修正版 v5.7.5 の公開日が告知に書かれていない</span><div class=sm>**ベンダーの告知は「最新版へのアップデートを検討してください」と
+案内するだけで、v5.7.5 がいつ公開されたかを書いていない**（出典2）。
+**JVN も同様である**（出典1）。
+**告知と同日に公開されたのか、
+それ以前から配布されていたのかが分からない**（本記録の評価）——
+**同日でないなら、利用者が気づかないまま
+修正版を使わずにいた期間がさらにあることになる。**
+**本記録はダウンロードページの改訂履歴を確認していないため、
+推定していない。**
+</div></li><li><span class="b dk">本記録による推定</span><span class=ui>CVE-2026-148246 の「任意のファイル作成」から Web シェルの設置を読み取ったのは本記録である</span><div class=sm>**JVN の想定影響は
+「サーバ上で任意のファイルが作成されたり、
+任意のコマンドが実行されたりする」までである**（出典1）。
+**本記録は、これが公開ディレクトリへの書き込みを含むなら
+Web シェルの設置が成立しうると読み、
+検知と対策の観点をそこから導いた**（本記録の推定）。
+**公表資料にその記述は無く、
+書き込める場所が公開領域かどうかも公表されていない。**
+**実装を確認していないため、断定していない。**
+</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>本記録は脆弱性の存在も再現性も自前で検証していない</span><div class=sm>**本記録は JVN#10589590 とベンダーの告知ページを取得して
+内容を突き合わせただけで、
+実機での再現も、バージョン間の差分解析も行っていない**
+（出典1・2）。
+**「グループウェアでは PR:L が実質的に
+『社内の誰でも』を意味する」という読み替えも、
+製品の性質に基づく本記録の評価であり、
+ベンダーや JVN が述べたものではない。**
+**DB 監査ログの未設定が多いという見込みも推定である。**
+</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>アカウント1つで届く2つの穴と、SaaS 版だけが56日先に直っていた経路</div><div class=svgwrap><svg viewBox="0 0 182 834" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,41.0 C91.0,41.0 91.0,112.0 16,112.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,112.0 C91.0,112.0 91.0,254.0 16,254.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,183.0 C91.0,183.0 91.0,254.0 16,254.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,254.0 C91.0,254.0 91.0,410.0 16,410.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,254.0 C91.0,254.0 91.0,488.0 16,488.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,410.0 C91.0,410.0 91.0,644.0 16,644.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,488.0 C91.0,488.0 91.0,566.0 16,566.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,715.0 C91.0,715.0 91.0,410.0 16,410.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,715.0 C91.0,715.0 91.0,488.0 16,488.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,332.0 C91.0,332.0 91.0,715.0 16,715.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,786.0 C91.0,786.0 91.0,254.0 16,254.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（悪用は公表されて</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">いない）</text><rect x="16" y="80.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="102.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">利用者アカウント1つ（フ</text><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ィッシング・使い回し・窃</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">取ログ）</text><rect x="16" y="158.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="180.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">社内の一般利用者・派遣・</text><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">委託先の担当者</text><rect x="16" y="222.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="244.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GroupSession</text><text x="91.0" y="258.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（無料版／ZION：自社</text><text x="91.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">運用）</text><rect x="16" y="300.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="322.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GroupSession</text><text x="91.0" y="336.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> byCloud（Saa</text><text x="91.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">S：2026年10月2…</text><rect x="16" y="378.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="400.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CVE-2026-148</text><text x="91.0" y="414.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">246 安全でないリフレ</text><text x="91.0" y="428.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">クション（CWE-47…</text><rect x="16" y="456.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="478.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CVE-2026-137</text><text x="91.0" y="492.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">157 SQLインジェク</text><text x="91.0" y="506.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ション（CWE-89・…</text><rect x="16" y="534.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="556.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">データベース（スケジュー</text><text x="91.0" y="570.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ル・掲示・稟議・メッセー</text><text x="91.0" y="584.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ジ・組織図）</text><rect x="16" y="612.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="634.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">サーバ上での任意のファイ</text><text x="91.0" y="648.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ル作成・任意のコマンド実</text><text x="91.0" y="662.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">行</text><rect x="16" y="690.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="712.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正版 v5.7.5（公</text><text x="91.0" y="726.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">開日は告知に無い）</text><rect x="16" y="754.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="91.0" y="776.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">JVN#10589590</text><text x="91.0" y="790.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">・ベンダー告知（2026</text><text x="91.0" y="804.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">年12月17日・CVE…</text></svg></div><div class=fn>2件とも成立条件は「当該製品にログインしたユーザ」で、 攻撃元区分はネットワーク（AV:N）・必要な権限は低（PR:L）・ 利用者の関与は不要（UI:N）。グループウェアは全従業員がアカウントを 持つ前提の製品なので、必要なのは一般利用者のアカウント1つである （この読み替えは本記録の評価）。重いほうの CVE-2026-148246 は サーバ上での任意のファイル作成・任意のコマンド実行につながり、 軽いほうの CVE-2026-137157 はデータベースの取得・改ざんにつながる。 SaaS 版の byCloud は2026年10月22日にパッチ適用済みで、 自社運用版の利用者への公表は12月17日——公開の告知どうしで 56日の差がある（算出は本記録）。</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典1・2）。
+**一般論として、グループウェアへのログインは
+正規の利用と区別がつきにくく、
+多要素認証が無い環境では窃取された認証情報の使用を
+検知する手がかりが乏しい**（本記録の評価）。
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>GroupSession のログインに多要素認証を要求する（または認証を SSO/IdP に寄せて IdP 側で条件付きアクセスを掛ける）</div><div class=ctl><span class="b eff">影響を限定できた</span>退職者・異動者・委託終了者のアカウントを定期的に棚卸しして無効化する</div><div class=ctl><span class="b eff">影響を限定できた</span>社外からのログインを送信元 IP・端末証明書で制限する</div><div class=ctl><span class="b eff">検知できた</span>通常と異なる時間帯・送信元からのログイン成功を検知する</div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典1・2）。
+**再現手順が非開示であるため、
+特定のリクエストを探す検知は作れない**（本記録の評価）——
+**見るべきは結果の側である。**
+**すなわち、Web プロセスからの想定外のプロセス起動、
+公開ディレクトリに現れた見覚えのないファイル、
+アプリケーションの実行ユーザによる想定外の書き込みである。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>GroupSession 無料版・ZION を v5.7.5 以降へ更新する</div><div class=ctl><span class="b eff">影響を限定できた</span>Web アプリケーションの実行ユーザに、公開ディレクトリへの書き込み権限とシェル実行権限を与えない</div><div class=ctl><span class="b eff">検知できた</span>公開ディレクトリのファイル追加・変更をファイル完全性監視（FIM）で検出する</div><div class=ctl><span class="b eff">検知できた</span>Web プロセスを親とする子プロセスの起動を EDR で検出する</div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典1・2）。
+**データベースの監査ログを取得していない構成では、
+「どのデータが参照されたか」を事後に確定できない**
+（本記録の評価）——
+**無料版は小規模組織での導入が想定されるため、
+DB 監査ログが未設定の環境が多いと見込まれる（本記録の推定）。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>GroupSession 無料版・ZION を v5.7.5 以降へ更新する</div><div class=ctl><span class="b eff">検知できた</span>データベースの監査ログを有効にし、外部へ転送して保全する</div><div class=ctl><span class="b eff">影響を限定できた</span>アプリケーションが使う DB アカウントの権限を必要最小限（スキーマ変更権限を与えない）にする</div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（出典1・2）。
+**グループウェアのサーバからの外向き通信、
+および同サーバから社内の他システムへの
+想定外の接続を監視していない環境では、
+侵害後の動きも見えない**（本記録の評価）。
+</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>グループウェアのサーバを独立したセグメントに置き、社内の他システムへの通信を必要なものだけに限定する</div><div class=ctl><span class="b eff">検知できた</span>サーバからの外向き通信を許可リスト方式にする</div><div class=ctl><span class="b eff">復旧を早められた</span>バックアップから復元できる状態を維持し、改ざんの検出時に戻せるようにする</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**対象機能と再現手順を公開しないことを選び、
+その理由（攻撃につながるおそれ）を告知に明記した**（出典2）。
+</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm></td></tr><tr><td>**自社サイトのセキュリティ告知ページで公表し、
+JVN と同日に出した**（出典1・2）。
+**CVE 番号は記載せず、
+問い合わせ窓口（GroupSession サポート）を案内した**（出典2）。
+</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm></td></tr><tr><td>**SaaS 版（byCloud）には2026年10月22日にパッチを適用し、
+公表は2026年12月17日に行った**（出典1・2）。
+</td><td class=nowrap><span class="b assess">評価材料なし</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>グループウェアでは「認証後の脆弱性」を低く扱わない——全員がアカウントを持っている</div><div class=lw>**2件とも PR:L（低い権限が必要）だが、
+グループウェアは全従業員・派遣・委託先の担当者が
+アカウントを持つ前提の製品である**（本記録の評価）〈重要〉。
+**「ログインが要るから内部犯行だけ」ではない**——
+**フィッシングや認証情報の使い回しで1つ漏れれば、
+社外の攻撃者も CVE-2026-148246（任意コマンド実行）に到達する。**
+**CVSS の PR:L という減点は、
+利用者数が多い製品では実態を映さない。**
+</div><div class=la><b>取るべき行動</b> **自社の脆弱性管理基準に
+「全社員がアカウントを持つシステムでは PR:L を PR:N に準じて扱う」
+という例外規定を設ける。**
+**対象システムの一覧（グループウェア・勤怠・経費・ポータル）を作り、
+多要素認証の有無を併記する。**
+</div></li><li><div class=lp>SaaS 版とオンプレ版の両方を提供する製品では、「どちらが先に直るか」を契約時に確認する</div><div class=lw>**本件では SaaS 版（byCloud）が2026年10月22日に
+パッチ適用済みとされる一方、
+自社運用版の利用者への公表は12月17日だった**（出典1・2）——
+**公開の告知どうしで56日の差がある**（算出は本記録）。
+**ベンダーが自社運用する環境を先に直すのは合理的だが、
+オンプレ利用者は「自分がいつから知らずに使っていたか」を
+後から知ることになる**（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **自社運用型の製品を導入する際、
+「同じ製品の SaaS 版に先に修正が入った場合、
+オンプレ利用者へいつどう知らせるか」を
+保守契約の確認項目に入れる。**
+**既存の契約については、窓口に問い合わせて運用を確認する。**
+</div></li><li><div class=lp>ベンダー告知と JVN の両方を見る運用にする——片方にしか無い情報がある</div><div class=lw>**ベンダーの告知ページには CVE 番号が無く**〈齟齬1〉、
+**JVN 側には報告経路（開発者自身の報告か、
+外部からの届出か）と CVSS ベクタがある**（出典1・2）。
+**一方、非開示の理由や問い合わせ窓口は
+ベンダー告知にしかない**（出典2）。
+**どちらか一方だけでは、資産台帳との突き合わせも
+対応の判断もできない**（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **脆弱性情報の受け取り手順に
+「ベンダー告知と JVN の両方を確認し、
+CVE 番号を台帳に転記する」工程を明記する。**
+**ベンダー告知に CVE 番号が無いことは珍しくないと
+担当者に共有する。**
+</div></li><li><div class=lp>「悪用の情報が無い」ことを安全の根拠に使わない</div><div class=lw>**JVN もベンダーも悪用について一言も述べていない**
+（出典1・2）〈齟齬3〉。
+**IoC も無い。**
+**報告されていないことと、起きていないことは別である**
+（本記録の評価）。
+**とくに CVE-2026-148246 は任意コマンド実行につながるため、
+悪用が始まれば被害は大きい。**
+</div><div class=la><b>取るべき行動</b> **優先度の判断から「悪用報告の有無」を外し、
+成立条件（到達性・必要権限・影響）だけで決める。**
+**本件は AV:N／PR:L／影響 High の組み合わせであり、
+社外に公開しているサーバは最優先で更新する。**
+</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>2件を同じ優先度で扱わない——スコアの差は 3.4 ある</div><div class=lw>**CVE-2026-148246 は CVSS v4.0 8.7、
+CVE-2026-137157 は 5.3 で、差は 3.4 ポイントある**（出典1）。
+**影響も「任意のコマンド実行」と
+「データベースの取得・改ざん」で質が違う。**
+**ただし修正は同じ v5.7.5 であるため、
+更新作業そのものは1回で済む**（出典1・2）。
+</div><div class=la><b>取るべき行動</b> **更新までの間に暫定策を打つなら、
+CVE-2026-148246 の成立条件（ログイン可能であること）を
+狭めるほうを優先する**
+——**多要素認証、送信元制限、不要アカウントの無効化。**
+</div></li><li><div class=lp>再現手順が非開示のときは、リクエストではなく「結果」を探す</div><div class=lw>**ベンダーが対象機能と再現手順を
+意図的に非開示としている**（出典2）〈未確定1〉——
+**理由は説明されているが、
+結果として特定のリクエストを探す検知は作れない。**
+**影響の記述（任意のファイル作成・任意のコマンド実行）から、
+結果側の痕跡を逆算するしかない**（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **①公開ディレクトリのファイル追加・変更を
+ファイル完全性監視で検出する、
+②Web プロセスを親とする子プロセスの起動を EDR で検出する、
+③サーバからの外向き通信を許可リスト方式にする
+——の3点を、更新と並行して設定する。**
+</div></li><li><div class=lp>Web アプリの実行ユーザに公開ディレクトリへの書き込みとシェル実行を与えない</div><div class=lw>**CVE-2026-148246 の影響には
+「サーバ上で任意のファイルが作成される」が含まれる**（出典1）。
+**公開ディレクトリに書き込めれば Web シェルが置ける
+（本記録の推定。公表資料にその記述は無い）。**
+**実行ユーザの権限を絞っておけば、
+脆弱性が成立しても次の一手が止まる**（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **アプリケーションの実行ユーザが
+公開ディレクトリに書き込めるかを実際に確認する。**
+**書き込みが必要な領域（添付ファイル置き場など）は
+Web から実行されない場所へ移す。**
+</div></li><li><div class=lp>データベースの監査ログが無いと、SQL インジェクションの被害範囲を確定できない</div><div class=lw>**CVE-2026-137157 は
+「データベース内の情報が取得されたり改ざんされたりする」もので、
+影響は CVSS 上「低」とされている**（出典1）。
+**しかしグループウェアの DB には
+スケジュール・社内掲示・稟議・メッセージ・組織図が入る**
+（本記録の評価）——
+**「低」はデータの機微さの評価ではない。**
+**監査ログが無ければ、
+「何が見られたか」に答えられない。**
+</div><div class=la><b>取るべき行動</b> **DB の監査ログを有効にし、外部へ転送して保全する。**
+**すでに侵害を疑う状況なら、
+ログが無い事実を先に確認し、
+「確認できない」ことを前提に通知範囲を判断する。**
+</div></li><li><div class=lp>更新の停止枠を先に押さえる——グループウェアは日中止められない</div><div class=lw>**全従業員が日中使う業務基盤であり、
+自社運用版は更新作業も動作確認も各組織が行う**（出典2）。
+**カスタマイズや外部連携がある環境では
+更新後の疎通確認が要る**（本記録の評価）。
+**「重大な脆弱性だから今すぐ」とはいかない構造がある。**
+</div><div class=la><b>取るべき行動</b> **公表を受けた当日に停止枠を確保し、
+それまでの暫定策（送信元制限・多要素認証）を
+セットで決める。**
+**検証環境がある場合は、更新を先に試してから本番に当てる。**
+</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> GroupSession 無料版または GroupSession ZION を v5.7.5 より前のバージョンで運用している</td><td class=sm>**2件の脆弱性の対象であり、
+更新は利用組織側で実施する必要がある**（出典1・2）。
+**byCloud 利用者は2026年10月22日に対応済みとされている。**
+</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> GroupSession のログインが ID とパスワードだけで、多要素認証や送信元制限が無い</td><td class=sm>**2件とも PR:L（アカウント1つ）が成立条件であり、
+認証情報が1つ漏れれば社外からでも到達する**（出典1、本記録の評価）。
+**グループウェアは全従業員がアカウントを持つため、
+窃取の機会も多い。**
+</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> GroupSession のサーバをインターネットから直接アクセスできる場所に置いている</td><td class=sm>**攻撃元区分は AV:N（ネットワーク）である**（出典1）。
+**公開していれば、窃取した認証情報を持つ攻撃者が
+そのまま到達できる。**
+</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> Web アプリケーションの実行ユーザが公開ディレクトリに書き込める、または DB アカウントに過剰な権限を与えている</td><td class=sm>**CVE-2026-148246 は任意のファイル作成・任意のコマンド実行につながる**
+（出典1）。
+**実行ユーザと DB アカウントの権限が広いほど、
+成立後の被害範囲が広がる**（本記録の評価）。
+</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> サーバのファイル変更監視・プロセス起動監視・DB 監査ログのいずれも取得していない</td><td class=sm>**ベンダーが再現手順を非開示としているため、
+リクエストを探す検知が作れない**（出典2）〈未確定1〉。
+**結果側の痕跡を見るしかなく、
+それも取得していなければ侵害の有無に答えられない**
+（本記録の評価）。
+</td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 同じ製品の SaaS 版とオンプレ版が併存する場合に、どちらが先に修正されるかを把握していない</td><td class=sm>**本件では SaaS 版が公表の56日前に対応済みだった**
+（出典1・2、算出は本記録）。
+**オンプレ利用者は、自分が知らずに使っていた期間を
+後から知ることになる**（本記録の評価）。
+</td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月17日 日本トータルシステム株式会社</span> <a href="https://groupsession.jp/info/info-security/security202612" target="_blank" rel="noreferrer noopener nofollow">GroupSession セキュリティに関するお知らせ（2026年12月）</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**開発者の一次公表。** **本記録の作成者が取得して確認した。**
+
+**記載内容**——
+**①対象バージョン（無料版 v5.7.5 より前／ZION v5.7.5 より前／
+byCloud v5.7.3 より前で2026年10月22日のメンテナンスで適用済み）、
+②2件の脆弱性の内容（SQLインジェクション＝データベース内の情報の
+取得・改ざん、安全でないリフレクション＝サーバ上での
+任意のファイル作成・任意のコマンド実行）、
+③最新版へのバージョンアップの案内、
+④「対象機能や再現手順は攻撃につながるおそれがあるため
+公開していない」旨、
+⑤問い合わせ窓口（GroupSession サポート）。**
+
+**CVE 番号・報告者名・悪用の有無・修正版 v5.7.5 の公開日は
+記載されていない**〈齟齬1・3・4〉。
+）</span></li></ol></div><div class=rg><div class=rgt>自主規制機関・業界団体</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月17日（公開日・最終更新日とも同日） JPCERT/CC・IPA（Japan Vulnerability Notes）</span> <a href="https://jvn.jp/jp/JVN10589590/" target="_blank" rel="noreferrer noopener nofollow">JVN#10589590 GroupSessionにおける複数の脆弱性</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**一次公表。** **2件の CVE（CVE-2026-137157・CVE-2026-148246）、
+CWE 分類、CVSS v4.0／v3.0 の基本値とベクタ、想定される影響、
+対象バージョン（無料版・ZION は v5.7.5 より前、
+byCloud は v5.7.3 より前で2026年10月22日にパッチ適用済み）、
+対策（最新版へのアップデート）を記載。**
+
+**2件の報告経路が分けて書かれていることが本記録の論点のひとつ**
+——**CVE-2026-137157 は GMO サイバーセキュリティ byイエラエ株式会社の
+上田 将嗣 氏が情報セキュリティ早期警戒パートナーシップに基づき
+IPA へ報告、CVE-2026-148246 は
+「製品利用者への周知を目的に、開発者が JPCERT/CC に報告」。**
+
+**CVE 番号はこちらにしかない**〈齟齬1〉。
+）</span></li></ol></div><div class=rg><div class=rgt>技術的背景・先行事例</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月17日 CVE Program（MITRE）</span> <a href="https://www.cve.org/CVERecord?id=CVE-2026-148246" target="_blank" rel="noreferrer noopener nofollow">CVE Record: CVE-2026-148246（GroupSession の安全でないリフレクション）</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**CVE 番号の採番の確認に用いた。**
+**2件の CVE レコード（CVE-2026-137157・CVE-2026-148246）は
+JVN からリンクされている。**
+**本記録は CVE レコードの本文は参照しておらず、
+内容は出典1・2 に基づく。**
+）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月18日</span> <span class="b rev">新規作成</span> **新規作成。** **2026年12月17日収集分の1記事
+〈output/articles/20261217/0016_jpcertcc-jvn-japan-vulner_groupsession.md〉
+を起点に、JVN#10589590 と
+日本トータルシステムの告知ページを
+本記録の作成者が取得して裏を取った。**
+
+**本記録が中心に置いたのは3点である。**
+
+**①「ログイン済みのユーザ」という成立条件を、
+グループウェアという製品の性質に照らして読み替えたこと**
+（本記録の評価）。
+**2件とも PR:L だが、
+全従業員・派遣・委託先の担当者がアカウントを持つ製品では、
+それは「社内の誰でも」を意味し、
+認証情報が1つ漏れれば社外からでも
+任意コマンド実行（CVE-2026-148246・v4.0 8.7）に到達する。**
+**「認証後だから優先度は中」という扱いをしないよう、
+判断材料を公開の有無・多要素認証の有無・
+不要アカウントの有無の3点に置き直した。**
+
+**②SaaS 版が2026年10月22日に対応済みで、
+自社運用版の利用者への公表が12月17日だったこと**（出典1・2）。
+**公開の告知どうしで56日の差がある**（算出は本記録）。
+**本記録はこれを不当な遅れとは断定していない**
+——**届出時期・修正版の完成時期・個別連絡の有無が
+いずれも公表されておらず、評価の材料がないため、
+response.decisions の assessment は
+not_assessable とした**〈未確定2・5・6〉。
+**記録として残したのは、
+この日付が自社運用版の利用者にとって
+「修正が存在したのに適用できなかった期間」の
+下限を示すことである。**
+
+**③重いほうの CVE-2026-148246 を
+開発者自身が JPCERT/CC へ報告していたこと**（出典1）。
+**JVN に「製品利用者への周知を目的に、
+開発者が JPCERT/CC に報告し」と明記されている。**
+**黙って次のリリースで直す選択もできたはずのもので、
+本記録はこの判断を評価する。**
+**対象機能と再現手順を非開示とした理由を
+告知に書いていることも、記載漏れと区別できる点として評価した。**
+
+**あわせて記録したのは2点。**
+**①ベンダー告知に CVE 番号が無いこと**〈齟齬1〉
+——**ヤマハの NWR100 の件（INC-2026-0798）と同型で、
+国内ベンダーの告知に繰り返し見られる形である。**
+**資産台帳との突き合わせのために
+「ベンダー告知と JVN の両方を見る」運用が要る。**
+**②再現手順が非開示であるため、
+事後確認はリクエストではなく結果側の痕跡
+（想定外のファイル・プロセス起動・DB クエリ・外向き通信）に
+頼るしかないこと**（本記録の評価）。
+**無料版は小規模組織での導入が想定されるため、
+これらのログが未取得の環境が多いと見込まれる——
+その場合は「確認できない」ことを先に確定させる作法を示した。**
+
+**悪用については両資料とも何も述べておらず、IoC も無い**〈齟齬3〉。
+**導入組織数・稼働サーバ数・届出時期・v5.7.5 の公開日は
+いずれも公表されておらず、推定せず unknowns に置いた。**
+</li></ul></div></div>
+<div class="blk " id="s22"><h3>タグ</h3><span class="b tag">GroupSession</span><span class="b tag">日本トータルシステム</span><span class="b tag">グループウェア</span><span class="b tag">CVE-2026-137157</span><span class="b tag">CVE-2026-148246</span><span class="b tag">SQLインジェクション</span><span class="b tag">安全でないリフレクション</span><span class="b tag">認証後のリモートコード実行</span><span class="b tag">JVN</span><span class="b tag">SaaS とオンプレの修正時差</span><span class="b tag">多要素認証</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-18 09:55 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
