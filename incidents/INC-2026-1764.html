@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>1Password 拡張に自動入力の漏えい — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1764</span>1Password 拡張に自動入力の漏えい</h1>
+<header class="site-header">
+  <p class="subtitle">1Password のブラウザ拡張の自動入力候補メニューに、表示されている項目数を 「メニューの高さ」から測ることで保管庫の中身を1文字ずつ推測できる サイドチャネルが見つかった——保管庫が解錠されていれば、利用者の操作なしに 任意の Web ページが氏名・メールアドレス・保存済みカードの前後4桁を 15〜30秒で復元できた。1Password はカードを8.12.48.25（12月1日）、 氏名を8.12.50.20（12月15日）で修正したが、**メールアドレスは 既定の設定のままでは漏れ続ける**と報告者は述べている</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月17日（Terra による公開。報道は12月18日）</span>
+  <span>最終更新: 2026年12月19日（本記録の作成時点）</span>
+</div>
+
+<div class="lead"><p><strong>中身は読めない。高さは測れる。それで足りた</strong>〈重要〉—— 攻撃対象セキュリティ企業 Terra の研究者 Oren Yomtov は2026年10月、 HackerOne 経由で 1Password に対し、Chromium 系ブラウザ向けの拡張 （バージョン 8.12.41.1・既定の設定）に情報漏えいの経路があることを 報告した（出典1・2）。</p>
+<p>仕組みはこうである。1Password はフォームの入力欄の下に、保管庫の中から 条件に合う項目を並べたメニューを出す。このメニューは<strong>閉じた Shadow DOM</strong> の中に描かれるため、ページ側の JavaScript から中身を読むことはできない。 しかし 1Password は<strong>利用者が入力した文字で候補を絞り込む</strong>—— 合う項目が減ればメニューは短くなり、合うものが無くなればメニューは消える。 ページは中身を読めなくても、<code>elementFromPoint</code> でメニューの端を探せば <strong>高さを測れる</strong>（出典1）。</p>
+<p>そこで悪意あるページは、自分で入力欄に文字を打ち込み、メニューが 消えるかどうかを見る。消えれば保存データにその文字列は含まれない。 残れば含まれる。1文字ずつ足して繰り返せば、 <strong>氏名・メールアドレス・カードの前後4桁が復元できる</strong>（出典1・2）。 1回の試行はレンダリングの1フレームで済み、 入力欄もメニューもページ側で隠せる（Marek Tóth が DEF CON 33 で 発表した拡張機能向けのクリックジャッキング手法を使う／出典1・2）。 <strong>利用者のクリックは要らない。</strong> 要るのは保管庫が解錠されていることだけである。</p>
+<p>Terra の検証環境では、<strong>保存済みカード3枚の前後各4桁が約15秒、 続けてメールアドレス1件の全体が追加30秒未満</strong>で取れた（出典1・4）。 1Password は2026年12月1日公開の 8.12.48.25 でカード候補の照合を 「カード番号」から「項目のタイトル」に変え、12月15日公開の 8.12.50.20 で 同じ変更を身元情報（氏名）にも適用し、 <strong>メール・ユーザー名の候補表示を切る設定を追加した</strong>（出典3で公開日と 変更内容を確認）。それでも<strong>メールアドレスは既定の設定では漏れ続ける</strong>と 報告者は述べている（出典1・2）〈重要〉。 なお BleepingComputer は Chrome と Edge で再現を試みたが漏えいを 確認できなかったと報じており、再現性には食い違いがある〈未確定1〉。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（8件）">公表・報道からわかったこと（8件）</a></li><li><a href="#s14" title="事案の詳細">事案の詳細</a></li><li><a href="#s15" title="経過">経過</a></li><li><a href="#s16" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s17" title="波及の構造">波及の構造</a></li><li><a href="#s18" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s19" title="対応の評価">対応の評価</a></li><li><a href="#s20" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s21" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s22" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s23" title="出典">出典</a></li><li><a href="#s24" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s25" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>8</span></div><ul><li><span class=ui>実環境での悪用の有無</span><span class="b rsn">公表されていない</span><div class=sm>報告は研究者による検証であり、悪用が観測されたという記述は 出典1・2・4のいずれにも無い。悪用の痕跡が残る性質の攻撃でもない （後述）。</div></li><li><span class=ui>影響を受け得る利用者の数</span><span class="b rsn">公表されていない</span><div class=sm>Chromium 系拡張の利用者数、そのうちメール・ユーザー名の候補表示を 有効にしている割合は公表されていない。既定で有効であるため 大半が該当すると考えられるが、数値の裏付けは無い。</div></li><li><span class=ui>1Password による本件についての公式見解</span><span class="b rsn">公表されていない</span><div class=sm>BleepingComputer は 1Password にコメントを求めたが回答を 得ていない（出典2）。**本件を名指しするセキュリティ勧告も 本記録は確認できていない**——リリースノートには機能変更として 記載があるが、脆弱性の修正である旨の記述は見当たらない（出典3）。</div></li><li><span class=ui>メールアドレスの照合を既定で有効のままにした理由</span><span class="b rsn">公表されていない</span><div class=sm>設定は追加されたが既定は有効のままである。Terra は当初 1Password が「氏名とメールについてはフィールド照合を維持し、 残存する露出を受け入れる」立場を示したと記しているが、 **その判断の理由についての同社自身の説明は公表されていない。**</div></li><li><span class=ui>CVE 番号の採番</span><span class="b rsn">公表されていない</span><div class=sm>出典1・2・4のいずれにも CVE 番号の記載が無い。 本記録も採番を確認できていない。</div></li><li><span class=ui>報告者への報奨金の有無・金額</span><span class="b rsn">公表されていない</span><div class=sm>HackerOne 経由の報告だが、報奨金についての記述は無い。</div></li><li><span class=ui>Chromium 系以外（Safari・Firefox）での成否</span><span class="b rsn">公表されていない</span><div class=sm>報告はいずれも Chromium 系ブラウザ向けの拡張を対象としている。 Safari・Firefox 版で同じ推測が成立するかは述べられていない。</div></li><li><span class=ui>BleepingComputer が再現できなかった理由</span><span class="b rsn">検証できない</span><div class=sm>同媒体自身が「試験が失敗した理由は不明」としている（出典2）。 拡張のバージョン、保管庫の項目数（最大10件）、実証ページ側の 挙動（「1Password が応答を停止した」との表示と約25秒の停止）の いずれが効いたのかは分からない。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>AgileBits（1Password 開発元）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Terra（攻撃対象セキュリティのプラットフォーム事業者）</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Oren Yomtov（Terra の研究者）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>HackerOne</span><span class="b role">プラットフォーム事業者</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>保存済みカード3枚の前後各4桁の復元に要した時間</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>15<span class=fu>秒</span></div><div class=fn>Terra の検証環境での実測（出典1・4）。「約15秒で3枚のカードの 前後各4桁を推測した」。**実環境の値ではなく、 報告者が用意した保管庫での値である。**</div></div><div class=fig><div class=fh><span class=fl>カードに続けてメールアドレス1件の全体を取るまでの追加時間</span><span class="b conf">最大</span><span class="b org">第三者調査</span></div><div class=fv>30<span class=fu>秒</span></div><div class=fn>「30秒未満」（出典1・4）。**max は「これを超えなかった」という意味で、 カードの15秒に続く追加分である。** 出典2は合計の目安として 「15〜30秒」で氏名・身元情報のラベル・カードの前後4桁・ メールアドレスを取得できるとしている。</div></div><div class=fig><div class=fh><span class=fl>BleepingComputer の試験で Edge 上の実証ページが示した復元試行回数</span><span class="b conf">確定</span><span class="b org">報道値</span></div><div class=fv>26<span class=fu>回</span></div><div class=fn>同媒体が試験を終えた時点の表示（出典2）。Chrome では12回。 **いずれの試行でもデータは漏れなかったと同媒体は報じている。** 試験中には実証ページが「1Password が応答を停止した」と表示し、 約25秒の停止をはさんで総当たりが再開する様子も観察されている。</div></div><div class=fig><div class=fh><span class=fl>BleepingComputer の試験で Chrome 上の実証ページが示した復元試行回数</span><span class="b conf">確定</span><span class="b org">報道値</span></div><div class=fv>12<span class=fu>回</span></div><div class=fn>同媒体が試験を終えた時点の表示（出典2）。</div></div><div class=fig><div class=fh><span class=fl>BleepingComputer の試験で保管庫に入っていたログイン項目の数</span><span class="b conf">最大</span><span class="b org">報道値</span></div><div class=fv>10<span class=fu>件</span></div><div class=fn>「最大10件のログインを保存した保管庫」（出典2）。 **max は「10件まで」という意味である。** 項目数が少ないと候補の絞り込みが効きにくい可能性があるが、 同媒体も再現しなかった理由は不明としている。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>成立に要るのは**①保管庫が解錠されていること**と **②利用者が任意の Web ページを開くこと**の2つだけである。 ページは自分で入力欄を作り、そこに推測文字列を打ち込む。 1Password が候補メニューを出すか／出し続けるかを、 メニューの高さ（`elementFromPoint` でメニューの端を探す）で測る。 合う項目が無くなればメニューは消えるので、 「消えた＝その文字列は保存されていない」「残った＝保存されている」と 判定できる。1文字ずつ足して繰り返すことで、 氏名・メールアドレス・カードの前後4桁を復元する。 **入力欄も候補メニューもページ側で隠せるため、利用者には何も見えない** （Marek Tóth の DOM ベースの拡張機能クリックジャッキング手法を使う）。 1回の試行はレンダリングの1フレームで終わる（出典1・2）。</p><ol class=chain><li><div class=stg><span class="b stage">1. 偵察</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>悪意あるページが、利用者のブラウザに 1Password の拡張が入っていて 保管庫が解錠されているかを確かめる。自分で作った入力欄に フォーカスを当て、候補メニューが描かれるかどうかを見る。</div><div class=fn>根拠: 候補メニューはページ側から中身を読めないが存在は検知できる、 という本件の前提そのもの（出典1）。</div></li><li><div class=stg><span class="b stage">2. 実行</span><span class="b conf">確認済</span><span class=srcs>[1] [2] [3]</span></div><div>ページが入力欄に推測文字列を書き込み、1Password に候補の絞り込みを 行わせる。入力欄と候補メニューは、DOM ベースのクリックジャッキング 手法（透明化・重ね合わせ）で利用者から隠す。</div><div class=fn>根拠: 「ページは推測を書き込み、メニューがまだあるかを確かめる」 （原文英語の要旨／出典1・2）。手法の土台は Marek Tóth が DEF CON 33 で発表した研究であると報告者自身が述べている。</div></li><li><div class=stg><span class="b stage">3. 収集</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>ページが候補メニューの高さを測る。`elementFromPoint` で メニューの端がどこかを探し、「メニューが残っているか」 「何項目ぶんの高さか」を読み取る。メニューが消えていれば 保存データにその文字列は含まれず、残っていれば含まれる。</div><div class=fn>根拠: 「ページはメニューの内容を直接読めないが、拡張が入力に応じて 候補を絞り込む際のメニューの高さを測ることはできる」 （原文英語の要旨／出典1・2）。 閉じた Shadow DOM は中身の読み取りを防いだが、 レイアウトの大きさは防げなかった。</div></li><li><div class=stg><span class="b stage">4. 持ち出し</span><span class="b conf">確認済</span><span class=srcs>[1] [2] [4]</span></div><div>1文字ずつの判定を積み上げて文字列を復元する。Terra の検証では カード3枚の前後各4桁が約15秒、続けてメールアドレス1件の全体が 追加30秒未満で取れた。復元した値は、そのページが自分の サーバへ送ることも、その場でフォームに使うこともできる。</div><div class=fn>根拠: 「メニューが残っていれば、保存したものにその文字列が含まれる。 ページはもう1文字足して試す」（原文英語の要旨／出典1）。 検証時間は出典1・4、取得対象（氏名・身元情報のラベル・ カードの前後4桁・メールアドレス）は出典2。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>報告から公開まで</div><div class=mv>**約2か月半**（2026年10月の報告から12月17日の公開まで。 報告日が「10月」としか公表されていないため、 月初を起点とすれば約78日、月末を起点とすれば約48日の幅がある）。 修正は公開前に2回出ている（12月1日・12月15日）。</div></div><div class=met><div class=ml>報告から最初の修正の公開まで</div><div class=mv>**約1〜2か月**（2026年10月の報告から12月1日の 8.12.48 系まで）。 この修正が解消したのはカードの前後4桁のみで、 氏名は12月15日の 8.12.50 系、 **メールアドレスは本記録の作成時点で未解消である。**</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>当初、氏名とメールアドレスについてはフィールド照合を維持し、 残存する露出を受け入れる立場を示した（2026年12月1日の 8.12.48 系の時点）。その後12月8日に方針を改め、 氏名の照合をタイトル方式へ変更し、メール・ユーザー名の 候補表示を切る設定を追加した（12月15日）。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> 照合をタイトル方式に変えれば露出は消えるが、 **入力した文字から候補を絞り込む利便性が落ちる**—— 項目が多い利用者ほど、目的の項目を見つけにくくなる。 維持すれば利便性は保たれるが、ページ側に測られる余地が残る。 **設定で切れるようにするのは中間の解だが、 既定を有効のままにすると大半の利用者には効かない。**</div></li><li><div class=ui>修正をリリースノートの機能変更として記載し、 本件を名指しするセキュリティ勧告は公表していない （本記録が確認した範囲）。報道の問い合わせにも回答していない。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> 勧告を出さなければ、利用者の不安と攻撃者への手がかりの両方を 抑えられる。出さなければ、**設定を変えるべき利用者が そのことを知る手段が無い**——リリースノートの 「メール・ユーザー名の候補表示を切れるようになりました」は 新機能の案内であって、切るべき理由を伝えていない。</div></li></ul></div>
+<section id="s6"><h2>閉じた Shadow DOM は中身を守ったが、メニューの大きさまでは隠せなかった<span class="b slot">概観</span></h2><p>1Password のブラウザ拡張は、Web ページのフォームに入力欄があると、 その下に保管庫の中から条件に合う項目を並べたメニューを出す。 このメニューは<strong>閉じた Shadow DOM</strong>の中に描かれており、 ページ側の JavaScript からは中身を読み取れない。 設計としては、ページに内容を渡さないための仕組みである（出典1・2）。</p>
+<p>攻撃対象セキュリティ企業 Terra の研究者 Oren Yomtov が2026年10月に HackerOne 経由で報告したのは、<strong>この仕組みの外側に残った手がかり</strong> である。1Password は利用者が入力した文字に応じて候補を絞り込む。 合う項目が減ればメニューは短くなり、合うものが無くなれば消える。 <strong>ページは中身を読めなくても、メニューの高さは測れる</strong>—— <code>elementFromPoint</code> でメニューの端を探せばよい（出典1）。</p>
+<p>あとは総当たりである。ページが自分で入力欄に文字を打ち込み、 メニューが消えるかどうかを見る。消えればその文字列は保存されていない。 残れば保存されている。1文字ずつ足して繰り返せば、 保管庫に入っている氏名・メールアドレス・カードの前後4桁が 復元できる（出典1・2）。</p>
+<p><strong>保管庫の暗号化は破られていない。</strong> 漏れるのは「候補として 表示され得る項目の文字列」であって、パスワードではない。 それでも、氏名とメールアドレスが任意のページから取れるなら、 <strong>1Password を使っていること自体が利用者の追跡可能な識別子になる。</strong></p></section>
+<section id="s7"><h2>利用者のクリックは要らず、入力欄もメニューも隠せる<span class="b slot">原因・手口</span></h2><p>この攻撃の実用性を決めているのは、<strong>利用者の操作が要らない</strong>という点である。</p>
+<p>ページは自分で入力欄を作り、フォーカスを当て、文字を書き込む。 その入力欄も、1Password が出す候補メニューも、 <strong>DOM ベースの拡張機能クリックジャッキング手法（透明化・重ね合わせ）で 利用者から隠せる</strong>（出典1・2）。報告者はこの手法を、 Marek Tóth が DEF CON 33 で発表した研究に基づくものだと述べている。 1回の試行はレンダリングの1フレームで終わるため、 総当たりは背景で静かに進む。</p>
+<p>成立に要る条件は2つだけである——<strong>①保管庫が解錠されていること、 ②利用者がそのページを開くこと。</strong> 多くの利用者は作業中、 保管庫を解錠したままにしている。</p>
+<p>この点は、1Password がクリックジャッキングについて公表していた 勧告の記述と衝突する。Terra が引用した文は 「いかなる Web ページも、ブラウザ拡張の自動入力要素との インタラクションなしに、利用者の情報へ直接アクセスすることはできない」 である（原文英語／出典1が引用）。 Terra の反論は「自分たちのページは、インタラクションなしにデータを 読んだ」というものである〈未確定3〉。 <strong>「直接アクセスする」ことは確かにできない—— だが本件は直接読んでいない。形から推測している。</strong></p></section>
+<section id="s8"><h2>取れたのは氏名・身元情報のラベル・カードの前後4桁・メールアドレス<span class="b slot">被害規模・影響範囲</span></h2><p>報告時点（拡張 8.12.41.1・既定の設定）で復元できたのは、 <strong>氏名、身元情報の項目ラベル、保存済み決済カードの最初と最後の4桁、 メールアドレス</strong>である（出典2）。所要時間は15〜30秒とされる。</p>
+<p>Terra の検証環境での内訳はより具体的で、 <strong>保存済みカード3枚の前後各4桁が約15秒、 続けてメールアドレス1件の全体が追加30秒未満</strong>であった（出典1・4）。 <strong>いずれも報告者が用意した保管庫での値であり、 実環境の保管庫（項目数・項目の種類）では変わり得る。</strong></p>
+<p>漏れないものも明確である。<strong>パスワード、パスキー、保管庫の暗号鍵、 カード番号の中間の桁は本件の対象ではない。</strong> カードについても取れるのは前後各4桁であり、 これは多くの明細書・領収書に印字される範囲と重なる。</p>
+<p><strong>影響を受け得る利用者の数は公表されていない。</strong> メール・ユーザー名の候補表示は既定で有効であるため、 Chromium 系で拡張を使う利用者の大半が該当すると考えられるが、 数値の裏付けは無い。</p></section>
+<section id="s9"><h2>修正は3段階に分かれ、メールアドレスだけが残った<span class="b slot">再発防止</span></h2><p>1Password の対応は、対象ごとに時期も方針も異なる。</p>
+<p><strong>①カードの前後4桁——2026年12月1日の 8.12.48 系で解消。</strong> インラインメニューのカード候補の照合を「カード番号」から 「カードのタイトル」に変えた。番号そのものを照合しなければ、 番号を1文字ずつ当てる経路は閉じる。 <strong>本記録は 1Password の公式リリースノートで、 8.12.48 の公開日（2026年12月1日）とこの変更の記述を確認した</strong>（出典3）。</p>
+<p><strong>②氏名——2026年12月15日の 8.12.50 系で解消。</strong> 身元情報の候補も「項目のタイトル」で照合するよう変更された。 これも公式リリースノートで確認している（出典3）。 Terra は12月8日の時点で、1Password がこの変更を行う意向を 伝えてきたと記している（出典1）。</p>
+<p><strong>③メールアドレス——未解消。</strong> 同じ 8.12.50 系で 「メール・ユーザー名の候補表示を切る設定」が追加された （リリースノートの記述「1Password ブラウザ拡張でメールと ユーザー名の候補表示をオフにできるようになりました」／出典3）。 <strong>しかし既定は有効のままであり、切らない限りメールアドレスは 漏れ続ける</strong>と報告者は述べている（出典1・2）。</p>
+<p><strong>注意すべきは、Terra が示す細かいバージョン番号 （8.12.48.25・8.12.50.20）に対応する個別のリリースノートページを、 本記録は確認できていないこと</strong>である〈未確定2〉。 確認できたのは系列としての 8.12.48（12月1日）・8.12.50（12月15日）の リリースノートで、<strong>変更内容と日付は一致している。</strong></p></section>
+<section id="s10"><h2>更新だけでは足りない——設定を1つ切る必要がある<span class="b slot">対策・注意喚起</span></h2><p>利用者が取るべき行動は2段構えである。</p>
+<p><strong>①ブラウザ拡張を 8.12.50.20 以降（系列としては 8.12.50・ 2026年12月15日公開）へ更新する。</strong> 拡張は通常自動更新されるが、 バージョンの確認は自分でできる。</p>
+<p><strong>②設定 → Autofill &amp; save → Suggestions → 「Show emails and usernames in autofill suggestions」を切る</strong> （出典1・4）。報告者が示す、メールアドレスの露出を確実に なくす唯一の方法である。</p>
+<p><strong>①だけでは足りない</strong>ことを強調しておきたい。更新で解消するのは カードの前後4桁と氏名であり、メールアドレスは設定を切るまで残る。 「アップデートしたから大丈夫」は本件では成り立たない。</p>
+<p>副作用もある。候補表示を切ると、<strong>入力欄にメールアドレス・ ユーザー名の候補が出なくなり、該当する項目を自分で選ぶ手間が増える。</strong> 体感が落ちるため、利用者が自分で設定を戻してしまう可能性がある。 組織で配るなら、<strong>端末管理で設定を固定するか、切る理由を説明して 納得させるか</strong>のどちらかが要る（本記録の評価）。</p>
+<p>あわせて、<strong>使っていない間は保管庫を施錠する</strong>ことも この種の攻撃全般に効く。解錠されていなければ候補メニューが出ず、 最初の段階で止まる。ただし自動施錠を短くしすぎると 解錠の回数が増え、利用者が自動入力そのものを使わなくなるという 別の問題が出る。</p></section>
+<section id="s11"><h2>BleepingComputer は Chrome でも Edge でも再現できなかった<span class="b slot">関係が否定された事象</span></h2><p>再現性には食い違いが残っている〈未確定1〉。</p>
+<p>BleepingComputer は、Google Chrome と Microsoft Edge で Terra の実証ページを試したが、<strong>保管庫を解錠した状態でも データは漏れなかった</strong>と報じている（出典2）。 試験に使った保管庫には最大10件のログインが入っており、 Autofill &amp; Save → Suggestions の全オプションを有効にしていた。</p>
+<p>同媒体は<strong>試験が失敗した理由は不明</strong>としている。 ただし試験中、実証ページが「1Password が応答を停止した」と表示し、 <strong>約25秒の停止をはさんで総当たりが再開する</strong>様子が観察されている。 試験を終えた時点の復元試行回数は Edge で26回、Chrome で12回だった。</p>
+<p>この挙動が何を意味するかは本記録には判定できない。 <strong>候補の再計算に対する何らかの抑制（レート制限）が働いた可能性、 保管庫の項目数が少なく絞り込みが効かなかった可能性、 試験環境固有の要因のいずれもあり得る</strong>（本記録の評価）。</p>
+<p><strong>本記録はこの食い違いを解消できないため、 「報告者の主張」と「媒体の再現結果」を並べて記録する。</strong> ただし、1Password 自身が修正を3段階にわたって実施し、 メール・ユーザー名の候補表示を切る設定まで追加していること （出典3で確認）は、<strong>提供者が問題の存在を認めたことを示している。</strong></p></section>
+<section id="s12"><h2>パスワード管理ソフトの自動入力は、昨年から繰り返し狙われている<span class="b slot">背景・過去事例</span></h2><p>本件の手法は孤立したものではない。報告者自身が、 <strong>Marek Tóth が昨年の DEF CON 33 で発表した手法</strong>を土台にしていると 述べている（出典1・2）。Tóth の研究は、パスワード管理ソフトの 自動入力要素を透明化・重ね合わせで隠し、 利用者のクリックを横取りする（クリックジャッキング）というもので、 主要な製品の複数が対象になっていた。</p>
+<p>本件が示したのは、<strong>その手法を「クリックを奪う」ためではなく 「表示の形を測る」ために使うと、クリックすら要らなくなる</strong>という点である。</p>
+<p>ここに設計上の一般的な教訓がある（本記録の評価）。 <strong>機密情報を扱う UI を「ページから読めない容器」に入れる対策は、 容器の中身を守るが、容器の形は守らない。</strong> 閉じた Shadow DOM・iframe・ネイティブのポップアップのいずれでも、 <strong>表示するかどうか・どれだけの大きさで表示するかが 入力に依存している限り、その依存関係が情報になる。</strong></p>
+<p>同じ問いは自社の実装にも向けられる—— 検索候補、メンション候補、権限によって出し分けるメニュー。 <strong>「出るか出ないか」が機密に依存していないかは、 中身を隠しているかどうかとは別に確かめる必要がある。</strong></p></section>
+<section id="s13"><h2>残ったのは技術的な穴ではなく、既定値の選択である<span class="b slot">評価・解釈</span></h2><p>本記録の評価である。</p>
+<p>修正の内容そのものは筋が通っている。照合の対象を 「中身（カード番号・氏名）」から「項目のタイトル」に変えれば、 絞り込みの結果に中身が反映されなくなる。 <strong>メニューの高さを測られても、測れるのはタイトルの情報だけになる。</strong> これは根本の修正であり、高さを固定するといった対症療法より良い。</p>
+<p>問題は<strong>メールアドレスについて同じ修正を行わず、 設定での無効化に委ねたこと</strong>である。しかも既定は有効のままである。 利便性との綱引きは理解できる——メールアドレスでの絞り込みは、 項目の多い利用者が目的のログインを見つけるための機能である。 だが<strong>既定を有効のままにするなら、せめて 「切るべき理由」を製品側から伝えるべきだった。</strong></p>
+<p>リリースノートに書かれているのは 「メールとユーザー名の候補表示をオフにできるようになりました」 という新機能の案内である（出典3）。 <strong>この文からは、切る理由は分からない。</strong> 本件を名指しする勧告は本記録が確認した範囲では無く、 報道への回答も無い（出典2）。結果として、 <strong>設定を変えるべき利用者がそのことを知る経路は、 報道と研究者の記事だけになっている。</strong></p>
+<p>日本の読者への含意を2つ挙げる。 <strong>①パスワード管理ソフトを組織で配るときは、 既定の設定をそのまま配らない。</strong> 本件のように、 既定が利便性寄りに置かれていて、 セキュリティ上の選択が利用者に委ねられていることがある。 配布時に設定を固定し、固定した理由を記録しておく。 <strong>②「暗号化されているから安全」は、UI の層には及ばない。</strong> 保管庫の暗号は破られていないのに、氏名とメールアドレスは出ていった。 守りたいものがどの層にあるかを分けて考える必要がある。</p></section>
+<div class="blk " id="s14"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>affected_component</th><td>1Password のブラウザ拡張（Chromium 系ブラウザ向け。1Password in the browser）の**インライン自動入力候補メニュー**。 報告時点の対象は 8.12.41.1（既定の設定）。 **保管庫の暗号化、1Password のサーバ、デスクトップアプリ本体は 本件の対象ではない。**</td></tr><tr><th>finding_name</th><td>1Leak（Terra による呼称）。CVE 番号は本記録の作成時点で確認できていない。</td></tr><tr><th>緩和策</th><td><div class=sub><b>mitigation:</b> ブラウザ拡張を 8.12.50.20 以降へ更新する （系列としては 8.12.50、2026年12月15日公開）。　<b>副作用:</b> **更新だけではメールアドレスの露出は消えない。** カードの前後4桁（12月1日の 8.12.48 系）と氏名（12月15日の 8.12.50 系）は解消するが、メール・ユーザー名の候補表示は 既定で有効のままである。更新で済んだと誤解すると、 残った露出が放置される。</div><div class=sub><b>mitigation:</b> 設定 → Autofill &amp; save → Suggestions → 「Show emails and usernames in autofill suggestions」を切る （報告者が推奨する唯一の確実な回避策）。　<b>副作用:</b> **入力欄にメールアドレス・ユーザー名の候補が出なくなり、 該当する項目を自分で選ぶ手間が増える。** ログイン作業の体感が落ちるため、利用者が自分で戻してしまう 可能性がある。組織で配るなら、設定の強制と理由の説明を セットにする必要がある。</div><div class=sub><b>mitigation:</b> 使っていない間は保管庫を施錠する（自動施錠の時間を短くする）。　<b>副作用:</b> **解錠の回数が増える。** 生体認証を使えない環境では マスターパスワードの入力が頻繁になり、肩越しの覗き見や 入力ミスの機会が増える。短すぎる自動施錠は、 利用者が自動入力そのものを使わなくなる（コピー&amp;ペーストに 戻る）という副作用も生む。</div><div class=sub><b>mitigation:</b> （本記録の評価）保管庫に入れる項目を見直し、 業務で使うメールアドレス・カード情報を 候補表示の対象から外す／別の保管庫に分ける。　<b>副作用:</b> 保管庫を分けると、どこに何があるか分からなくなる管理コストが 増える。分けたことを忘れて二重登録する事故も起きやすい。</div><span class="b rsn">stated</span><div class=fn>更新版の公開日と変更内容は 1Password の公式リリースノートで 本記録が確認した（出典3）。設定の場所と推奨は報告者によるもの （出典1・4）。**1Password 自身が本件に対する回避策として この設定を案内している文書は、本記録は確認できていない。** 4つ目は本記録の評価である。</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s15"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年10月（日付は公表されていない）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>Terra の Oren Yomtov が HackerOne 経由で 1Password に報告。 対象はブラウザ拡張 8.12.41.1 の既定設定。 当初の報告対象は氏名・メールアドレス・保存済みカードの前後4桁である。</td></tr><tr><td class="sm nowrap tw">2026年10月〜11月（日付は公表されていない）</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>1Password が、**ページが項目を自動入力させることなく インライン候補を使って保存情報を推測できること**を認めた （Terra の記述による）。</td></tr><tr><td class="sm nowrap tw">2026年12月1日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>ブラウザ拡張 8.12.48 系（報告者の記述では 8.12.48.25）が公開され、 **インラインメニューのカード候補の照合が「カード番号」から 「カードのタイトル」に変更**された。これによりカードの前後4桁の 漏えいは解消した。**一方、氏名とメールアドレスについては フィールド照合を維持し、残存する露出を受け入れる**との立場が 示されていた（Terra の記述による）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>1Password が、身元情報の候補から姓名の照合を外すことと、 メール・ユーザー名の候補表示を切る設定を追加することを Terra に伝えた（Terra の記述による）。</td></tr><tr><td class="sm nowrap tw">2026年12月15日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>ブラウザ拡張 8.12.50 系（報告者の記述では 8.12.50.20）が公開され、 **身元情報の候補が「項目のタイトル」で照合されるようになり、 メール・ユーザー名の候補表示を切る設定が追加**された。 Terra の再検証では氏名は漏れなくなったが、 **メールアドレスは既定の設定のままでは依然として漏れた。**</td></tr><tr><td class="sm nowrap tw">2026年12月17日</td><td class=nowrap><span class="b kind">公表</span></td><td>Terra が「1Leak」として公開。ローカルで完結する実証ページ （取得したデータを外部へ送らない作り）も併せて公開された。</td></tr><tr><td class="sm nowrap tw">2026年12月18日19時54分 UTC</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>BleepingComputer が報道。**同媒体は Chrome と Edge で 実証ページを試したが、保管庫を解錠した状態でもデータは漏れなかった** と記した。試験終了時点の試行回数は Edge で26回、Chrome で12回。 1Password にコメントを求めたが回答は得られていない。</td></tr><tr><td class="sm nowrap tw">2026年12月18日17時42分 UTC</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>台湾の iThome が報道。Terra の検証時間（カード3枚の前後4桁を 約15秒、メールアドレス1件を含めて30秒未満）と、 設定の変更手順（Autofill &amp; save → Suggestions → 「Show emails and usernames in autofill suggestions」を切る）を 具体的に記している。</td></tr><tr><td class="sm nowrap tw">2026年12月19日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>本記録が 1Password の公式リリースノート（releases.1password.com）を 取得し、8.12.48 が2026年12月1日公開でカード候補の照合をタイトルに 変更したこと、8.12.50 が同12月15日公開で身元情報の照合をタイトルに 変更しメール・ユーザー名の候補表示を切る設定を追加したことを確認した。 **本件を名指しするセキュリティ勧告は見つからなかった。**</td></tr></tbody></table></div></div>
+<div id="s16"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>6</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>BleepingComputer が再現できなかったこと</span><div class=sm>**報告者は既定設定でメールアドレスが漏れると述べ、 BleepingComputer は Chrome・Edge のいずれでも漏えいを 確認できなかったと報じている**〈重要〉。同媒体は失敗の理由を 不明としつつ、試験中に実証ページが「1Password が応答を停止した」と 表示し、約25秒の停止をはさんで総当たりが再開したことを観察している （出典2）。試験環境は最大10件のログインを保存した保管庫で、 Autofill &amp; Save → Suggestions の全オプションを有効にしていた。 **本記録はこの食い違いを解消できない。** ただし 1Password が3段階の修正と設定追加を実施している事実 （出典3で確認）は、提供者が問題の存在を認めたことを示す。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>バージョン 8.12.48.25・8.12.50.20 の個別リリースノート</span><div class=sm>報告者が示すビルド番号（8.12.48.25・8.12.50.20）に対応する 個別のリリースノートページを、**本記録は確認できていない** （releases.1password.com/b5x/stable/8.12.48.25/ および 同 8.12.50.20/ はいずれも 404 を返した）。 確認できたのは系列としての 8.12.48（2026年12月1日公開）と 8.12.50（同12月15日公開）のリリースノートで、 **変更内容（カード候補をタイトルで照合／身元情報をタイトルで照合／ メール・ユーザー名の候補表示を切る設定の追加）と公開日は 報告者の記述と一致している**（出典3）。</div></li><li><span class="b dk">当事者の公表なし</span><span class=ui>1Password が本件について公式見解を示していないこと</span><div class=sm>BleepingComputer は 1Password にコメントを求めたが回答を 得ていない（出典2）。**本件を名指しするセキュリティ勧告も 本記録は確認できていない**——修正はリリースノートに 機能変更として記載されているのみで、脆弱性の修正である旨や 利用者が設定を変えるべき理由の記述は見当たらない（出典3）。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>クリックジャッキング勧告の記述との衝突</span><div class=sm>Terra は 1Password のクリックジャッキングに関する勧告から 「いかなる Web ページも、ブラウザ拡張の自動入力要素との インタラクションなしに利用者の情報へ直接アクセスすることは できない」という記述を引用し、**自分たちのページは インタラクションなしにデータを読んだと反論している**（出典1）。 **本記録は、この勧告の原文および本件公開後に更新されたか否かを 確認できていない。** なお、両者の主張は厳密には衝突しない 可能性がある——本件は情報へ「直接アクセス」しておらず、 表示の形から推測しているためである（本記録の整理）。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>メールアドレスの照合を既定で有効のままにした理由</span><div class=sm>設定は追加されたが既定は有効である。**その判断の理由についての 1Password 自身の公表文を本記録は確認できていない。** 報道には「メールでの照合は利用者が正しい項目を見つけやすくする ためである」という趣旨の説明が紹介されているが、 本記録は一次の出所を特定できていない。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>CVE 番号の不在</span><div class=sm>出典1・2・4のいずれにも CVE 番号の記載が無く、 本記録も採番を確認できていない。 パスワード管理ソフトのブラウザ拡張の既定挙動に関する 報告であり、採番されないまま推移する可能性がある。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s17"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>中身は読めないまま、メニューの高さから1文字ずつ当てていく経路</div><div class=svgwrap><svg viewBox="0 0 1202 252" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,94.0 C193.0,94.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,165.0 C295.0,165.0 295.0,87.0 424,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C295.0,87.0 295.0,158.0 220,158.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,158.0 C397.0,158.0 397.0,165.0 424,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,165.0 C499.0,165.0 499.0,87.0 424,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,87.0 C601.0,87.0 601.0,126.0 628,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,126.0 C499.0,126.0 499.0,158.0 220,158.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,126.0 C805.0,126.0 805.0,57.0 832,57.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,126.0 C805.0,126.0 805.0,119.0 832,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,126.0 C805.0,126.0 805.0,188.0 832,188.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,48.0 C1009.0,48.0 1009.0,57.0 832,57.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,126.0 C1009.0,126.0 1009.0,119.0 832,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,204.0 C1009.0,204.0 1009.0,188.0 832,188.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="62.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">悪意ある Web ページ</text><text x="91.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（利用者が開くだけでよい</text><text x="91.0" y="112.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="16" y="140.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">解錠された保管庫（成立の</text><text x="91.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">前提条件）</text><rect x="220" y="62.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ページが作った入力欄（透</text><text x="295.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">明化・重ね合わせで隠す）</text><rect x="220" y="126.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="148.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">推測文字列をプログラムか</text><text x="295.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ら書き込む（1試行＝1フ</text><text x="295.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">レーム）</text><rect x="424" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">1Password のイ</text><text x="499.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ンライン候補メニュー（閉</text><text x="499.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">じた Shadow D…</text><rect x="424" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">入力値との部分一致で候補</text><text x="499.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">を絞り込む（＝本件の原因</text><text x="499.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="628" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">メニューの高さ・存在を </text><text x="703.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">elementFromP</text><text x="703.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">oint で測る</text><rect x="832" y="32.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="54.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">保存済みカードの前後各4</text><text x="907.0" y="68.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">桁（約15秒・3枚ぶん）</text><rect x="832" y="96.0" width="150" height="46" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="118.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">氏名・身元情報のラベル</text><rect x="832" y="156.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="178.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">メールアドレス（追加30</text><text x="907.0" y="192.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">秒未満・**既定設定では</text><text x="907.0" y="206.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">未解消**）</text><rect x="1036" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1111.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">8.12.48 系（20</text><text x="1111.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">26年12月1日）カード</text><text x="1111.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">の照合をタイトルへ</text><rect x="1036" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1111.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">8.12.50 系（20</text><text x="1111.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">26年12月15日）身元</text><text x="1111.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">情報の照合をタイトルへ…</text><rect x="1036" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1111.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">「Show emails</text><text x="1111.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> and usernam</text><text x="1111.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">es in autof…</text></svg></div><div class=fn>Terra の公開記事（出典1）と報道（出典2・4）の記述から本記録が整理した。 左が攻撃者の用意したページ、中央が 1Password の拡張、 右が取得される値。下段に、1Password が実際に行った修正が どの矢印を断ったかを示す。</div></div></div>
+<div class="blk " id="s18"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>入力欄へのフォーカスと DOM 要素の位置の取得は、 通常の Web ページが行う操作と区別できない。 ブラウザにも拡張にも、この段階を異常として記録する仕組みは無い （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>使っていない間は保管庫を施錠する（自動施錠の時間を短くする）。 解錠されていなければ候補メニューが出ず、この段階で止まる。</div><div class=ctl><span class="b eff">侵入を防げた</span>候補メニューを出す前に、利用者の明示的な操作 （拡張アイコンのクリック等）を要求する設計にする。</div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>プログラムからの文字入力は、通常のフォーム自動補完や 入力支援と区別がつかない。隠された入力欄は利用者の目にも 入らない（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>（提供者側）候補の絞り込みを入力値との「部分一致」ではなく、 項目のタイトルとの照合に変える。本件で 1Password が カード（8.12.48 系）と身元情報（8.12.50 系）に対して 実際に行った修正である。</div><div class=ctl><span class="b eff">侵入を防げた</span>（利用者側）メール・ユーザー名の候補表示を切る。 絞り込みの対象から外れれば、この段階で測れるものが無くなる。</div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>レイアウト情報の取得はブラウザの標準 API であり、 正当な用途（レスポンシブ表示・要素の重なり判定）と 同じ呼び出しである。禁じることも記録することもできない （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>（提供者側）候補メニューの高さを候補数に依存させない （固定高にする、または候補数を段階的に丸める）。 **本件で 1Password は採っていない対策である** ——照合の対象を変える方向で修正している。</div><div class=ctl><span class="b eff">影響を限定できた</span>（提供者側）同一ページからの短時間の連続入力に対して 候補の再計算を抑制する（レート制限）。 BleepingComputer の試験で実証ページが「1Password が応答を 停止した」と表示し約25秒の停止をはさんだのは、 これに類する挙動の可能性がある〈未確定1〉。</div></td></tr><tr><td class=nowrap><span class="b stage">持ち出し</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**外部通信すら必須ではない。** Terra の実証ページは ブラウザ内で完結し、第三者へ何も送らない作りになっている （出典2）。実際の攻撃者が送る場合も、通常のフォーム送信や 解析用のビーコンと区別がつかない（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>（組織側）保管庫に業務上重要な身元情報・カード情報を 入れる運用そのものを見直し、入れる場合は候補表示の対象から 外す設定を配布時に強制する。</div><div class=ctl><span class="b eff">影響を限定できた</span>（組織側）ブラウザ拡張の設定を端末管理（MDM・ポリシー）で 固定し、利用者が候補表示を戻せないようにする。</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s19"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>当初、氏名とメールアドレスについてはフィールド照合を維持し、 残存する露出を受け入れる立場を示した（2026年12月1日の 8.12.48 系の時点）。その後12月8日に方針を改め、 氏名の照合をタイトル方式へ変更し、メール・ユーザー名の 候補表示を切る設定を追加した（12月15日）。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>本記録の評価。**方針を改めたこと自体は評価できる**—— 一度「受け入れる」と判断した露出を、報告者とのやり取りの中で 修正に転じている。一方、**メールアドレスについては 「設定を追加したが既定は有効」という形で止まっており、 実質的な露出は大半の利用者に残っている。** 利便性との綱引きがあることは理解できるが、 **既定を変えない判断をしたのであれば、その理由と 利用者が取るべき行動を製品側から告知すべきだった**と考える。</td></tr><tr><td>修正をリリースノートの機能変更として記載し、 本件を名指しするセキュリティ勧告は公表していない （本記録が確認した範囲）。報道の問い合わせにも回答していない。</td><td class=nowrap><span class="b assess">不十分</span></td><td class=sm>本記録の評価。**残存する露出があり、その回避策が 「利用者が設定を1つ変えること」である場合、 変えるべき理由を製品側から伝えないと回避策は機能しない。** 本件の情報は報道と研究者の記事に依存しており、 それを読まない利用者には届かない。</td></tr></tbody></table></div></div>
+<div id="s20"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>パスワード管理ソフトを組織で配るときは、既定の設定のままで 配らない。設定の初期値を自分たちで決め、固定する。</div><div class=lw>本件で残っている露出は、製品の既定値（メール・ユーザー名の 候補表示が有効）に由来する。修正版へ更新しても、 設定を切らなければメールアドレスは漏れ続ける。 **「最新版にしてある」は本件では防御にならない。**</div><div class=la><b>取るべき行動</b> 導入済みのパスワード管理ソフトについて、端末管理（MDM・ ブラウザポリシー）で設定を固定できるかを確認する。 固定できるなら「Show emails and usernames in autofill suggestions」を無効で配る。できないなら、利用者向けの 手順書に設定変更を明記し、実施状況を確認する。</div></li><li><div class=lp>「暗号化されているから安全」という説明の適用範囲を、 保管の層と UI の層に分けて考える。</div><div class=lw>本件では保管庫の暗号は破られていない。漏れたのは 候補メニューという UI の層からである。 暗号化の強度を根拠にリスクを低く見積もると、 この層の問題が評価から抜け落ちる。</div><div class=la><b>取るべき行動</b> 自組織のリスク評価で「暗号化済み」を理由に低く見積もっている 項目を洗い出し、それぞれについて 「復号された状態で表示・入力される経路」が評価に入っているかを 確認する。</div></li><li><div class=lp>ベンダが「残存する露出を受け入れる」と判断した項目を、 自組織としても受け入れるかを別途判断する。</div><div class=lw>本件で 1Password は当初、氏名とメールについて照合を維持し 残存露出を受け入れる立場を示していた。後に方針を変えたが、 メールについては設定での無効化に留まっている。 **ベンダのリスク受容は、利用者のリスク受容とは別物である。**</div><div class=la><b>取るべき行動</b> 重要な SaaS・クライアントソフトについて、ベンダが 「仕様である」「リスクを受容した」と説明した項目を記録し、 自組織で許容できるかを年1回見直す。許容できないものは 設定・運用・代替製品のどれで埋めるかを決める。</div></li><li><div class=lp>製品のリリースノートだけを監視対象にせず、 研究者の公開と報道も拾う経路を持つ。</div><div class=lw>本件で 1Password が出したのはリリースノートの機能変更の記載 だけで、本件を名指しする勧告は確認できていない。 **リリースノートを読んでも「設定を切るべき理由」は分からない。**</div><div class=la><b>取るべき行動</b> 主要な利用製品について、ベンダの勧告だけでなく 研究者の公開・セキュリティ報道も確認する運用を作る。 少なくとも四半期に1回、製品名での検索結果を確認する担当を決める。</div></li><li><div class=lp>パスワード管理ソフトの保管庫を「解錠したまま」にする運用を 前提にせず、施錠の方針を決める。</div><div class=lw>本件の成立条件は「保管庫が解錠されていること」である。 施錠されていれば候補メニューが出ず、攻撃は最初の段階で止まる。 この条件は本件に限らず、自動入力を狙う攻撃全般に共通する。</div><div class=la><b>取るべき行動</b> 自動施錠の時間を組織の方針として決め（席を離れる時間を想定）、 端末管理で設定する。短くしすぎると利用者が自動入力を 使わなくなるため、生体認証による解錠と組み合わせる。</div></li></ul></div></div>
+<div id="s21"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>機密を扱う UI 部品について、「中身が読めないこと」と 「表示の形が機密に依存しないこと」を別々に検証する。</div><div class=lw>本件では閉じた Shadow DOM が中身の読み取りを確かに防いでいた。 破られたのは**メニューの高さが候補数に比例する**という 表示側の性質である。容器の強度と形の情報量は別の話である。</div><div class=la><b>取るべき行動</b> 自社の実装で「機密に応じて出し分ける UI」を洗い出す （検索候補・メンション候補・権限別メニュー・エラー表示）。 それぞれについて、①出るか出ないか ②大きさ ③応答時間 の 3つが機密に依存していないかを1つずつ確認する。</div></li><li><div class=lp>入力値との部分一致で候補を絞る実装を、 識別子（タイトル・ID）との照合に置き換えられないか検討する。</div><div class=lw>本件の修正はまさにこれである——カードは番号ではなくタイトルで、 身元情報は氏名ではなく項目のタイトルで照合するよう変更された。 **機密そのものを照合に使わなければ、絞り込みの結果から 機密が漏れる経路は閉じる。**</div><div class=la><b>取るべき行動</b> 候補の絞り込みを実装している箇所で、照合に使っている値が 機密かどうかを確認する。機密なら、利用者が付けたラベルや 非機密の識別子で照合する設計に変えられるかを検討する。</div></li><li><div class=lp>表示の有無・大きさで情報が漏れる経路を潰せない場合は、 再計算のレート制限を入れる。</div><div class=lw>本件の総当たりは1試行がレンダリングの1フレームで終わる。 BleepingComputer の試験では実証ページが「1Password が応答を 停止した」と表示し約25秒の停止が入っており、 何らかの抑制が働いた可能性がある。 **1文字あたりのコストを上げれば、15秒の攻撃は成立しなくなる。**</div><div class=la><b>取るべき行動</b> 候補の絞り込みを行う処理に、同一ページ・同一入力欄からの 短時間の連続呼び出しに対する抑制を入れる。 正当な利用者の入力速度（毎秒数文字）を超える頻度を 閾値にする。</div></li><li><div class=lp>自動入力の UI を、利用者の明示的な操作なしに 描画しない設計を検討する。</div><div class=lw>本件では、ページが自分で作った入力欄にフォーカスを当てるだけで 候補メニューが描かれた。**利用者のクリックを起点にすれば、 ページ側からの総当たりは成立しない。**</div><div class=la><b>取るべき行動</b> 自社の入力支援 UI について、描画の起点が 「プログラムからのフォーカス」か「利用者の操作」かを確認する。 前者なら、信頼できる操作（ブラウザが isTrusted を立てる イベント）に限定できるかを検討する。</div></li><li><div class=lp>クリックジャッキング対策の有効性を、 「クリックを奪われるか」だけで評価しない。</div><div class=lw>1Password の既存の勧告は「自動入力要素とのインタラクション なしに情報へアクセスすることはできない」と述べていた。 本件はアクセスせずに推測しており、 **その前提が守っていた範囲の外から成立している。**</div><div class=la><b>取るべき行動</b> 自社の UI に対する脅威モデルを見直し、 「直接読む」「クリックを奪う」に加えて 「観測して推測する」を攻撃の型として明示的に加える。</div></li></ul></div></div>
+<div class="blk " id="s22"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> 組織で 1Password のブラウザ拡張（Chromium 系）を使っており、 「Show emails and usernames in autofill suggestions」が 有効のままになっている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> パスワード管理ソフトの保管庫に、氏名・住所などの身元情報や 決済カード情報を保存している。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 業務時間中は保管庫を解錠したままにする運用になっており、 自動施錠の時間を組織として決めていない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 自社の製品・社内システムで、入力値との部分一致によって 候補を絞り込む UI（検索候補・メンション候補）を実装しており、 その照合対象に機密情報が含まれている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 機密を扱う UI を iframe・Shadow DOM・別ウィンドウなどの 「読めない容器」に入れることで保護しているが、 その容器の表示有無・大きさ・応答時間が 機密に依存していないかを検証していない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> ベンダが「仕様である」「残存リスクを受容した」と説明した事項を 記録しておらず、自組織として許容するかの判断を行っていない。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s23"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月1日（8.12.48）・2026年12月15日（8.12.50） 1Password（AgileBits）</span> <a href="https://releases.1password.com/b5x/stable" target="_blank" rel="noreferrer noopener nofollow">1Password in the browser — Release notes（releases.1password.com）</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（一次公表。本記録が2026年12月19日に取得し、次を確認した—— **8.12.48（2026年12月1日公開）**「ブラウザ拡張のインラインメニューの クレジットカード候補が、カード番号ではなくカードのタイトルで 照合されるようになりました」、 **8.12.50（2026年12月15日公開）**「フォームの身元情報の候補が、 保存された氏名ではなく身元情報のタイトルで照合されるように なりました」「1Password ブラウザ拡張でメールとユーザー名の 候補表示をオフにできるようになりました」（いずれも原文英語の訳）。 **本件を名指しする記述・脆弱性の修正である旨の記述は無い。** 報告者が示すビルド番号（8.12.48.25・8.12.50.20）の個別ページは 404 であった。）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月17日 Terra（研究者 Oren Yomtov）</span> <a href="https://terra.security/blog/1leak-1password-autofill-leak" target="_blank" rel="noreferrer noopener nofollow">1Leak — 1Password Autofill Leak</a> <span class="b kind">ブログ</span><span class=sm>（報告者による公開記事（原文英語）。本記録が取得して確認した。 報告の経緯（2026年10月・HackerOne・対象 8.12.41.1）、 仕組み（閉じた Shadow DOM・elementFromPoint によるメニュー高の計測・ 1試行＝1フレーム・Tóth の手法による隠蔽）、 検証時間（カード3枚の前後4桁が約15秒、メールアドレスが追加30秒未満）、 修正の経緯（12月1日の 8.12.48.25・12月8日の方針変更・ 12月15日の 8.12.50.20）、メールアドレスが既定設定で残ること、 回避策（設定での無効化）、1Password のクリックジャッキング勧告からの 引用は、この出典に基づく。）</span></li></ol></div><div class=rg><div class=rgt>技術的背景・先行事例</div><ol><li><span class=rid>[5]</span> <span class=sm>2026年8月（DEF CON 33 での発表） Marek Tóth</span> DEF CON 33 — パスワード管理ソフトの自動入力に対する DOM ベースの拡張機能クリックジャッキング <span class="b kind">調査レポート</span><span class=sm>（技術的背景。本件の隠蔽手法（入力欄と候補メニューを利用者から 隠す）の土台であると報告者自身が述べている（出典1・2）。 **本記録は発表資料そのものを取得していない**ため、 availability は not_published とし、出典1・2の言及として扱う。 発表の正式な題名・日付も本記録は確認できていない。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月18日19時54分 UTC BleepingComputer</span> <a href="https://www.bleepingcomputer.com/news/security/side-channel-attack-could-leak-1password-vault-data-to-any-site/" target="_blank" rel="noreferrer noopener nofollow">Side-channel attack could leak 1Password vault data to any site</a> <span class="b kind">記事</span><span class=sm>（報道。取得対象（氏名・身元情報のラベル・カードの前後4桁・ メールアドレス）、所要時間15〜30秒、同媒体による再現試験の結果 （Chrome・Edge で漏えいを確認できず、試行回数は Edge 26回・ Chrome 12回、保管庫は最大10件、実証ページが「1Password が応答を 停止した」と表示し約25秒の停止）、1Password から回答を得ていない ことは、この出典に基づく。）</span></li><li><span class=rid>[4]</span> <span class=sm>2026年12月18日17時42分 UTC iThome（台湾）</span> <a href="https://www.ithome.com.tw/news/181479" target="_blank" rel="noreferrer noopener nofollow">密碼管理工具1Password自動填入功能藏漏洞，惡意網頁無須使用者點擊即可推算個資</a> <span class="b kind">記事</span><span class=sm>（報道（繁体中国語）。検証時間（約15秒で3枚のカードの前後各4桁、 メールアドレス1件を含めて30秒未満）、修正の内容 （12月1日の 8.12.48.25 はカード番号ではなく項目タイトルで照合、 12月15日の 8.12.50.20 は身元情報も同様）、 設定変更の手順（Autofill &amp; save → Suggestions → 「Show emails and usernames in autofill suggestions」を切る）は この出典でも確認できる。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s24"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月19日</span> <span class="b rev">新規作成</span> BleepingComputer（2026年12月18日）と iThome（同日）の報道を起点に 作成し、報告者の公開記事（terra.security／原文英語）を取得して 報告の経緯・仕組み・検証時間・修正の経緯・残存する露出・回避策を 確認した。さらに一次資料である 1Password の公式リリースノート （releases.1password.com/b5x/stable）を取得し、 8.12.48 が2026年12月1日公開でカード候補の照合をタイトルに変更した こと、8.12.50 が同12月15日公開で身元情報の照合をタイトルに変更し メール・ユーザー名の候補表示を切る設定を追加したことを確認した。 報告者が示すビルド番号（8.12.48.25・8.12.50.20）の個別ページは 404 であり、系列のリリースノートで内容と日付が一致することを もって裏付けとし、discrepancies に self_unverified として記した。 BleepingComputer が再現に失敗している点、1Password が本件を 名指しする勧告を公表していない点も discrepancies に残した。 同じ 1Password をめぐる別事案（従業員の GitHub 侵害に起因する 顧客情報の持ち出し・INC-2026-1319）とは別の事象である。</li></ul></div></div>
+<div class="blk " id="s25"><h3>タグ</h3><span class="b tag">1Password</span><span class="b tag">AgileBits</span><span class="b tag">パスワード管理</span><span class="b tag">ブラウザ拡張</span><span class="b tag">サイドチャネル</span><span class="b tag">自動入力</span><span class="b tag">Shadow DOM</span><span class="b tag">クリックジャッキング</span><span class="b tag">Terra</span><span class="b tag">DEF CON 33</span><span class="b tag">CVE 未採番</span><span class="b tag">既定値</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-19 14:25 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
