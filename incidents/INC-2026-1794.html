@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>ツアービスでログイン回避の流出 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1794</span>ツアービスでログイン回避の流出</h1>
+<header class="site-header">
+  <p class="subtitle">**韓国の旅行プラットフォーム「투어비스（ツアービス）」で、攻撃者が サービスの脆弱性を突いて「ログイン確認の手続き」を迂回し、 顧客の個人情報を無断で照会した**〈重要〉—— **運営会社の타이드스퀘어（タイドスクエア）は2026年12月21日、 個人情報保護法第34条に基づく公示とメール通知を行い、 氏名・会員番号・ID・電話番号・メールアドレス・会員状態の6項目が 流出したと説明した**（出典1）。 **流出の時間帯は12月17日23時ごろから18日5時30分ごろまでの約6時間30分で、 会社は18日0時41分に流出を確認して関連サーバを停止したとしている**（出典1）〈重要〉—— **つまり「確認して遮断した」と書かれた時刻のあとも、 公示が示す流出の時間帯は約4時間50分続いている**（算出は本記録）〈齟齬1〉—— **公示はこの食い違いを説明していない。** **決済情報とクレジットカード情報は流出していないとされる**（出典1）。 **流出規模は「일부 고객（一部の顧客）」としか書かれておらず、人数は公表されていない** （出典1。確認は本記録）〈未確定1〉—— **ツアービスはカカオ・ネイバー・SKテレコムなど外部プラットフォームと提携して 旅行サービスを提供しているため、規模が大きくなりうるという見方がある**（出典2）。 **会社は攻撃期間中に発行されたログイン情報をすべて削除し、 攻撃に使われたIPを遮断したうえで、脆弱性の根本修正と追加被害の監視を続けているとする** （出典1）〈重要〉—— **個人情報保護委員会と韓国インターネット振興院（KISA）への届け出も済ませている。**</p>
+  <div><span class="b type">不正アクセス・侵害</span><span class="b type2">意図せぬ露出（設定不備等で外部から到達可能だった）</span><span class="b st">続報が続いている</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月21日（会社の公示・メール通知）</span>
+  <span>最終更新: 2026年12月21日</span>
+</div>
+
+<div class="lead"><p><strong>この事案の肝は「ログインを突破した」のではなく「ログインの確認を迂回した」ことである</strong> （出典1。整理は本記録）〈重要〉—— <strong>攻撃者は正規の資格情報を使っていない。</strong> <strong>会社の表現をそのまま読めば、本人確認が成立していない要求に対して、 サービスが顧客情報を返してしまっていた。</strong> <strong>流出した6項目には決済情報が含まれない</strong>（出典1）〈重要〉—— <strong>その代わりに、氏名・電話番号・メールアドレス・会員番号・会員状態という 「連絡を取り、本物らしく名乗るのに十分な一式」が揃っている。</strong> <strong>会社自身がスミッシング・ボイスフィッシングへの注意を呼びかけ、 カカオ・ネイバー・アップルの簡易ログイン連携のログイン履歴を 確認するよう求めている</strong>（出典1）。 <strong>本記録が最も重く見るのは、公示の中にある時刻の食い違いである</strong> （本記録の評価）〈重要〉—— <strong>「18日0時41分に確認して直ちにサーバを停止し攻撃を遮断した」と書きながら、 流出の時間帯は「18日5時30分ごろまで」とされている。</strong> <strong>約4時間50分のずれがあり、公示はその理由に触れていない</strong>〈齟齬1〉。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="経過">経過</a></li><li><a href="#s12" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s13" title="波及の構造">波及の構造</a></li><li><a href="#s14" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s15" title="対応の評価">対応の評価</a></li><li><a href="#s16" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s17" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s18" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s19" title="出典">出典</a></li><li><a href="#s20" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s21" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>9</span></div><ul><li><span class=ui>流出の対象となった顧客の人数（「一部の顧客」としか示されていない）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>悪用された脆弱性の種類・対象のエンドポイント・「ログイン情報」が何を指すか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>2026年12月18日0時41分の「確認」の端緒（自社の監視か、外部からの指摘か）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>個人情報保護委員会・KISA への届け出の日時、当局の対応状況</span><span class="b rsn">公表されていない</span></li><li><span class=ui>補償の有無・内容</span><span class="b rsn">公表されていない</span></li><li><span class=ui>提携先（カカオ・ネイバー・SKテレコム）経由の会員が対象に含まれるか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>決済情報・クレジットカード情報が流出しなかった理由（保護境界の分離によるものか）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>「관련 서버」（関連サーバ）として停止した範囲と、停止していた時間</span><span class="b rsn">公表されていない</span></li><li><span class=ui>照会された要求の件数と対象人数の対応関係</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>주식회사 타이드스퀘어（タイドスクエア）</span><span class="b role">被害組織</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**「투어비스（ツアービス）」の運営会社であり、 2026年12月21日に個人情報保護責任者名義で公示を出した主体である** （出典1）〈重要〉—— **代表取締役は윤민（ユン・ミン）、所在地はソウル特別市中区南大門路78。** **ISO/IEC 27001（情報保護経営システム）の認証表示をサイトに掲げている** （出典1。確認は本記録）。</p><p class=org-p><span class=org-l>影響</span>**顧客の個人情報6項目が流出し、 脆弱性の根本修正と追加被害の監視を継続している**（出典1）〈重要〉—— **被害規模・補償については公表していない**〈未確定1〉〈未確定5〉。</p></div></div><div class=org><div class=org-h><span class=org-n>개인정보보호위원회（個人情報保護委員会・PIPC）</span><span class="b role">監督官庁</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**会社が届け出を行い、調査に協力しているとする監督官庁である**（出典1）〈重要〉—— **公示は個人情報保護法第34条（流出等の通知・申告）に基づくものである。** **当局側の公表・検査着手の有無は確認できていない**〈未確定4〉。</p></div></div><div class=org><div class=org-h><span class=org-n>한국인터넷진흥원（韓国インターネット振興院・KISA）</span><span class="b role">監督官庁</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**会社が届け出を行った機関である**（出典1）〈重要〉—— **公示は被害相談の窓口として個人情報侵害申告センター（118・privacy.kisa.or.kr）も 案内している。**</p></div></div><div class=org><div class=org-h><span class=org-n>カカオ・ネイバー・SKテレコム・Apple</span><span class="b role">プラットフォーム事業者</span><span class="b lc">推定</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**ツアービスが提携する外部プラットフォーム、 および簡易ログイン（소셜 로그인）の連携先である**（出典1・2）〈重要〉—— **会社は利用者に対し、カカオ・ネイバー・アップルのアカウントに 連携されたログイン履歴を確認するよう求めている（出典1）。** **これらのプラットフォーム側で不正ログインが起きたという公表は無い** （本記録の確認）〈未確定6〉—— **提携による規模拡大の見立ては報道のものである**〈齟齬3〉。</p></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>公示が示す流出の時間帯の長さ</span><span class="b conf">約</span><span class="b org">公表値</span></div><div class=fv>6.5<span class=fu>時間</span></div><div class=fn>**2026年12月17日23時ごろから18日5時30分ごろまでである**（出典1）〈重要〉—— **起点記事（出典2）も「약 6시간 30분간 이어졌다」（約6時間30分続いた）と書く。** **「ごろ」が両端に付いているため、本記録は confidence を approx とした。**</div></div><div class=fig><div class=fh><span class=fl>流出の開始から会社が流出を確認するまでの時間</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>1.68<span class=fu>時間</span></div><div class=fn>**17日23時ごろ → 18日0時41分で約1時間41分である**（出典1。算出は本記録）〈重要〉—— **本記録の評価では、深夜帯にこの速さで気づいたこと自体は評価できる。** **ただし「確認した」の中身（監視による検知か、外部からの指摘か）は 公示に書かれていない**〈未確定3〉。</div></div><div class=fig><div class=fh><span class=fl>会社が「遮断した」とする時刻から、公示が示す流出の終わりまでの時間</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>4.82<span class=fu>時間</span></div><div class=fn>**18日0時41分（遮断したとされる時刻）から5時30分ごろ（流出の終わり）まで 約4時間50分である**（出典1。算出は本記録）〈重要〉〈齟齬1〉—— **本記録の評価では、この数字が本件の読みどころである**—— **①遮断が段階的で、0時41分の措置では止まり切らなかった、 ②流出の時間帯を後から調査で確定し、0時41分の記述は初動の時刻にすぎない、 ③公示の時刻のどちらかが誤り、のいずれかになる。** **公示はこの点に触れていない。**</div></div><div class=fig><div class=fh><span class=fl>流出した個人情報の項目数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>6<span class=fu>項目</span></div><div class=fn>**「이름, 회원번호, 아이디(ID), 전화번호, 이메일 주소, 회원 상태」 （氏名、会員番号、ID、電話番号、メールアドレス、会員状態。訳は本記録）である** （出典1）〈重要〉—— **決済情報とクレジットカード情報は流出していないと明記されている。** **起点記事は「휴대전화번호」（携帯電話番号）と書くが、 公示は「전화번호」（電話番号）である**（本記録の照合）—— **本記録は公示の表現を採った。**</div></div><div class=fig><div class=fh><span class=fl>流出の確認から公示・本人通知までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>3<span class=fu>日</span></div><div class=fn>**12月18日0時41分の確認から12月21日の公示・メール通知まで3日である** （出典1。算出は本記録）〈重要〉—— **韓国の個人情報保護法が求める72時間の通知期限にほぼ一致する （本記録の整理）。** **本記録の評価では、期限いっぱいまで使った形であり、 その間に何を確定させたのかは公示から読み取れない**〈未確定3〉。</div></div><div class=fig><div class=fh><span class=fl>流出の対象となった顧客数</span><span class="b conf">最少</span><span class="b org">公表値</span></div><div class=fv>0<span class=fu>名</span></div><div class=fn>**公表されていない**〈重要〉〈未確定1〉—— **公示は「일부 고객님의 개인정보가 유출된 사실을 확인하였습니다」 （一部のお客様の個人情報が流出した事実を確認しました。訳は本記録）とするだけで、 人数を示していない（出典1。確認は本記録）。** **値 0 は「公表値が存在しない」ことを表す置きであり、 被害が無いという意味ではない（本記録の注記）。** **会社は会員がログインして自分の流出有無を照会できる窓口を設けており、 個別の確認は可能だが総数は分からない（本記録の整理）。**</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**公表されているのは「サービスの脆弱性を利用してログイン確認の手続きを迂回し、 顧客情報を無断で照会した」という1文と、流出の時間帯だけである** （出典1。整理は本記録）〈重要〉—— **脆弱性の種類・要求の形・IoC は公表されていない**〈未確定2〉。 **本記録は手口を再構成せず、公表の範囲から言えることだけを書く**（本記録の方針）。 **分かっていることは4点である**—— **①正規の資格情報は使われていない（「ログイン確認の手続きを迂回」）、 ②返ったのは会員の属性情報6項目で、決済情報は含まれない、 ③攻撃の期間中に「ログイン情報」が発行されており、会社はそれを事後に全削除した、 ④攻撃元のIPは特定され遮断された。** **③は、迂回の結果としてセッションないしトークンが発行されていたことを示唆する** （本記録の読み）—— **公示が「공격 기간에 발급된 로그인 정보를 모두 삭제했습니다」 （攻撃期間に発行されたログイン情報をすべて削除しました。訳は本記録）と 書いているためである。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**サービスの脆弱性を利用してログイン確認の手続きを迂回し、 本人確認が成立しないまま会員情報へ到達した**（出典1）〈重要〉—— **開始は2026年12月17日23時ごろ。**</div><div class=fn>根拠: **公示の記述——「외부 공격자가 투어비스 서비스의 보안 취약점을 이용해 로그인 확인 절차를 우회하고 고객 정보를 무단으로 조회했습니다」 （外部の攻撃者がツアービスのサービスの脆弱性を利用して ログイン確認の手続きを迂回し、顧客情報を無断で照会しました。訳は本記録）** （出典1。本記録が原文を取得）。</div></li><li><div class=stg><span class="b stage">2. 収集</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**会員の氏名・会員番号・ID・電話番号・メールアドレス・会員状態が 無断で照会された**（出典1）〈重要〉—— **決済情報とクレジットカード情報は流出していないとされる。** **公示が示す流出の時間帯は18日5時30分ごろまでで、 会社が遮断したとする0時41分より約4時間50分あとまで続いている**〈齟齬1〉。</div><div class=fn>根拠: **公示の「1. 유출된 개인정보 항목」および「2. 유출된 시점과 경위」 （出典1。本記録が原文を取得）。** **照会された件数・人数は公表されていない**〈未確定1〉。</div></li><li><div class=stg><span class="b stage">3. 永続化</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**攻撃の期間中に「ログイン情報」が発行されており、 会社は事後にそれをすべて削除した**（出典1）〈重要〉—— **「공격 기간에 발급된 로그인 정보를 모두 삭제했습니다」 （攻撃期間に発行されたログイン情報をすべて削除しました。訳は本記録）。**</div><div class=fn>根拠: **公示の「4. 회사의 대응 조치」（出典1。本記録が原文を取得）。** **何が「ログイン情報」なのか（セッション・トークン・自動ログインの記憶）は 説明されていない**〈未確定2〉。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>侵入から検知まで</div><div class=mv>約1時間41分（2026年12月17日23時ごろの流出開始 → 18日0時41分の確認）</div><div class=fn>**深夜帯としては速い（本記録の評価）**〈重要〉——
+**ただし「確認」の端緒は公示に書かれていない**〈未確定3〉——
+**自社の監視が拾ったのか、外部からの指摘だったのかで、
+この数字の意味は変わる。**</div></div><div class=met><div class=ml>検知から封じ込めまで</div><div class=mv>公示は「0時41分に確認して直ちに関連サーバを中断し攻撃を遮断した」とするが、流出の時間帯は5時30分ごろまで続いている（約4時間50分のずれ）</div><div class=fn>**本件で最も重い論点である**〈重要〉〈齟齬1〉——
+**本記録の評価では、読み方は3つある**——
+**①遮断が段階的で0時41分の措置では止まり切らなかった、
+②流出の時間帯を後日の調査で確定し、0時41分は初動の時刻にすぎない、
+③どちらかの時刻が誤り。**
+**公示はこの点に触れていない。**
+**続報で確認すべき最優先の項目である（本記録の判断）。**</div></div><div class=met><div class=ml>検知から公表まで</div><div class=mv>3日（2026年12月18日0時41分の確認 → 12月21日の公示掲出）</div><div class=fn>**韓国の個人情報保護法が求める72時間にほぼ一致する（本記録の整理）**〈重要〉——
+**期限いっぱいを使った形であり、
+その間に規模を確定できたわけではない（人数は非公表のまま）。**</div></div><div class=met><div class=ml>検知から本人通知まで</div><div class=mv>3日（12月21日に対象顧客へ案内メールを送付。あわせて会員が自分の流出有無を照会できる窓口を公開）</div><div class=fn>**公示と同日である**（出典1・2）〈重要〉——
+**本記録の評価では、照会窓口を用意した点は実務的に良い**——
+**項目が顧客ごとに異なる事案では、一斉通知だけでは伝わらない。**
+**一方、総数を示さないまま個別照会だけを出す形は、
+社会に対する説明としては不足する（本記録の判断）。**</div></div><div class=met><div class=ml>検知から復旧まで</div><div class=mv>脆弱性の根本修正は「パッチ作業を継続中」（2026年12月21日時点・完了時期の記載なし）</div><div class=fn>**「취약점을 근본적으로 고치는 패치 작업과 추가 피해 감시를 계속하고 있습니다」
+（脆弱性を根本的に直すパッチ作業と追加被害の監視を続けています。訳は本記録）**
+（出典1）〈重要〉——
+**「근본적으로」（根本的に）という語を使っている一方、
+公示の時点で未完了であることも明示している（本記録の整理）。**</div></div><div class=met><div class=ml>検知から当局報告まで</div><div class=mv>個人情報保護委員会と韓国インターネット振興院（KISA）へ届け出済み（日時は非公表）</div><div class=fn>**「개인정보보호위원회와 한국인터넷진흥원(KISA)에 신고하고 조사에 협조하고 있습니다」
+（個人情報保護委員会と韓国インターネット振興院に届け出て、
+調査に協力しています。訳は本記録）**（出典1）〈重要〉——
+**届け出の日時は示されていない**〈未確定4〉。</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**攻撃期間中に発行された「ログイン情報」をすべて削除した**（出典1）〈重要〉——
+**個々の不正発行を識別して消すのではなく、期間で切って一括で無効化している。**</div><div class=fn><b>トレードオフ:</b> **確実さを取り、正規の利用者の利便を捨てている**（本記録の評価）〈重要〉——
+**同じ時間帯にログインしていた正規の会員も再ログインを強いられる。**
+**逆に不正発行だけを選んで消そうとすれば、
+選別の精度に依存し、取りこぼしが残る。**
+**本記録の判断では、発行経路を記録していない状態では、
+期間で切る以外に確実な方法が無い。**</div></li><li><div class=ui>**流出項目・時間帯・経緯・対応・相談窓口・権利救済の方法までは示す一方、
+人数を示していない**（出典1）〈重要〉——
+**代わりに会員が自分の流出有無を照会できる窓口を設けた。**</div><div class=fn><b>トレードオフ:</b> **個別の確認手段を取り、社会に対する規模の説明を捨てている**
+（本記録の評価）〈重要〉——
+**人数を出せば「確定していない数字」が独り歩きする恐れがある一方、
+出さなければ事案の重さを外から測れない。**
+**本件では報道が提携先の広さから規模拡大の可能性を推測しており（出典2）、
+空白が推測で埋められている。**</div></li><li><div class=ui>**関連サーバを一時停止して攻撃を遮断したが、
+サービス全体の停止は行っていない**（出典1。確認は本記録）〈重要〉——
+**本記録が2026年12月21日に確認した時点で、
+ツアービスのサイトは通常どおり稼働している。**</div><div class=fn><b>トレードオフ:</b> **可用性を取り、「修正が完了する前にサービスを開けている」状態を受け入れている**
+（本記録の評価）〈重要〉——
+**公示は脆弱性の修正を「継続中」としており、
+根本修正が終わる前に営業を続けている。**
+**旅行予約は決済と日程が絡むため全面停止の代償が大きく、
+この判断自体は理解できる（本記録の判断）。**</div></li></ul></div>
+<section id="s6"><h2>突破されたのはログインではなく、ログインを確認する手続きのほうだった<span class="b slot">原因・手口</span></h2><p><strong>会社の説明を正確に読むと、攻撃者は資格情報を手に入れていない</strong>（出典1。整理は本記録）〈重要〉—— <strong>「보안 취약점을 이용해 로그인 확인 절차를 우회하고」（脆弱性を利用してログイン確認の手続きを迂回し。訳は本記録）である。</strong> <strong>パスワードリスト型でも、総当たりでも、フィッシングでもない。</strong></p>
+<p><strong>つまり、本人確認が成立していない要求に対して、サービスが会員情報を返した</strong>（本記録の読み）〈重要〉—— <strong>この型の不備は、認証そのものを強くしても塞がらない。</strong> <strong>多要素認証を入れても、確認を迂回できる経路が残っていれば同じである。</strong></p>
+<p><strong>さらに、迂回の結果として「ログイン情報」が発行されていたとみられる</strong>〈重要〉—— <strong>会社が「공격 기간에 발급된 로그인 정보를 모두 삭제」（攻撃期間に発行されたログイン情報をすべて削除）したと書いているためである（出典1）。</strong> <strong>本記録の読みでは、攻撃者は「ログイン済みの会員」として振る舞える状態を作れていた可能性がある。</strong> <strong>利用者に対してカカオ・ネイバー・アップルの簡易ログイン連携のログイン履歴を確認するよう求めているのも、これと整合する。</strong></p>
+<p><strong>ただし、脆弱性の分類は公表されていない</strong>〈未確定2〉—— <strong>トークン検証の欠落なのか、識別子の直接参照なのか、セッション管理の不備なのかは分からない。</strong></p></section>
+<section id="s7"><h2>6項目・約6時間30分——決済情報は出ていないが、連絡先の一式は揃っている<span class="b slot">被害規模・影響範囲</span></h2><p><strong>流出したのは氏名・会員番号・ID・電話番号・メールアドレス・会員状態の6項目である</strong>（出典1）〈重要〉—— <strong>決済情報とクレジットカード情報は流出していないと明記されている。</strong></p>
+<p><strong>本記録の評価では、この6項目の組み合わせは「連絡を取り、本物らしく名乗る」のに十分である</strong>〈重要〉—— <strong>会員番号と会員状態を知っている相手から「ツアービスです、会員番号○○の件で」と連絡が来れば、本物と区別しにくい。</strong> <strong>会社自身が、認証番号・パスワード・カード番号を尋ねる連絡や出所不明のリンクへの注意を呼びかけている（出典1）。</strong></p>
+<p><strong>流出の時間帯は12月17日23時ごろから18日5時30分ごろまでの約6時間30分</strong>（出典1）〈重要〉—— <strong>深夜から早朝にかけてであり、人の目が最も薄い時間帯にあたる（本記録の整理）。</strong></p>
+<p><strong>人数は公表されていない</strong>〈未確定1〉—— <strong>公示は「일부 고객」（一部の顧客）とだけ書く。</strong> <strong>会員がログインして自分の流出有無を照会できる窓口はあるが、総数は分からない（本記録の確認）。</strong> <strong>報道は、ツアービスがカカオ・ネイバー・SKテレコムなどと提携していることから規模が大きくなりうると見ているが、これは会社の公表ではない</strong>（出典2）〈齟齬3〉。</p></section>
+<section id="s8"><h2>1時間41分で確認し、3日で公示した——ただし「遮断した時刻」のあとも流出が続いている<span class="b slot">組織の対応</span></h2><p><strong>時系列は公示の中に全部書かれている</strong>（出典1。整理は本記録）〈重要〉——</p>
+<p><strong>12月17日23時ごろ流出開始、18日0時41分に確認して関連サーバを停止、18日5時30分ごろまで流出、その後ログイン情報の全削除と攻撃IPの遮断、当局への届け出、12月21日に公示とメール通知。</strong></p>
+<p><strong>ここに整合しない箇所がある</strong>〈重要〉〈齟齬1〉—— <strong>「0時41分に確認して直ちに関連サーバを中断するなど攻撃を遮断した」と書きながら、流出の時間帯は「5時30分ごろまで」とされている。</strong> <strong>約4時間50分のずれで、公示はその理由に触れていない（本記録の確認）。</strong></p>
+<p><strong>本記録の評価では、読み方は3つある</strong>—— <strong>①遮断が段階的で、0時41分の措置では止まり切らなかった。②流出の時間帯を後日の調査で確定したもので、0時41分は「最初に気づいた時刻」にすぎない。③どちらかの時刻が誤り。</strong></p>
+<p><strong>どれであっても、対応の評価は変わる</strong>（本記録の判断）〈重要〉—— <strong>①なら封じ込めの検証が足りていない。②なら公示の書き方が、速さを実際より良く見せている。③なら公示の精度の問題になる。</strong> <strong>続報で最優先に確認すべき点である。</strong></p></section>
+<section id="s9"><h2>公示が利用者に求めていること——パスワード変更と、簡易ログイン履歴の確認<span class="b slot">対策・注意喚起</span></h2><p><strong>公示は「고객님께서 하실 수 있는 일」（お客様ができること）として3つを挙げている</strong>（出典1。訳は本記録）〈重要〉——</p>
+<p><strong>①ツアービスをかたる電話・ショートメッセージ・メールに注意する（「투어비스는 전화나 문자로 인증번호·비밀번호·카드번호를 묻지 않습니다」＝ツアービスは電話やショートメッセージで認証番号・パスワード・カード番号を尋ねません）。出所の不確かなリンクは押さない。</strong></p>
+<p><strong>②ツアービスのパスワードを変更する。同じパスワードを他のサービスでも使っているなら、そちらも変更する。</strong></p>
+<p><strong>③カカオ・ネイバー・アップルのアカウントに連携されたログイン履歴を確認し、知らない記録があれば窓口へ連絡する。</strong></p>
+<p><strong>相談窓口は電話1522-5149とメール privacy@tidesquare.com、権利救済として個人情報紛争調停委員会（1833-6972）と個人情報侵害申告センター（118）を案内している</strong>（出典1）。</p>
+<p><strong>本記録の評価では、②と③の組み合わせに意味がある</strong>〈重要〉—— <strong>②はパスワードが流出していなくても求めるべき予防であり、③は不正に発行されたセッションが残っていないかを利用者側から確かめさせるものである。</strong> <strong>会社が「攻撃期間に発行されたログイン情報を全削除した」と述べているのに③を求めるのは、全削除で取りこぼしがありうると考えているためとみられる（本記録の読み）。</strong></p></section>
+<section id="s10"><h2>「個人情報保護法第34条に基づく公示」という型が、説明の質を底上げしている<span class="b slot">評価・解釈</span></h2><p><strong>この公示は、構成が法律の求める項目に沿っている</strong>（出典1。整理は本記録）〈重要〉—— <strong>流出項目／流出の時点と経緯／利用者ができること／会社の対応措置／被害申告・相談窓口／権利救済の方法、の6節である。</strong> <strong>韓国の個人情報保護法第34条が通知すべき事項を定めているため、書く側が何を書くかで迷う余地が小さい（本記録の読み）。</strong></p>
+<p><strong>本記録の評価では、日本の読者にとっての含意はここにある</strong>〈重要〉—— <strong>「何を書くか」が決まっていると、事故対応の最中でも説明の質が一定の水準を下回りにくい。</strong> <strong>本件の公示は、流出の時間帯を分単位で示し、対応措置を4つに分けて列挙し、相談窓口を2系統、権利救済を2機関まで書いている。</strong> <strong>これを事故のさなかに一から考えて書くのは難しい。</strong></p>
+<p><strong>一方で、型に沿うことの限界もある</strong>（本記録の判断）—— <strong>人数は法が必ずしも通知事項として求めないため、空白のまま残った。</strong> <strong>そして時刻の整合（0時41分と5時30分）のような、型が面倒を見てくれない部分で綻びが出ている</strong>〈齟齬1〉。</p></section>
+<div class="blk " id="s11"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年12月17日（木）23時ごろ</td><td class=nowrap></td><td>**外部の攻撃者がツアービスのサービスの脆弱性を利用して ログイン確認の手続きを迂回し、顧客情報の無断照会を始めた**（出典1）〈重要〉—— **公示の表現は「유출 시점: 2026년 12월 17일(목) 23시경부터」 （流出時点: 2026年12月17日（木）23時ごろから。訳は本記録）。**</td></tr><tr><td class="sm nowrap tw">2026年12月18日（金）0時41分</td><td class=nowrap></td><td>**会社が流出を確認し、関連サーバを停止するなど攻撃を遮断したとする**（出典1）〈重要〉—— **「회사는 12월 18일 0시 41분 유출을 확인하고 곧바로 관련 서버를 중단하는 등 공격을 차단했습니다」（会社は12月18日0時41分に流出を確認し、 直ちに関連サーバを中断するなど攻撃を遮断しました。訳は本記録）。** **発生（17日23時ごろ）からの経過は約1時間41分である（算出は本記録）。**</td></tr><tr><td class="sm nowrap tw">2026年12月18日（金）5時30分ごろ</td><td class=nowrap></td><td>**公示が示す流出の時間帯の終わりである**（出典1）〈重要〉—— **T2（0時41分の遮断）との間に約4時間50分のずれがある（算出は本記録）**〈齟齬1〉—— **遮断が段階的だったのか、流出の範囲を後から特定したのか、 公示は説明していない。**</td></tr><tr><td class="sm nowrap tw">2026年12月18日以降（時期の明示なし）</td><td class=nowrap></td><td>**攻撃期間中に発行されたログイン情報をすべて削除し、 攻撃に使われたIPを遮断した**（出典1）〈重要〉—— **あわせて脆弱性を根本的に修正するパッチ作業と 追加被害の監視を継続しているとする。** **個人情報保護委員会と韓国インターネット振興院（KISA）へ届け出た。**</td></tr><tr><td class="sm nowrap tw">2026年12月21日</td><td class=nowrap></td><td>**個人情報保護法第34条に基づく公示をサイトに掲出し、 対象顧客へ案内メールを送付した**（出典1・2）〈重要〉—— **公示の日付は「2026년 12월 21일」、 差出は「주식회사 타이드스퀘어 개인정보 보호책임자」。** **検知（18日0時41分）から3日である（算出は本記録）。**</td></tr><tr><td class="sm nowrap tw">2026年12月21日</td><td class=nowrap></td><td>**報道（보안뉴스の単独記事）が本件を報じた**（出典2）〈重要〉—— **「다만 별도의 대외 공지나 공식 입장 발표는 아직 내지 않았다」 （ただし別途の対外公示や公式見解の発表はまだ出していない。訳は本記録）と 書いているが、本記録が同日に確認した時点では サイトのトップに公示が掲出されている**（確認は本記録）〈齟齬2〉—— **記事の執筆時点と本記録の確認時点の差とみられる。**</td></tr></tbody></table></div></div>
+<div id="s12"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>「0時41分に遮断した」としながら、流出の時間帯が5時30分ごろまで続いている</span><div class=sm>**同じ公示の中で噛み合っていない**（出典1。本記録が原文を照合）〈重要〉—— **「2. 유출된 시점과 경위」には 「유출 시점: 2026년 12월 17일(목) 23시경부터 12월 18일(금) 05시 30분경까지」 （流出時点: 2026年12月17日（木）23時ごろから12月18日（金）5時30分ごろまで）とあり、** **同じ節の次の文に 「회사는 12월 18일 0시 41분 유출을 확인하고 곧바로 관련 서버를 중단하는 등 공격을 차단했습니다」（会社は12月18日0時41分に流出を確認し、 直ちに関連サーバを中断するなど攻撃を遮断しました）とある。** **差は約4時間50分である（算出は本記録）。** **公示はこの差を説明していない。** **本記録の評価では読み方は3つある**—— **①遮断が段階的で0時41分の措置では止まり切らなかった、 ②流出の時間帯を後日の調査で確定したもので0時41分は初動の時刻にすぎない、 ③いずれかの時刻が誤り。** **どれであっても対応の評価は変わるため、続報で最優先に確認する（本記録の方針）。**</div></li><li><span class="b dk">参照先が変更された</span><span class=ui>報道は「対外公示をまだ出していない」と書いているが、同日に公示が掲出されている</span><div class=sm>**起点記事（出典2）は 「다만 별도의 대외 공지나 공식 입장 발표는 아직 내지 않았다」 （ただし別途の対外公示や公式見解の発表はまだ出していない。訳は本記録）と書く** 〈重要〉—— **本記録が2026年12月21日に確認した時点では、 ツアービスのトップページ上部に 「[투어비스] 개인정보 유출 사실 안내 및 사과의 말씀」が掲出されており、 公示本文（/pc/privacy-info）も公開されている（確認は本記録）。** **公示の日付は「2026년 12월 21일」である。** **記事の執筆（12月21日04:34 UTC＝13時34分 KST）と 公示の掲出の前後関係によるものとみられる（本記録の読み）。** **本記録は公示を一次資料として扱い、事実関係はそちらに依った。**</div></li><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>提携先の広さから被害規模が大きくなりうるという見立ては、報道のものである</span><div class=sm>**起点記事は「투어비스는 카카오와 네이버, SK텔레콤 등 외부 플랫폼과 제휴해 여행 서비스를 제공하고 있어 피해 규모가 커질 수도 있다」 （ツアービスはカカオとネイバー、SKテレコムなど外部プラットフォームと提携して 旅行サービスを提供しているため、被害規模が大きくなる可能性もある。訳は本記録） と書く**（出典2）〈重要〉—— **公示には提携先に関する記述が無く、 提携経由の会員が対象に含まれるかも書かれていない（本記録の確認）**〈未確定6〉。 **本記録はこれを報道の見立てとして記録し、事実としては扱わない。**</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>流出項目の「電話番号」を報道は「携帯電話番号」と書いている</span><div class=sm>**公示は「전화번호」（電話番号）、起点記事は「휴대전화번호」（携帯電話番号）である** （出典1・2。本記録の照合）〈重要〉—— **差は小さいが、固定電話を含むかどうかで 「どの連絡先に偽の連絡が来うるか」が変わる（本記録の整理）。** **本記録は公示の表現を採った。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s13"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>ログイン確認の迂回——認証を通らずに会員情報へ届き、「ログイン済み」の状態まで作られた</div><div class=svgwrap><svg viewBox="0 0 182 834" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,48.0 C91.0,48.0 91.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C91.0,126.0 91.0,197.0 16,197.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,197.0 C91.0,197.0 91.0,268.0 16,268.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,197.0 C91.0,197.0 91.0,346.0 16,346.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C91.0,126.0 91.0,424.0 16,424.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,424.0 C91.0,424.0 91.0,495.0 16,495.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,268.0 C91.0,268.0 91.0,630.0 16,630.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,268.0 C91.0,268.0 91.0,559.0 16,559.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,197.0 C91.0,197.0 91.0,708.0 16,708.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,786.0 C91.0,786.0 91.0,197.0 16,197.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">外部の攻撃者（12月17</text><text x="91.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">日23時ごろ〜18日5時</text><text x="91.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">30分ごろ）</text><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ログイン確認の手続きの迂</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">回（脆弱性の種類は非公表</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="16" y="172.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">투어비스（ツアービス）会</text><text x="91.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">員向けサービス</text><rect x="16" y="236.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="258.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">会員情報6項目（氏名・会</text><text x="91.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">員番号・ID・電話番号・</text><text x="91.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">メール・会員状態）</text><rect x="16" y="314.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="336.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">決済情報・クレジットカー</text><text x="91.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ド情報（流出していないと</text><text x="91.0" y="364.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">明記）</text><rect x="16" y="392.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="414.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃期間中に発行された「</text><text x="91.0" y="428.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ログイン情報」（事後に全</text><text x="91.0" y="442.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">削除）</text><rect x="16" y="470.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="492.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">簡易ログイン連携（カカオ</text><text x="91.0" y="506.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">・ネイバー・Apple）</text><rect x="16" y="534.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="556.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">対象会員（メール通知・流</text><text x="91.0" y="570.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">出有無の照会窓口）</text><rect x="16" y="598.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="620.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">二次被害の経路（スミッシ</text><text x="91.0" y="634.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ング・ボイスフィッシング</text><text x="91.0" y="648.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="16" y="676.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="91.0" y="698.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">個人情報保護委員会・KI</text><text x="91.0" y="712.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">SA（届け出済み・調査協</text><text x="91.0" y="726.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">力中）</text><rect x="16" y="754.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="91.0" y="776.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">提携先（カカオ・ネイバー</text><text x="91.0" y="790.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">・SKテレコム）——対象</text><text x="91.0" y="804.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">に含まれるかは非公表</text></svg></div><div class=fn>タイドスクエアの公示（出典1。本記録が原文を取得）と報道（出典2）から構造を描いた。 左が到達と迂回、中央が返された情報と発行されたセッション、 右が利用者への影響と当局対応である。 脆弱性の種類は公表されていない〈未確定2〉ため、入口は公示の表現のまま置いた。 「ログイン情報が発行されていた」という読みは、 会社が攻撃期間中の発行分を全削除したという記述にもとづく本記録の評価である。 0時41分の遮断と5時30分までの流出のずれは公示が説明していない〈齟齬1〉。 対象人数は公表されていない〈未確定1〉。</div></div></div>
+<div class="blk " id="s14"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">検知した</span><div class=sm>**会社は開始から約1時間41分後（18日0時41分）に流出を確認したとする** （出典1）〈重要〉—— **深夜帯にこの速さで気づいていることから、 何らかの監視が動いていたとみられる（本記録の読み）。** **ただし「確認」の端緒（自社の監視か、外部からの指摘か）は 公示に書かれていない**〈未確定3〉。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>ログイン確認を単一の検査に依存させない（サーバ側での認可の再検査）<span class=sm>　**本記録の評価である**〈重要〉—— **「迂回できた」ということは、 本人確認の成立をどこか1か所の検査に委ねていた可能性が高い。** **データを返す直前に「この要求の主体は、この会員か」を もう一度サーバ側で確かめる作りであれば、迂回だけでは届かない。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**本記録の評価である**〈重要〉—— **0時41分に「確認して遮断した」としながら 流出の時間帯が5時30分まで続いている以上、 その間の照会は止められていないか、 止めたことを確認できていない。** **どちらにせよ、遮断の効果を測る仕組みが足りていない（本記録の判断）。**</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>会員情報を返すAPIに対する発信元・単位時間あたりの照会量の上限<span class=sm>　**本記録の評価である**〈重要〉—— **約6時間30分にわたって照会が続いたのであれば、 量を頭打ちにする仕組みは働いていない。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>決済・カード情報を会員属性と別の保護境界に置く<span class=sm>　**会社は決済情報とクレジットカード情報が流出していないと明記している** （出典1）〈重要〉—— **本記録の評価では、これは分離が効いた結果とみるのが自然である**—— **ただし会社は分離の仕組みを説明していないため、 「たまたま届かなかった」可能性も排除できない**〈未確定7〉。</span></div></td></tr><tr><td class=nowrap><span class="b stage">永続化</span></td><td><span class="b do">公表されていない</span><div class=sm>**不正に発行されたセッションを発行の時点で検知できたかは 公表されていない**（本記録の確認）〈重要〉—— **事後に「攻撃期間に発行されたものを全部消す」という形で まとめて無効化していることから、 個々の不正発行を識別できていなかった可能性がある（本記録の読み）。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>セッション発行の経路を監査可能にする（どの検査を通って発行されたかを記録）<span class=sm>　**本記録の評価である**〈重要〉—— **「攻撃期間に発行されたものを全部消す」対応は確実だが、 正規の利用者も巻き添えで再ログインになる。** **発行経路を記録していれば、消す範囲を絞れる。**</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s15"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**攻撃期間中に発行された「ログイン情報」をすべて削除した**（出典1）〈重要〉——
+**個々の不正発行を識別して消すのではなく、期間で切って一括で無効化している。**</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr><tr><td>**流出項目・時間帯・経緯・対応・相談窓口・権利救済の方法までは示す一方、
+人数を示していない**（出典1）〈重要〉——
+**代わりに会員が自分の流出有無を照会できる窓口を設けた。**</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm></td></tr><tr><td>**関連サーバを一時停止して攻撃を遮断したが、
+サービス全体の停止は行っていない**（出典1。確認は本記録）〈重要〉——
+**本記録が2026年12月21日に確認した時点で、
+ツアービスのサイトは通常どおり稼働している。**</td><td class=nowrap><span class="b assess">評価材料なし</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s16"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>認証を強くしても、「認証の確認を迂回できる経路」は塞がらない。</div><div class=lw>**本件の原因は資格情報の窃取ではなく、 「ログイン確認の手続きの迂回」である**（出典1）〈重要〉—— **多要素認証もパスワードポリシーも、この型の不備には効かない。** **本記録の評価では、認証の強度に投資している組織ほど 「認証は固めてある」という前提で認可の検査を軽く見がちである**—— **固いのは入口であって、入口を通らずに届く経路があるかは別の話である。**</div><div class=la><b>取るべき行動</b> **会員情報を返すエンドポイントを洗い出し、 それぞれについて「要求の主体がその会員であること」を どこで、何回確かめているかを書く。** **確認が1か所しかないものを優先して、 データを返す直前のサーバ側での再検査を足す。** **設計レビューの観点に「認証を通らずにこの経路へ到達できるか」を入れる** （本記録の評価）。</div></li><li><div class=lp>「遮断した」と書くなら、遮断が効いたことを示す数字まで持つ。</div><div class=lw>**本件の公示は「0時41分に確認して直ちに遮断した」としながら、 流出の時間帯を「5時30分ごろまで」としている**（出典1）〈重要〉〈齟齬1〉—— **約4時間50分の差があり、説明が無い。** **本記録の評価では、これは公示の文章の問題ではなく、 封じ込めの効果を測る仕組みの問題として読むべきである**—— **止めたかどうかを「措置を打った」ことで判定していると、 この差が生まれる。**</div><div class=la><b>取るべき行動</b> **封じ込めの完了条件を事前に定義する—— 「措置を実施した」ではなく「対象の挙動が観測されなくなった」で判定する。** **事故報告の雛形に、 ①措置を打った時刻、②挙動が止まったことを確認した時刻、 ③その確認に使ったログ、の3欄を設ける**（本記録の評価）。</div></li><li><div class=lp>人数を出さずに個別照会だけを出すと、空白は外から推測で埋められる。</div><div class=lw>**本件は規模を「일부 고객」（一部の顧客）とだけ述べ、 会員が自分の流出有無を照会できる窓口を設けた**（出典1）〈重要〉—— **その結果、報道が提携先の広さから 「被害規模が大きくなる可能性もある」と推測している（出典2）**〈齟齬3〉。 **本記録の評価では、個別照会は実務として良い手当てだが、 社会に対する説明の代わりにはならない。**</div><div class=la><b>取るべき行動</b> **公表の雛形に「現時点で確定している対象者数」の欄を置き、 確定していないなら「○日時点で調査中・次回更新予定日」まで書く。** **「一部の」で止めない。** **数字が動くことを前提に、更新の約束を添える**（本記録の評価）。</div></li><li><div class=lp>通知すべき事項が決まっていると、事故のさなかでも説明の質が落ちにくい。</div><div class=lw>**本件の公示は韓国の個人情報保護法第34条に沿って6節に構成され、 流出項目・時点と経緯・利用者ができること・会社の対応措置・ 相談窓口・権利救済の方法を書いている**（出典1）〈重要〉—— **本記録の評価では、この水準を事故の最中に一から考えて書くのは難しい。** **型があることが、説明の下限を支えている。**</div><div class=la><b>取るべき行動</b> **自社の公表雛形を、法令・ガイドラインが求める通知事項から逆算して作っておく。** **最低限、①流出項目、②時間帯、③経緯、④自社の措置、 ⑤利用者が取るべき行動、⑥相談窓口、⑦救済の方法の7欄を持つ。** **平時に1度、架空の事案で埋めてみる**（本記録の評価）。</div></li></ul></div></div>
+<div id="s17"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>データを返す直前に、サーバ側でもう一度「この要求の主体は誰か」を確かめる。</div><div class=lw>**「ログイン確認の手続きを迂回」できたということは、 本人確認の成立をどこか1か所の検査に委ねていた可能性が高い** （出典1。読みは本記録）〈重要〉—— **入口で1回確かめるだけの作りだと、 その1回を回避する経路が見つかった時点で全部が通る。**</div><div class=la><b>取るべき行動</b> **会員情報を返す処理で、 ①セッション／トークンの検証、②要求されたリソースの所有者の照合、 の2段を必ず通す。** **②を「画面側で絞っているから不要」としない。** **テストに「他人の会員番号を指定した要求が拒否されること」を入れる** （本記録の評価）。</div></li><li><div class=lp>セッションの発行経路を記録する——でないと、消す範囲を期間でしか切れない。</div><div class=lw>**本件で会社は「攻撃期間に発行されたログイン情報をすべて削除」している** （出典1）〈重要〉—— **本記録の読みでは、これは不正に発行されたものを 個別に識別できなかったことを示唆する。** **確実ではあるが、同じ時間帯の正規利用者も巻き添えになる。**</div><div class=la><b>取るべき行動</b> **セッション／トークンの発行時に、 ①どの認証経路を通ったか、②発信元、③利用者エージェント、 ④発行時の検査結果を記録する。** **事故時に「この条件で発行されたものだけ」を無効化できるか、 平時に1度試す**（本記録の評価）。</div></li><li><div class=lp>深夜から早朝の時間帯に、照会量の異常を自動で止める仕組みがあるか。</div><div class=lw>**本件の流出は12月17日23時ごろから18日5時30分ごろまで、 約6時間30分にわたって続いている**（出典1）〈重要〉—— **本記録の評価では、この長さは 「量を頭打ちにする仕組みが働いていない」ことを示している。** **人の目が最も薄い時間帯である。**</div><div class=la><b>取るべき行動</b> **会員情報を返すAPIに、発信元単位・単位時間あたりの照会数の上限を入れ、 上限に達したら自動で拒否する。** **上限値は正規利用の実測分布から決める。** **深夜帯だけ閾値を下げる運用も検討する**（本記録の評価）。</div></li><li><div class=lp>決済情報が出なかった事案こそ、なぜ出なかったのかを自社に当てはめて確かめる。</div><div class=lw>**本件では決済情報とクレジットカード情報が流出していないと明記されている** （出典1）〈重要〉—— **本記録の評価では、これは保護境界の分離が効いた結果とみるのが自然だが、 会社は仕組みを説明していないため「たまたま届かなかった」可能性も残る** 〈未確定7〉。 **自社で同じ攻撃が起きたとき、 同じ結果になると言い切れるかは別の問題である。**</div><div class=la><b>取るべき行動</b> **会員属性を返す経路から、決済情報・カード情報へ到達できるかを実際に試す。** **到達できないなら、何がそれを止めているのか （別システム・別DB・トークン化・権限分離）を1行で書けるようにする。** **書けないなら、分離は設計ではなく偶然である**（本記録の評価）。</div></li></ul></div></div>
+<div class="blk " id="s18"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> 会員情報を返す処理で、本人確認の成立を1か所の検査だけに委ねている</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> セッション／トークンの発行経路を記録しておらず、事故時に期間でしか無効化できない</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 会員情報を返すAPIに、発信元単位の照会量の自動上限が無い</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> 会員属性を返す経路から、決済情報・カード情報へ到達できる</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 公表の雛形に「対象者数」「封じ込めを確認した時刻」の欄が無い</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> 外部プラットフォームとの提携・簡易ログイン連携があり、対象範囲の線引きが必要になる</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s19"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月21日 주식회사 타이드스퀘어（タイドスクエア）</span> <a href="https://tourvis.com/pc/privacy-info" target="_blank" rel="noreferrer noopener nofollow">[투어비스] 개인정보 유출 사실 안내 및 사과의 말씀</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**本件の一次資料であり、本記録の事実関係はここに依っている** （本記録が2026年12月21日に原文を取得）〈重要〉—— **個人情報保護法第34条に基づく通知として6節で構成される—— ①流出した個人情報の項目、②流出した時点と経緯、 ③お客様ができること、④会社の対応措置、 ⑤被害申告・相談窓口、⑥権利救済の方法。** **核となる記述は2つ**—— **「유출 시점: 2026년 12월 17일(목) 23시경부터 12월 18일(금) 05시 30분경까지」 （流出時点: 2026年12月17日（木）23時ごろから12月18日（金）5時30分ごろまで）、** **「회사는 12월 18일 0시 41분 유출을 확인하고 곧바로 관련 서버를 중단하는 등 공격을 차단했습니다」（会社は12月18日0時41分に流出を確認し、 直ちに関連サーバを中断するなど攻撃を遮断しました）。訳はいずれも本記録。** **この2つは噛み合っていない**〈齟齬1〉。 **人数は「일부 고객」とのみで示されていない**〈未確定1〉。 **会員がログインして自分の流出有無を照会できる窓口が同ページにある。** **相談窓口は 1522-5149／privacy@tidesquare.com、 権利救済として個人情報紛争調停委員会（1833-6972）と 個人情報侵害申告センター（118）を案内する。** **トップページ上部からも同じ公示へ導線がある（確認は本記録）。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月21日 04:34 UTC 보안뉴스（boannews）</span> <a href="https://www.boannews.com/news/articleView.html?idxno=148132" target="_blank" rel="noreferrer noopener nofollow">[단독] 여행 플랫폼 &#x27;투어비스&#x27;, 보안 취약점 악용 공격으로 고객 개인정보 유출</a> <span class="b kind">記事</span><span class=sm>（**本記録の起点記事である（単独記事）**〈重要〉—— **流出の時間帯・経緯・項目・対応措置は公示と一致する。** **公示に無い記述が2つある**—— **①「투어비스는 카카오와 네이버, SK텔레콤 등 외부 플랫폼과 제휴해 여행 서비스를 제공하고 있어 피해 규모가 커질 수도 있다」 （提携のため被害規模が大きくなる可能性もある）という記者の見立て**〈齟齬3〉、 **②「별도의 대외 공지나 공식 입장 발표는 아직 내지 않았다」 （別途の対外公示や公式見解の発表はまだ出していない）という記述**〈齟齬2〉—— **本記録が同日に確認した時点では公示は掲出されている。** **流出項目を「휴대전화번호」（携帯電話番号）と書く点も公示と異なる**〈齟齬4〉。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s20"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月21日（初版）</span> <span class="b rev">新規作成</span> **2026年12月21日収集の記事1本 〈output/articles/20261221/0127_boannews.md（出典2）〉を起点に作成した。** **一次資料として、タイドスクエアの公示 「[투어비스] 개인정보 유출 사실 안내 및 사과의 말씀」 （https://tourvis.com/pc/privacy-info・出典1）の原文を取得し、 事実関係はすべてそちらに依った。** **公示の確認でわかったこと—— ①流出の時間帯（12月17日23時ごろ〜18日5時30分ごろ）と 「0時41分に確認して遮断した」という記述が噛み合っていない〈齟齬1〉、 ②対象人数は示されていない〈未確定1〉、 ③起点記事が「対外公示はまだ出していない」と書いた時点とは異なり、 本記録の確認時には掲出されている〈齟齬2〉、 ④流出項目は「전화번호」で、記事の「휴대전화번호」とは異なる〈齟齬4〉。** **「約1時間41分」「約4時間50分」「3日」は本記録が算出した。**</li></ul></div></div>
+<div class="blk " id="s21"><h3>タグ</h3><span class="b tag">韓国</span><span class="b tag">旅行</span><span class="b tag">ツアービス</span><span class="b tag">タイドスクエア</span><span class="b tag">個人情報流出</span><span class="b tag">認証回避</span><span class="b tag">個人情報保護委員会</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-21 18:04 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
