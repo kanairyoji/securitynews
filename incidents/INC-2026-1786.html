@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Keycloak に認証回避 悪用の疑い — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1786</span>Keycloak に認証回避 悪用の疑い</h1>
+<header class="site-header">
+  <p class="subtitle">**Keycloak の外部 ID プロバイダ連携（identity brokering）に、 パスワードも多要素認証も要らずに他人になりすましてログインできる 認証回避の脆弱性 CVE-2026-127227（CVSS 9.6・Critical）が見つかり、 2026年12月15日に修正とともに公開された**（出典1・出典2）〈重要〉—— **原因は、外部 ID プロバイダ経由のログインが完了したことを Keycloak が認証セッションに記録する際、 「誰が認証されたのか」を追跡していなかったことである**（出典1）。 **攻撃者は自分の正当な外部アカウントでログインしたうえで、 Keycloak を騙して別の利用者——realm 管理者を含む——としてログインできる**（出典1・出典3）。 **被害者側の操作は不要で、パスワードの知識も多要素認証の端末も要らない**（出典3）。 **12月17日には概念実証コードが公開され、CERT-EU が勧告 2026-029 を発行した。 同日、Hacker News に「実際に悪用されている」とする投稿があり （のちに題名から当該主張は削除された）、 BleepingComputer は本脆弱性が初期侵入に使われた疑いのある攻撃を インシデント対応者が調査中であると報じている**（出典3）〈重要〉—— **ただし Keycloak のログの制約により、本脆弱性が侵害に使われたかを 断定できていないとされる。** **本記録がこの事案を記録するのは、Keycloak が SSO の中心に座る構成では 一つの realm 管理者の奪取が連結先の全アプリケーションに及ぶためであり、 かつ「悪用の有無を自分のログで確かめられない」ことが 日本の運用現場にそのまま突き付けられる問題だからである**（本記録の整理）。</p>
+  <div><span class="b type">脆弱性</span><span class="b type2">不正アクセス・侵害</span><span class="b st">続報が続いている</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月15日（Red Hat によるセキュリティ更新と CVE の公開）</span>
+  <span>最終更新: 2026年12月21日（本記録の作成時点）</span>
+</div>
+
+<div class="lead"><p><strong>CVE-2026-127227 は、オープンソースの ID・アクセス管理基盤 Keycloak における 認証回避の脆弱性である</strong>（出典1・出典3）〈重要〉—— <strong>Red Hat の評価は CVSS 3.1 で 9.6（Critical）、 ベクトルは CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:N である</strong>（出典1）。 <strong>2026年11月12日に Red Hat へ報告され、 12月15日にセキュリティ更新とともに公開された</strong>（出典3）。<strong>欠陥の中身は一文で言える</strong>（出典1）〈重要〉—— <strong>外部 ID プロバイダ経由の broker login フローが完了したとき、 Keycloak はその完了を認証セッションに記録するが、 「どの利用者が完了したのか」を追跡していない。</strong> <strong>その結果、有効な brokered アカウントを持つ遠隔の攻撃者は、 セッション内のアクティブな利用者を操作して、 パスワードも多要素認証も用いずに、 realm 管理者を含むローカル利用者としてログインできる（原文英語の要旨）。</strong> <strong>分類は CWE-841 である（出典1）。</strong> <strong>攻撃の前提は軽い</strong>（出典3）〈重要〉—— <strong>攻撃者に必要なのは「Keycloak に設定された外部 ID プロバイダの有効なアカウント」だけである。</strong> <strong>公開されている ID プロバイダ（Google・GitHub・Microsoft Entra ID 等）での ログインを許している構成や、セルフサービス登録を提供している構成では、 この前提は容易に満たされる。</strong> <strong>一方で被害者側には何も要らない—— 被害者の操作（UI）も、パスワードの知識も、多要素認証の端末へのアクセスも不要である。</strong> <strong>影響が大きいのは、Keycloak が置かれている位置のためである</strong>（出典3）〈重要〉—— <strong>Keycloak は集中認証・SSO を提供するため、 一つのアカウントを奪えば、その利用者の権限で 連結された複数のアプリケーション・サービスに到達できる。</strong> <strong>realm 管理者を奪われた場合はさらに重く、 認証設定の変更・利用者の管理・アクセス権限の変更まで及びうる。</strong> <strong>悪用の状況は、本記録の確認時点で断定できない</strong>（出典3）〈重要〉—— <strong>概念実証（PoC）コードはすでに公開されており、口座乗っ取りを実演している。</strong> <strong>別途公開された悪用手引きは、認証ワークフロー・ID プロバイダ・ アカウント連携・独自の認証設定の違いにより、 多数の環境に対する確実な自動悪用は難しいと指摘している。</strong> <strong>12月17日、Hacker News に「実際に悪用されている」とする投稿があったが 証拠は示されず、投稿の題名からはのちに当該主張が削除された。</strong> <strong>BleepingComputer はその後、本脆弱性が初期侵入を与えた疑いのある サイバー攻撃をインシデント対応者が調査中であると報じている—— </strong>ただし Keycloak のログの制約により、 本脆弱性が実際に侵害に使われたかを調査側が断定できずにいる。<strong> </strong>同日12月17日、欧州連合機関向けの CERT-EU が勧告 2026-029 を発行し、 外部 ID ブローカリングを使っている構成が影響を受けるとして、 Red Hat build of Keycloak 26.4 および 26.6、 Red Hat Single Sign-On 7.6 を影響対象に挙げた<strong>（出典3）〈齟齬1〉。 </strong>上流の修正は Keycloak 26.8.3 で、 影響を受ける上流バージョンの範囲全体は確定していない<strong>（出典3）。 </strong>Red Hat 側の更新は Red Hat build of Keycloak 26.4.19 として 2026年12月15日に公開されている**（出典2）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（6件）">公表・報道からわかったこと（6件）</a></li><li><a href="#s12" title="事案の詳細">事案の詳細</a></li><li><a href="#s13" title="経過">経過</a></li><li><a href="#s14" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s15" title="波及の構造">波及の構造</a></li><li><a href="#s16" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s17" title="対応の評価">対応の評価</a></li><li><a href="#s18" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s19" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s20" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s21" title="出典">出典</a></li><li><a href="#s22" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s23" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>7</span></div><ul><li><span class=ui>悪用の疑いのある攻撃の件数・対象組織・業種・国</span><span class="b rsn">調査中</span><div class=sm>BleepingComputer は、本脆弱性が初期侵入を与えた疑いのある攻撃を インシデント対応者が調査中であると報じるにとどまり、 件数・組織名・業種・国のいずれも示していない（出典3）。 調査が継続中であり、確定した被害は公表されていない。</div></li><li><span class=ui>インターネット上に露出している脆弱な Keycloak インスタンスの数</span><span class="b rsn">公表されていない</span><div class=sm>影響を受ける構成（外部 ID ブローカリングを有効にした Keycloak）が どれだけ存在するかの推計は、本記録が参照した資料には含まれていない。 スキャン事業者等による集計も確認できていない。</div></li><li><span class=ui>CISA の KEV カタログへの収載の有無</span><span class="b rsn">探索したが未発見</span><div class=sm>本記録は KEV カタログを直接確認していない。二次情報には 「2026年12月18日時点で KEV に収載されていない」とする記述があるが、 本記録はこれを一次資料で裏取りしていない。 悪用の確証が得られていない以上、収載されていないことは 整合的ではある（本記録の読み。断定はしない）。</div></li><li><span class=ui>侵害指標（IoC）と、ログから悪用を見分ける手順</span><span class="b rsn">公表されていない</span><div class=sm>Red Hat・Keycloak プロジェクト・CERT-EU のいずれからも、 本脆弱性の悪用を検出するための指標や手順は示されていない （出典1・出典3）。BleepingComputer は逆に、 Keycloak のログの制約により悪用の有無を判断しにくいと報じている。</div></li><li><span class=ui>影響を受ける上流 Keycloak バージョンの下限</span><span class="b rsn">公表されていない</span><div class=sm>修正が 26.8.3 で入ったことは示されているが、 影響を受ける上流バージョンの範囲全体は確定していないとされる（出典3）。 したがって運用者は、自分の稼働バージョンが対象かどうかを 公式情報だけでは判断できない。</div></li><li><span class=ui>概念実証コードの出所と内容</span><span class="b rsn">公表されていない</span><div class=sm>概念実証（PoC）コードが公開され口座乗っ取りを実演していること、 別途悪用手引きが公開されていることは報じられているが（出典3）、 公開者・公開場所・コードの内容は示されていない。 本記録もこれらを確認していない。</div></li><li><span class=ui>CVE-2026-127227 以外に同時修正された9件の内容</span><span class="b rsn">公表されていない</span><div class=sm>RHSA-2026:115617 には本件を含む10件の CVE が束ねられているが（出典2）、 個別の内容・深刻度は本記録では確認していない。 なお二次情報は、同じ Keycloak のリリースに WebAuthn パスワードレス認証器の 0-click 口座乗っ取り （CVE-2026-114461）が含まれると記しているが、本記録は裏取りしていない。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Red Hat（CVE の採番者・Red Hat build of Keycloak / Red Hat Single Sign-On の提供元）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Keycloak プロジェクト（オープンソースの ID・アクセス管理基盤）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CERT-EU（欧州連合機関のコンピュータ緊急対応チーム）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>GMO Flatt Security（日本）／Eldar Zeynalli 氏・Gokulnath Rajendran 氏</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVSS v3.1 基本値（Red Hat による評価）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9.6<span class=fu>点</span></div><div class=fn>**Red Hat（本件の CNA）の評価である**（出典1）〈重要〉—— **ベクトルは CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:N。** **PR:L（低い権限が必要）は「外部 ID プロバイダの有効なアカウントが要る」ことに、 S:C（スコープ変更）は「Keycloak の realm を越えて連結先に影響が及ぶ」ことに対応する （本記録の読み）。** **A:N（可用性への影響なし）であり、サービス停止ではなく なりすましに特化した欠陥である。** **cve.org も 9.6 としており、NVD の評価は N/A である（出典1）。** **なお一部の二次情報は 9.8 と記しており、出所により異なる〈齟齬1〉。** **単位を「点」としたが、これは件数ではなく指標値である（本記録の注記）。**</div></div><div class=fig><div class=fh><span class=fl>報告から公開までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>33<span class=fu>日</span></div><div class=fn>**2026年11月12日の報告から12月15日の公開までを本記録が算出した**（出典3）〈重要〉—— **critical（CVSS 9.6）かつ認証回避という性質を考えれば、 1か月あまりでの修正公開は遅くはない（本記録の評価）。** **一方で、公開の2日後（12月17日）には概念実証コードが出回り、 CERT-EU の勧告も同日に出ている—— **防御側に与えられた猶予は実質2日である（本記録の整理）。**</div></div><div class=fig><div class=fh><span class=fl>Red Hat build of Keycloak 26.4.19（RHSA-2026:115617）で修正された CVE の件数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>10<span class=fu>件</span></div><div class=fn>**RHSA-2026:115617 の記載による**（出典2）〈重要〉—— **本件 CVE-2026-127227 のほか、CVE-2026-112206・CVE-2026-114438・ CVE-2026-114461・CVE-2026-118959・CVE-2026-133222・CVE-2026-133227・ CVE-2026-133431・CVE-2026-133434・CVE-2026-135100 が含まれる。** **この数字を置くのは、「本件だけを見て影響を測ると見落とす」からである （本記録の評価）—— 同じ更新に10件が束ねられている以上、適用判断は本件単独ではなく 更新全体に対して行うことになる。** **なお個別の CVE の内容と深刻度は本記録では確認していない。**</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**攻撃の形は3手である**（出典1・出典3）〈重要〉—— **①攻撃者が、Keycloak に設定された外部 ID プロバイダの 自分の正当なアカウントでサインインする。** **②Keycloak は broker login フローが完了したことを認証セッションに記録するが、 「誰が完了したのか」を追跡していない。** **③攻撃者はセッション内のアクティブな利用者を操作し、 別のローカル利用者——realm 管理者を含む——としてログインする。** **被害者の操作は不要で、被害者のパスワードも多要素認証の端末も要らない（出典3）。** **以下は Red Hat の記述と報道にもとづく整理である。 本記録は概念実証コードの中身を確認していない（本記録の留保）。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs>[3]</span></div><div>攻撃者が、Keycloak に外部 ID プロバイダとして設定されたサービス （Google・GitHub・Microsoft Entra ID 等）で、自分の正当なアカウントを使って broker login フローを開始し、サインインを完了させる。 公開 ID プロバイダでのログインを許している構成や、 セルフサービス登録を提供している構成では、このアカウントは容易に入手できる。</div><div class=fn>根拠: BleepingComputer の記述——攻撃者は Keycloak に設定された外部 ID プロバイダの 有効なアカウントを必要とするが、公開されている ID プロバイダでの ログインを許す構成やセルフサービス登録を提供する構成では 容易に入手しうる（原文英語の要旨／出典3）。</div></li><li><div class=stg><span class="b stage">2. 権限昇格</span><span class="b conf">確認済</span><span class=srcs>[1] [3]</span></div><div>Keycloak は broker login フローの完了を認証セッションに記録する際、 どの利用者が完了したのかを追跡していない。攻撃者はこの欠落を利用して セッション内のアクティブな利用者を操作し、 別のローカル利用者としてログインを成立させる。 対象には realm 管理者も含まれる。 被害者の操作・パスワード・多要素認証の端末はいずれも不要である。</div><div class=fn>根拠: Red Hat の記述——外部 IdP による broker login フローの完了状態が、 どのユーザーが完了したかを追跡せずに認証セッションに記録される。 有効な brokered account を持つリモート攻撃者は、 セッション内のアクティブユーザーを操作して、 パスワードや MFA なしに管理者を含むローカルユーザーとして ログインできる（原文英語の要旨／出典1）。CWE-841 に分類されている。</div></li><li><div class=stg><span class="b stage">3. 影響（暗号化・破壊・改ざん）</span><span class="b conf">推定</span><span class=srcs>[3]</span></div><div>Keycloak は集中認証と SSO を提供するため、アカウントを奪った攻撃者は その利用者の権限で、連結された複数のアプリケーション・サービスに 到達できる。realm 管理者を奪った場合は、認証設定の変更・ 利用者の管理・当該 realm 内のアクセス権限の変更にまで及びうる。</div><div class=fn>根拠: BleepingComputer の記述——Keycloak は集中認証を提供するため、 アカウントの侵害は攻撃者に被害者の権限で複数の連結された アプリケーションとサービスへのアクセスを与えうる。 realm 管理者の侵害はさらに重大な結果をもたらしうる （原文英語の要旨／出典3）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>Red Hat は2026年11月12日に報告を受け、 12月15日にセキュリティ更新と同時に CVE を公開した。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> 修正と同時の公開は、修正前の悪用の窓を狭める一方、 公開の瞬間から全運用者が競争に晒される。 本件では公開の2日後に概念実証コードが流通した（出典3）—— 猶予は実質2日だった（本記録の算出）。</div></li><li><div class=ui>Red Hat の CVE ページは、欠陥の仕組み（完了状態を記録するが 利用者を追跡しない）・CVSS・CWE-841・報告者・Bugzilla 番号を公開した一方、 個別の影響バージョン一覧と修正バージョンは記載していない。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> 欠陥の仕組みを明示したことは、他の ID 基盤の実装者や 運用者が自分の設計を点検する助けになる。 一方でバージョン情報の欠落は、最も基本的な問い （自分は対象か）に答えていない。</div></li></ul></div>
+<section id="s6"><h2>「認証は済んだ」とだけ記録し、「誰が認証されたか」を見ていなかった<span class="b slot">概観</span><span class=srcs>出典 [1] [3]</span></h2><p>CVE-2026-127227 は、オープンソースの ID・アクセス管理基盤 Keycloak における認証回避の脆弱性である。Red Hat の評価は CVSS 3.1 で 9.6（Critical）、分類は CWE-841（振る舞いワークフローの不適切な強制）である（出典1）。</p>
+<p>欠陥の中身は一文で言える。外部 ID プロバイダ経由の broker login フローが完了したとき、Keycloak はその完了を認証セッションに記録するが、「どの利用者が完了したのか」を追跡していない（出典1）。</p>
+<p>その結果、有効な brokered アカウントを持つ遠隔の攻撃者は、セッション内のアクティブな利用者を操作して、パスワードも多要素認証も用いずに、realm 管理者を含むローカル利用者としてログインできる（出典1）。</p>
+<p>被害者側には何も要らない（出典3）。被害者の操作も、パスワードの知識も、多要素認証の端末へのアクセスも不要である。攻撃者に要るのは「Keycloak に設定された外部 ID プロバイダの有効なアカウント」だけで、公開 ID プロバイダでのログインやセルフサービス登録を許している構成では、これは容易に満たされる。</p>
+<p>本記録が中核と見るのは、認証の状態を「済んだか否か」の一ビットとして持ち、主体を結び付けていなかったという構造である（本記録の整理）。これは Keycloak に固有の実装ミスであると同時に、セッションに「完了フラグ」を置く設計一般が抱える落とし穴でもある。</p></section>
+<section id="s7"><h2>影響するのは外部 ID 連携を有効にした構成だが、その範囲は確定していない<span class="b slot">被害規模・影響範囲</span><span class=srcs>出典 [1] [2] [3]</span></h2><p>影響を受けるのは、外部 ID プロバイダのブローカリングを設定している構成である（出典1・出典3）。Keycloak をローカルアカウントのみで運用している構成は対象外とされる。</p>
+<p>CERT-EU は2026年12月17日の勧告 2026-029 で、影響対象としてRed Hat build of Keycloak 26.4 および 26.6、Red Hat Single Sign-On 7.6 を挙げた（出典3）。</p>
+<p>上流の修正は Keycloak 26.8.3 で入ったとされる。ただし影響を受ける上流バージョンの範囲全体は確定していない（出典3）。これは運用上の問題である（本記録の評価）——「どこで直ったか」は示されているのに「どこから影響するか」が示されていないため、運用者は自分のバージョンが対象かどうかを公式情報だけでは判断できない〈齟齬2〉。</p>
+<p>Red Hat の CVE ページ自体には、個別の影響バージョン一覧も修正バージョンの記載も無い（出典1）。記されているのは「Red Hat build of Keycloak と Red Hat Single Sign-On に影響する」「外部 IdP ブローカリングを設定している環境が対象」という範囲までで、緩和策は「利用不可、または Red Hat の基準を満たさない」とされている。</p>
+<p>実際の更新は errata 側にある。Red Hat build of Keycloak 26.4.19 がRHSA-2026:115617 として2026年12月15日に公開されており、本件を含む10件の CVE が修正されている（出典2）。</p></section>
+<section id="s8"><h2>攻撃者は何も盗まずに始められる<span class="b slot">原因・手口</span><span class=srcs>出典 [1] [3]</span></h2><p>本件で攻撃者が用意するものは、盗んだ認証情報ではない（本記録の整理）。</p>
+<p>必要なのは「Keycloak に設定された外部 ID プロバイダの有効なアカウント」であり、これは攻撃者自身のアカウントでよい（出典3）。Google や GitHub、Microsoft Entra ID といった公開 ID プロバイダでのログインを許している構成では、攻撃者はただ自分のアカウントを作ればよい。セルフサービス登録を提供している構成でも同じである。</p>
+<p>つまり、入口の鍵は攻撃者が正当に持っている。盗まれるのは入ったあとの「身分」のほうである（本記録の評価）。</p>
+<p>この構造は、認証の強度を上げる通常の手当て——パスワードポリシー、多要素認証、パスワードレス——のいずれも効かないことを意味する。攻撃者は被害者の認証を突破していないからである。</p>
+<p>Red Hat は緩和策について「利用不可、または Red Hat の基準を満たさない」と記している（出典1）。設定変更による公式な回避策は示されていない。提供元の立場では「更新する」以外の選択肢は無い。</p></section>
+<section id="s9"><h2>公開から概念実証の流通まで2日しかなかった<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [2] [3]</span></h2><p>本脆弱性は2026年11月12日に Red Hat へ報告され、12月15日にセキュリティ更新とともに公開された（出典3）。報告から公開まで33日である（本記録の算出）。CVSS 9.6 の認証回避としては遅くない。</p>
+<p>しかし公開の2日後、12月17日には概念実証（PoC）コードがすでに公開されており、口座乗っ取りを実演していた（出典3）。同日、CERT-EU が勧告 2026-029 を発行している。防御側に与えられた猶予は実質2日である（本記録の整理）。</p>
+<p>なお、別途公開された悪用手引きは、認証ワークフロー・ID プロバイダ・アカウント連携・独自の認証設定の違いにより、多数の環境に対する確実な自動悪用は難しいと指摘している（出典3）。これは大規模な無差別悪用が起きにくいことを示唆する一方、標的を定めた悪用には当てはまらない（本記録の読み）。</p>
+<p>取るべき対策は、上流は Keycloak 26.8.3 以降への更新、Red Hat build は 26.4.19（RHSA-2026:115617）以降への更新である（出典2・出典3）。更新までのつなぎとしては、不要な外部 ID プロバイダ連携とセルフサービス登録の無効化、realm 管理者権限の棚卸しが考えられる（本記録の評価）。更新後は既存の認証セッションとリフレッシュトークンを失効させることも検討に値する——公開から概念実証の流通まで2日しかなかった以上、更新前に取得されたセッションを残す判断には根拠が要る。</p></section>
+<section id="s10"><h2>悪用されたかどうかを、Keycloak のログでは確かめられないとされる<span class="b slot">未確定事項</span><span class=srcs>出典 [3]</span></h2><p>悪用の状況について、本記録の確認時点で断定できることは少ない。</p>
+<p>2026年12月17日、Y Combinator の Hacker News に「本脆弱性が実際に悪用されている」とする投稿があった（出典3）。ただし証拠は示されず、投稿の題名からはのちに当該主張が削除されている。</p>
+<p>その後 BleepingComputer は、本脆弱性が初期侵入を与えた疑いのあるサイバー攻撃をインシデント対応者が調査中であると報じた（出典3）。対象組織の数・業種・国のいずれも示されていない〈未確定1〉。</p>
+<p>本記録が最も重く見るのは、この報道に添えられた一文である（本記録の評価）。Keycloak のログの制約により、本脆弱性が組織の侵害に使われたかを調査側が決定的に判断できずにいるという（出典3）。</p>
+<p>これは二重の問題である。第一に、個別の侵害調査が結論を出せない。第二に、業界全体として「悪用されているのか」という問いに答えが出せない——KEV への収載も、ベンダーによる実害の確認も、根拠となる観測を欠くことになる。</p>
+<p>パッチを当てた組織にとっても、これは終わりではない。「当てる前に入られていたか」を自力では答えられないからである（本記録の評価）。侵害指標（IoC）も、ログから悪用を見分ける手順も公表されていない〈未確定4〉。</p></section>
+<section id="s11"><h2>SSO の中心にある製品は、監査できることまでが要件になる<span class="b slot">評価・解釈</span><span class=srcs>出典 [3]</span></h2><p>以下は本記録の評価である。</p>
+<p>Keycloak が集中認証と SSO を提供する以上、一つのアカウントの奪取は連結先の全アプリケーションに及ぶ（出典3）。realm 管理者であれば、認証設定の変更・利用者の管理・アクセス権限の変更まで届く。</p>
+<p>この位置に置く製品に求められるのは、「破られにくいこと」だけではない（本記録の評価）。破られたかどうかを後から確かめられることまでが要件になる。本件で露わになったのは、その後半が欠けていたことである。</p>
+<p>日本の運用現場に効く問いは3つある。①自社の Keycloak で外部 ID プロバイダ連携が有効か、そのうち公開 ID プロバイダとセルフサービス登録を許している realm はどれか。②認証イベントを Keycloak の外（SIEM）へ転送しているか——製品のログが足りないなら、足りない分を外で補うほかない。③realm 管理者の権限を持つアカウントのうち、外部 ID プロバイダ経由で到達しうるものはいくつあるか。</p>
+<p>3番目は本件の影響を直接左右する。管理者が外部 ID 連携の射程の外にあれば、最も重い結果は避けられたことになる（本記録の評価）。</p></section>
+<div class="blk " id="s12"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>affected_component</th><td>**Keycloak の外部 ID プロバイダ連携（identity brokering）における broker login フローと、その完了状態を保持する認証セッションである**（出典1）〈重要〉—— **identity brokering は、利用者が Google・GitHub・Microsoft Entra ID といった 他サービスのアカウントで Keycloak にサインインできるようにする機能である**（出典3）。 **影響を受けるのは「外部 ID プロバイダのブローカリングを設定している構成」であり、 Keycloak をローカルアカウントのみで運用している構成は対象外とされる（出典1・出典3）。** **CERT-EU は影響対象として Red Hat build of Keycloak 26.4 および 26.6、 Red Hat Single Sign-On 7.6 を挙げている（出典3）。** **上流の修正は Keycloak 26.8.3 で、影響を受ける上流バージョンの範囲全体は 確定していない（出典3）〈齟齬2〉。**</td></tr><tr><th>finding_name</th><td>**公式な通称は確認できていない。** **Red Hat のタイトルは「broker login flow authentication bypass via session user takeover」の趣旨で記述されており（出典1）、 報道上は「critical Keycloak authentication bypass」として扱われている（出典3）。** **関連 Bugzilla は 2572646（出典1）。**</td></tr><tr><th>緩和策</th><td><div class=sub><b>mitigation:</b> 上流の Keycloak を 26.8.3 以降へ更新する（出典3）。　<b>副作用:</b> **メジャー更新を伴う環境では、認証フローのカスタマイズ・ 独自オーセンティケータ・テーマの互換性確認が必要になる**（本記録の評価）〈重要〉—— **本脆弱性の悪用手引き自体が「認証ワークフロー・ID プロバイダ・ アカウント連携・独自の認証設定の違い」を挙げている（出典3）ことからも、 現場ごとに作り込みが入っている前提が読み取れる。 作り込みが多い環境ほど、更新の検証に時間がかかる。**</div><div class=sub><b>mitigation:</b> Red Hat build of Keycloak は 26.4.19（RHSA-2026:115617）以降へ、 Red Hat Single Sign-On は該当するパッチ適用版へ更新する（出典2・出典3）。　<b>副作用:</b> **商用サポート版は上流より更新の提供が遅れうるため、 上流の 26.8.3 が出ている期間も待たされる**（本記録の評価）—— **また RHSA-2026:115617 には本件を含む10件の CVE が束ねられており（出典2）、 適用の可否を本件単独では判断できない。**</div><div class=sub><b>mitigation:</b> 外部 ID プロバイダの設定を見直し、不要な連携とセルフサービス登録を 無効化する（本記録の評価）。　<b>副作用:</b> **公開 ID プロバイダでのログインやセルフサービス登録を止めると、 正当な利用者の導線が失われる**（本記録の評価）〈重要〉—— **顧客向け ID 基盤では事業影響が直接出る。 恒久対策ではなく更新までのつなぎとして扱うべきものである。**</div><div class=sub><b>mitigation:</b> realm 管理者アカウントを棚卸しし、外部 ID プロバイダ経由で 到達しうる管理者権限を減らす（本記録の評価）。　<b>副作用:</b> **管理者の日常の作業導線が増える**（本記録の評価）—— **SSO で管理コンソールに入る運用をやめると、 管理者ごとの独立した認証手段の管理が必要になり、 その鍵の保管という別の問題が生じる。**</div><div class=sub><b>mitigation:</b> 更新後に、既存の認証セッションとリフレッシュトークンを 失効させる（本記録の評価）。　<b>副作用:</b> **全利用者が再ログインを求められる**（本記録の評価）〈重要〉—— **業務時間中に実施すれば問い合わせが集中する。 それでも、公開から概念実証の流通まで2日しかなかったこと（本記録の算出）を 考えれば、更新前に取得されたセッションを残す判断には それなりの根拠が要る。**</div><span class="b rsn">stated</span><div class=fn>**1と2は提供元が示した対策、3〜5は本記録の評価である**（本記録の整理）〈重要〉—— **Red Hat の CVE ページは「緩和策は利用不可、または Red Hat の基準を 満たさない」と記しており（出典1）、設定変更による回避策は 公式には提示されていない。** **したがって提供元の立場では「更新する」以外の選択肢は無い。**</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s13"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年11月12日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>本脆弱性が Red Hat に報告された。報告者は Eldar Zeynalli 氏 （GMO Flatt Security）および Gokulnath Rajendran 氏とされる。</td></tr><tr><td class="sm nowrap tw">2026年12月15日</td><td class=nowrap><span class="b kind">公表</span></td><td>CVE-2026-127227 がセキュリティ更新とともに公開された。 Red Hat は同日、Red Hat build of Keycloak 26.4.19 を RHSA-2026:115617 として公開した（本件を含む10件の CVE を修正）。 上流の修正は Keycloak 26.8.3 とされる。</td></tr><tr><td class="sm nowrap tw">2026年12月17日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>Y Combinator の Hacker News に、本脆弱性が実際に悪用されているとする 投稿があった。証拠は示されず、投稿の題名からはのちに 当該主張が削除された。</td></tr><tr><td class="sm nowrap tw">2026年12月17日</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>CERT-EU が勧告 2026-029 を発行し、外部 ID ブローカリングを使っている 構成が影響を受けると警告した。影響対象として Red Hat build of Keycloak 26.4 および 26.6、Red Hat Single Sign-On 7.6 を挙げた。</td></tr><tr><td class="sm nowrap tw">2026年12月21日（BleepingComputer の記事公開時点）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>BleepingComputer が、本脆弱性が初期侵入を与えた疑いのある サイバー攻撃をインシデント対応者が調査中であると報じた。 同時に、Keycloak のログの制約により本脆弱性が侵害に使われたかを 調査側が断定できずにいることも伝えた。 公開されている概念実証（PoC）コードが口座乗っ取りを実演していること、 別途公開された悪用手引きが確実な自動悪用の難しさを指摘していることも あわせて報じている。</td></tr><tr><td class="sm nowrap tw">2026年12月21日（本記録の確認時点）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>本記録が Red Hat の CVE ページ（出典1）と RHSA-2026:115617（出典2）を 取得し、欠陥の内容・CVSS・CWE・報告者・修正バージョンを確認した。 CERT-EU 勧告 2026-029 の本文と上流の GitHub Security Advisory は 取得できなかった〈齟齬3〉。CISA の KEV カタログへの収載は 確認できていない〈未確定3〉。</td></tr></tbody></table></div></div>
+<div id="s14"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**Red Hat（本件の CNA）と cve.org はいずれも 9.6 としている**（出典1）〈重要〉—— **NVD の評価は N/A である。** **一方で、本記録が参照した二次情報の一部には 9.8 とする記載がある。** **本記録は CNA である Red Hat の 9.6 を採用し、 ベクトル（CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:N）とともに記録した。 9.8 の出所は特定していない（本記録の注記）。**</div></li><li><span class="b dk">一次資料が沈黙している</span><div class=sm>**Red Hat の CVE ページには個別の影響バージョン一覧も 修正バージョンの記載も無い**（出典1）〈重要〉—— **記されているのは「Red Hat build of Keycloak と Red Hat Single Sign-On に 影響する」「外部 IdP ブローカリングを設定している環境が対象」までである。** **上流については「修正は 26.8.3」とされる一方、 影響を受ける範囲全体は確定していないとされる（出典3）。** **最も基本的な問い（自分のバージョンは対象か）に 一次資料が答えていない状態である（本記録の整理）。**</div></li><li><span class="b dk">裏取りできていない</span><div class=sm>**本記録は CERT-EU の勧告 2026-029 を取得できていない**（取得時に 502 応答）〈重要〉—— **勧告の発行日（2026年12月17日）と影響対象 （Red Hat build of Keycloak 26.4・26.6、Red Hat Single Sign-On 7.6）は 報道（出典3）に依拠しており、一次資料で確認していない。** **Keycloak プロジェクトの GitHub Security Advisory についても、 本記録は該当ページを特定・取得できていない。 二次情報には GHSA 番号を挙げるものがあるが、本記録は裏取りしていない。**</div></li><li><span class="b dk">一次資料に裏付けなし</span><div class=sm>**2026年12月17日の Hacker News への投稿は証拠を示しておらず、 題名からはのちに当該主張が削除された**（出典3）〈重要〉—— **BleepingComputer は、本脆弱性が初期侵入を与えた疑いのある攻撃を インシデント対応者が調査中であると報じているが、 Keycloak のログの制約により本脆弱性が使われたかを 決定的に判断できていないとも伝えている。** **したがって本記録は、悪用を「疑いがある・調査中」として扱い、 確定した事実としては扱わない。 本記録のタイトルが「悪用か」で閉じているのはこのためである。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s15"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>攻撃者は自分のアカウントで入り、別人として出てくる</div><div class=svgwrap><svg viewBox="0 0 1202 174" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,87.0 C193.0,87.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C397.0,87.0 397.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,48.0 C499.0,48.0 499.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,87.0 C295.0,87.0 295.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,126.0 C601.0,126.0 601.0,48.0 628,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,48.0 C805.0,48.0 805.0,126.0 832,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,48.0 C805.0,48.0 805.0,48.0 832,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,126.0 C601.0,126.0 601.0,119.0 628,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,48.0 C805.0,48.0 805.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,126.0 C1111.0,126.0 1111.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（外部 IdP の</text><text x="91.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">正当な自分のアカウントを</text><text x="91.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">保有）</text><rect x="220" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="295.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">外部 ID プロバイダ（</text><text x="295.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Google・GitHu</text><text x="295.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">b・Microsoft…</text><rect x="424" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Keycloak の b</text><text x="499.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">roker login </text><text x="499.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">フロー</text><rect x="424" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">認証セッション（完了状態</text><text x="499.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">は記録・誰が完了したかは</text><text x="499.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">未追跡／CWE-841）</text><rect x="628" y="23.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="703.0" y="45.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">任意のローカル利用者（r</text><text x="703.0" y="59.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ealm 管理者を含む）</text><rect x="832" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="907.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Keycloak rea</text><text x="907.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">lm（認証設定・利用者管</text><text x="907.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">理・アクセス権限）</text><rect x="832" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="907.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">連結された複数のアプリケ</text><text x="907.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ーション・サービス（SS</text><text x="907.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">O 配下）</text><rect x="628" y="87.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="109.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Keycloak のログ</text><text x="703.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（悪用の有無を断定できな</text><text x="703.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">いとされる）</text><rect x="1036" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1111.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Red Hat（11/1</text><text x="1111.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2 報告受領 → 12/</text><text x="1111.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">15 修正公開・CVS…</text><rect x="1036" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="1111.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CERT-EU（12/1</text><text x="1111.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">7 勧告 2026-02</text><text x="1111.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">9）</text></svg></div><div class=fn>Red Hat の CVE ページ（出典1）と BleepingComputer の報道（出典3）に もとづき本記録が整理した。**実際の侵害で観測された経路ではなく、 公開された欠陥の性質から導かれる経路である。** 点線で示した「完了状態の記録」が、 どの利用者が完了したかを追跡していなかった箇所である。</div></div></div>
+<div class="blk " id="s16"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">公表されていない</span><div class=sm>この段階の操作は正当な利用と区別がつかない（本記録の評価）。 攻撃者は自分のアカウントで正しくサインインしているだけである。 認証ログ上は成功した通常のブローカーログインとして残る。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>公開 ID プロバイダ（Google・GitHub 等）での連携と セルフサービス登録を、業務上必要な realm 以外では無効化する。</div><div class=ctl><span class="b eff">影響を限定できた</span>外部 ID プロバイダ経由で作成されるアカウントを 既存の組織メンバーのドメインに限定する。</div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**検知の機会は理屈のうえでは存在する**（本記録の評価）〈重要〉—— **「外部 ID プロバイダ経由で始まったセッションが、 別のローカル利用者として成立する」という事象は、 本来ありえない組み合わせである。** **しかし BleepingComputer は、Keycloak のログの制約により 本脆弱性が侵害に使われたかを調査側が決定的に判断できていないと 報じている（出典3）—— つまり実際には、この組み合わせを事後に確かめる材料が ログに残っていない。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>Keycloak を 26.8.3（上流）または 26.4.19 以降 （Red Hat build）へ更新する。</div><div class=ctl><span class="b eff">検知できた</span>認証イベントを外部の SIEM へ転送し、 ブローカーログインの開始時の外部アカウントと セッション成立時のローカル利用者の対応を突き合わせる。</div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">公表されていない</span><div class=sm>連結先アプリケーション側では、SSO を通じて正当に認証された 利用者として見える（本記録の評価）。 アプリケーション単体のログでは異常として現れない。 検知するなら、ID 基盤側のセッション成立の異常か、 利用者の行動（普段使わない機能・時間帯・端末）の側になる。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>realm 管理者の権限を持つアカウントを最小限に絞り、 外部 ID プロバイダ経由で到達しうる管理者権限を無くす。</div><div class=ctl><span class="b eff">影響を限定できた</span>連結先アプリケーションで、ID 基盤の主張する利用者に加えて 重要操作時の再認証（step-up authentication）を要求する。</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s17"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>Red Hat は2026年11月12日に報告を受け、 12月15日にセキュリティ更新と同時に CVE を公開した。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>**公開のタイミング自体は妥当だが、公開物の中身が足りない**（本記録の評価）〈重要〉—— **影響を受ける上流バージョンの範囲が確定していない状態で公開されたため、 運用者は「自分が対象か」を判断できないまま2日で概念実証に追いつかれた。**</td></tr><tr><td>Red Hat の CVE ページは、欠陥の仕組み（完了状態を記録するが 利用者を追跡しない）・CVSS・CWE-841・報告者・Bugzilla 番号を公開した一方、 個別の影響バージョン一覧と修正バージョンは記載していない。</td><td class=nowrap><span class="b assess">不十分</span></td><td class=sm>**仕組みの説明は十分、適用判断の材料は不十分である**（本記録の評価）—— **CERT-EU の勧告が具体的な製品バージョンを挙げたこと（出典3）が、 この不足を外部から埋める形になっている。**</td></tr></tbody></table></div></div>
+<div id="s18"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>ID 基盤に求める要件に「破られたかを後から確かめられること」を加える。</div><div class=lw>本件で最も重いのは、欠陥そのものより 「Keycloak のログの制約により悪用の有無を調査側が決定的に 判断できない」とされていることである（出典3）。 パッチを当てた組織も「当てる前に入られていたか」を答えられない。 SSO の中心に座る製品では、一つのアカウントの奪取が 連結先の全アプリケーションに及ぶため、 この問いに答えられないことの代償が大きい。</div><div class=la><b>取るべき行動</b> ID 基盤の選定・更改の要件に、認証イベントの監査ログ要件 （記録される項目・保持期間・外部転送の可否）を明記する。 既存環境については、認証イベントを製品外の SIEM へ転送しているかを 確認し、していなければ次の四半期で転送を設定する。 製品のログが足りない前提で、外で補える設計にしておく。</div></li><li><div class=lp>「自分のバージョンは対象か」に公式情報が答えないことがある。</div><div class=lw>本件では修正バージョン（上流 26.8.3）は示されたが、 影響を受ける上流バージョンの範囲全体は確定していない（出典3）。 Red Hat の CVE ページには影響バージョン一覧も修正バージョンの 記載も無い（出典1）。結果として、公開から概念実証の流通までの 2日間（本記録の算出）、運用者は自分が対象かを判断できないまま 過ごすことになった。</div><div class=la><b>取るべき行動</b> 重大な脆弱性への対応手順に「影響範囲が確定していない場合の既定動作」を 書いておく。具体的には、範囲不明のときは 「対象でないと確認できるまで対象として扱う」を既定とし、 更新の実施判断を影響範囲の確定待ちにしない。 あわせて、主要な ID 基盤・認証製品のバージョン台帳を 常時引ける形で持つ。</div></li><li><div class=lp>認証の強化策は、認証回避には効かない。</div><div class=lw>本件の攻撃者は被害者の認証を突破していない（出典1・出典3）。 必要なのは攻撃者自身の外部アカウントだけで、 被害者のパスワードも多要素認証の端末も要らない。 つまりパスワードポリシー・多要素認証・パスワードレスへの投資は、 この類型には効かない。投資判断の根拠を 「認証を強くした」に置いていると、守れていない面が見えなくなる。</div><div class=la><b>取るべき行動</b> ID 基盤に関するリスク評価を、「認証の強度」と 「認可・セッション管理の正しさ」の2軸に分けて行う。 後者について、外部 ID プロバイダ連携・アカウント連携 （account linking）・独自オーセンティケータの作り込み箇所を 洗い出し、第三者によるレビューまたはペネトレーションテストの 対象に明示的に含める。</div></li><li><div class=lp>外部 ID プロバイダ連携の棚卸しを、realm・テナント単位で行う。</div><div class=lw>影響を受けるのは外部 ID ブローカリングを設定している構成であり （出典1・出典3）、攻撃の前提は「公開 ID プロバイダでのログインや セルフサービス登録を許していること」で容易に満たされる（出典3）。 これは全社一律ではなく realm ごとの設定である。 「うちは外部連携していない」という認識が 一部の realm について誤っていれば、そこが入口になる。</div><div class=la><b>取るべき行動</b> Keycloak（または同等の ID 基盤）の realm・テナントを一覧にし、 それぞれについて①有効な外部 ID プロバイダ、 ②セルフサービス登録の可否、③realm 管理者権限を持つアカウント数、 を棚卸しする。①②が有効で③が1より大きい realm を 優先的に是正対象に置く。</div></li></ul></div></div>
+<div id="s19"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>セッションに置く「完了フラグ」は、必ず主体と対にする。</div><div class=lw>本件の原因は、broker login フローの完了を認証セッションに記録する際に 「どの利用者が完了したのか」を追跡していなかったことである（出典1）。 分類は CWE-841 である。認証・認可の状態を 「済んだか否か」の一ビットで持つ設計は、 主体のすり替えに対して無防備になる。</div><div class=la><b>取るべき行動</b> 自社の認証・認可の実装で、セッションやトークンに 「○○済み」を示す真偽値を置いている箇所を洗い出す。 各箇所について、その値が「誰について済んだのか」を 同時に保持し、利用時に現在の主体と突き合わせているかを確認する。 突き合わせていない箇所はテストケースを書いて落とす。</div></li><li><div class=lp>外部 ID プロバイダ経由のセッションと、成立したローカル利用者の 対応を突き合わせる検知を入れる。</div><div class=lw>「外部 ID プロバイダ経由で始まったセッションが、 別のローカル利用者として成立する」のは本来ありえない組み合わせである （本記録の評価）。この組み合わせを検知できれば本件の悪用は見える。 しかし Keycloak のログの制約により、実際には 事後に確かめる材料が残っていないとされる（出典3）。 製品のログに頼らず、外で突き合わせる必要がある。</div><div class=la><b>取るべき行動</b> Keycloak の認証イベント（IDENTITY_PROVIDER_LOGIN・LOGIN など）を SIEM へ転送し、同一認証セッション内で 「ブローカーログインの開始時の外部アカウント識別子」と 「セッション成立時のローカル利用者」が対応しているかを 突き合わせるルールを作る。不一致を警報にする。 転送されている項目でこれが突き合わせられない場合は、 何が足りないかを記録して次の更改要件に入れる。</div></li><li><div class=lp>更新後は、更新前に発行されたセッションとリフレッシュトークンを失効させる。</div><div class=lw>公開（12月15日）から概念実証コードの流通（12月17日）まで 2日しかなかった（本記録の算出）。 更新前に攻撃が成立していた場合、取得されたセッションは パッチ適用後もそのまま有効である。 悪用の有無をログで確かめられない以上（出典3）、 「入られていない」ことを前提に残す根拠は弱い。</div><div class=la><b>取るべき行動</b> 更新作業の手順書に、適用後の全セッション失効と リフレッシュトークンの無効化を工程として含める。 影響（全利用者の再ログイン）を見積もり、 実施時間帯と問い合わせ対応の体制を事前に決めておく。 realm 管理者については無条件で失効させる。</div></li><li><div class=lp>realm 管理者への到達経路から、外部 ID プロバイダを外す。</div><div class=lw>realm 管理者を奪われた場合、認証設定の変更・利用者の管理・ アクセス権限の変更にまで及びうる（出典3）。 本件の攻撃は「外部 ID プロバイダの有効なアカウント」を 起点とするため、管理者が外部 ID 連携の射程の外にあれば 最も重い結果は避けられる（本記録の評価）。</div><div class=la><b>取るべき行動</b> realm 管理者・master realm の管理者について、 外部 ID プロバイダ経由でのログインを無効化し、 独立した認証手段（ハードウェアトークン等）に限定する。 管理コンソールへのアクセス元 IP も制限する。 設定変更後に、外部 ID プロバイダ経由で管理者権限に 到達できないことを実際に試して確認する。</div></li></ul></div></div>
+<div class="blk " id="s20"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> Keycloak / Red Hat build of Keycloak / Red Hat Single Sign-On を運用しており、 いずれかの realm で外部 ID プロバイダのブローカリングを有効にしている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> 公開されている ID プロバイダ（Google・GitHub・Microsoft Entra ID 等）での ログイン、またはセルフサービス登録を許している realm がある。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> realm 管理者または master realm の管理者権限を持つアカウントに、 外部 ID プロバイダ経由で到達できる。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> ID 基盤の認証イベントを製品外（SIEM 等）へ転送しておらず、 製品内のログだけに依存している。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> ID 基盤が SSO の単一の中心であり、連結先アプリケーションが 重要操作時の再認証（step-up authentication）を要求していない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 重大な脆弱性への対応手順に「影響範囲が確定していない場合の既定動作」が 定められていない。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s21"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月15日（CVE の公開日。ページ上の最終更新日の欄は空欄） Red Hat（CVE 採番機関 / CNA）</span> <a href="https://access.redhat.com/security/cve/CVE-2026-127227" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-127227</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（本件の一次資料。本記録が取得して確認した。 欠陥の記述（外部 IdP による broker login フローの完了状態が、 どのユーザーが完了したかを追跡せずに認証セッションに記録される。 有効な brokered account を持つリモート攻撃者は、 セッション内のアクティブユーザーを操作して、 パスワードや MFA なしに管理者を含むローカルユーザーとして ログインできる）、CWE-841、CVSS 9.6（Red Hat 評価・ CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:N）、 cve.org も 9.6・NVD は N/A、Red Hat build of Keycloak と Red Hat Single Sign-On に影響し外部 IdP ブローカリングを 設定している環境が対象であること、緩和策は利用不可または Red Hat の基準を満たさないこと、Bugzilla 2572646、 報告者 Eldar Zeynalli 氏（GMO Flatt Security）および Gokulnath Rajendran 氏を確認した。 個別の影響バージョン一覧と修正バージョンの記載は無い〈齟齬2〉。）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月15日 Red Hat</span> <a href="https://access.redhat.com/errata/RHSA-2026:115617" target="_blank" rel="noreferrer noopener nofollow">RHSA-2026:115617 — Red Hat build of Keycloak 26.4.19 security update</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（Red Hat の errata。本記録が取得して確認した。 公開日2026年12月15日、修正バージョン Red Hat build of Keycloak 26.4.19、 修正された CVE 10件（CVE-2026-112206・CVE-2026-114438・ CVE-2026-114461・CVE-2026-118959・CVE-2026-127227・CVE-2026-133222・ CVE-2026-133227・CVE-2026-133431・CVE-2026-133434・CVE-2026-135100）を 確認した。影響パッケージは「Red Hat build of Keycloak Text-only Advisories x86_64」と記載され、個別のパッケージ名は示されていない。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月21日 03時53分（UTC） BleepingComputer</span> <a href="https://www.bleepingcomputer.com/news/security/critical-keycloak-flaw-reportedly-exploited-to-hijack-accounts/" target="_blank" rel="noreferrer noopener nofollow">Critical Keycloak flaw reportedly exploited to hijack accounts</a> <span class="b kind">記事</span><span class=sm>（本記録が収集した記事（原文英語）。 報告日（2026年11月12日）・公開日（12月15日）・ 上流の修正バージョン（Keycloak 26.8.3）・ 影響を受ける上流バージョンの範囲が未確定であること・ 攻撃の前提（Keycloak に設定された外部 IdP の有効なアカウント。 公開 IdP でのログインやセルフサービス登録を許す構成では容易）・ 被害者の操作/パスワード/MFA が不要であること・ 概念実証コードの公開と悪用手引きの指摘（環境差により確実な 自動悪用は困難）・2026年12月17日の Hacker News への投稿と 題名からの主張削除・インシデント対応者が本脆弱性を初期侵入の 疑いとして調査中であること・Keycloak のログの制約により 断定が困難であること・CERT-EU 勧告（2026年12月17日。 Red Hat build of Keycloak 26.4 と 26.6、 Red Hat Single Sign-On 7.6 を影響対象に挙げる）を伝えている。 CERT-EU 勧告と上流の Security Advisory の本文は 本記録が取得できておらず、これらの記載はこの記事に依拠している〈齟齬3〉。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s22"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm></span> <span class="b rev">新規作成</span> 2026年12月21日収集の BleepingComputer の記事（出典3）を起点に作成した。 一次公表の裏取りとして Red Hat の CVE ページ（出典1）を取得し、 欠陥の記述・CVSS 9.6 とベクトル・CWE-841・報告者 （Eldar Zeynalli 氏＝GMO Flatt Security、Gokulnath Rajendran 氏）・ Bugzilla 番号を確認した。あわせて errata RHSA-2026:115617（出典2）を 取得し、修正バージョン（Red Hat build of Keycloak 26.4.19）と 同時修正の CVE 10件を確認した。 CERT-EU 勧告 2026-029 は取得時に 502 応答で、 上流 Keycloak の GitHub Security Advisory も特定できなかったため、 これらの記載は報道値として〈齟齬3〉に分離した。 CVSS を 9.8 とする二次情報があることは〈齟齬1〉に記録した。 status は updating（悪用の有無が調査中であり、 影響を受ける上流バージョンの範囲も未確定のため）。 **「実際に悪用されている」は疑い・調査中の段階であり、 本記録は確定した事実として扱わない〈齟齬4〉。**</li></ul></div></div>
+<div class="blk " id="s23"><h3>タグ</h3><span class="b tag">keycloak</span><span class="b tag">authentication-bypass</span><span class="b tag">identity-brokering</span><span class="b tag">sso</span><span class="b tag">cwe-841</span><span class="b tag">account-takeover</span><span class="b tag">log-visibility</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-21 14:37 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
