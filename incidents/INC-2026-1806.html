@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>SHIRO のストアでカード情報が外部送信 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1806</span>SHIRO のストアでカード情報が外部送信</h1>
+<header class="site-header">
+  <p class="subtitle">**化粧品ブランド SHIRO を運営する株式会社シロのオンラインストアで、 外部レコメンドサービス「EC RECOMMENDER」（エクスプロージョン株式会社提供）の 配信ファイル（JavaScript）が改ざんされ、入力されたクレジットカード情報が 外部に送信された可能性があると2026年12月16日に公表された**—— **カード番号の全桁・名義人・有効期限・セキュリティコードが対象で、 購入を完了していない利用者も対象になりうる。** **12月21日の第二報で対象期間は12月15日16時04分〜12月16日16時03分に確定し、 お届け先・ご依頼主の氏名／住所／電話番号などへ対象項目が広がった。** **提供元のサーバーには12月14日16時54分に不正ログインの記録があり、 改ざんは同社の他の EC サイトにも及んでいる。**</p>
+  <div><span class="b type">委託先・再委託先起因で委託元多数に波及</span><span class="b type2">不正アクセス・侵害</span><span class="b st">続報が続いている</span><span class="b jr">日本の組織が当事者</span><span class="b cause">委託先・供給元起因</span><span class="b cause">認証情報の悪用（使い回し・推測可能・窃取）</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月16日（株式会社シロの第一報）</span>
+  <span>最終更新: 2026年12月22日（本記録の新規作成）</span>
+</div>
+
+<div class="lead"><p><strong>株式会社シロは2026年12月16日、同社が利用している外部サービスのプログラムが第三者により改ざんされ、「SHIRO オンラインストア」で利用者が入力した個人情報の一部が外部に送信された可能性があると公表した</strong>（出典1）〈重要〉。</p>
+<p>第一報が示した経緯は次のとおりである（出典1）—— <strong>2026年12月16日15時08分、決済エラーの調査を行う中で、入力された情報がサービス連携を通じて外部に送られる状態になっていたことが判明。同日16時03分、当該の外部サービス連携をすべて削除し、以降の情報送信は行われていない。</strong> <strong>漏えいの可能性がある情報はクレジットカード情報（カード番号の全桁・カード名義人・有効期限・セキュリティコード）で、対象期間は2026年12月14日10時38分〜12月16日16時03分とされた</strong>（出典1）。<strong>購入に至らなかった利用者も、「お支払い方法の選択」画面で確定ボタンを押していれば対象になりうる</strong>（出典1）。</p>
+<p><strong>12月21日の第二報で、改ざんされたのは外部サービス「EC RECOMMENDER」（エクスプロージョン株式会社提供）であることが明かされ、対象期間は2026年12月15日16時04分〜12月16日16時03分に確定した</strong>（出典2）〈重要〉—— <strong>第一報で示していた12月14日10時38分〜12月15日16時03分の利用者は対象外であることが確認された。</strong> <strong>一方で対象となる操作は広がり、カード情報だけでなく、お届け先・ご依頼主の氏名／住所／電話番号、配送情報、ラッピングの選択まで流出した可能性があるとされた</strong>（出典2）。<strong>第一報ではスマートフォンの操作に限定していたが、パソコン等の他の端末でも対象外でない可能性があるとして確認中である</strong>（出典2）。</p>
+<p><strong>提供元のエクスプロージョン株式会社は12月18日、自社サーバーが第三者による不正アクセスを受け、EC サイト向けに配信していた JavaScript ファイルが改ざんされたと公表した</strong>（出典3）〈重要〉—— <strong>「12月14日16時54分　当社サーバーへの不正ログインが記録されました。現時点で確認できた最初の不正ログインです」とし、12月16日に取引先からの連絡を受けて改ざんを確認、当該ファイルを復旧し SSH 鍵を用いた外部からのログインを停止、12月17日に全サーバーで内部通信用の SSH 鍵を交換して監視システムを稼働させたと説明している。</strong> <strong>改ざんが確認されたのは「一部の EC サイトの運営事業者様に対応する配信ファイル」であり、本件はシロ1社に閉じていない</strong>（出典3）。</p>
+<p><strong>シロは12月17日に個人情報保護委員会へ報告、12月18日に警察へ相談・被害申告を行い、オンラインストアと公式アプリのサービスを一時停止している</strong>（出典2）。<strong>対象となる顧客にはクレジットカードの再発行を依頼し、再発行に伴う費用は同社が負担するとしている</strong>（出典2）〈重要〉。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s22" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>提供元サーバーへの侵入経路と攻撃手法</span><span class="b rsn">調査中</span><div class=sm>**公表されていない**（出典3。本記録の確認）〈重要〉—— **エクスプロージョンは「12月14日16時54分　当社サーバーへの 不正ログインが記録されました。現時点で確認できた最初の不正ログインです」 と述べるにとどまり、どう入られたかは説明していない**（出典3。逐語）。 **対応として「SSH 鍵を用いた外部からのログインを停止」 「全サーバーで内部通信用の SSH 鍵を交換」を挙げているが**（出典3）、 **鍵が窃取されたとも、鍵以外の経路だったとも述べていない。** **「不正アクセスの経路を解明するため、外部の専門機関に 調査を依頼する予定です」とされている**（出典3）—— **本記録の作成時点で調査結果の公表は確認できていない。** **また、第一報が示した対象期間の始期（12月14日10時38分）は、 提供元が記録する最初の不正ログイン（同日16時54分）より 6時間16分早い**（本記録の算出）—— **両者の関係は、いずれの公表でも説明されていない。**</div></li><li><span class=ui>改ざん以前の配信ファイルの完全性監視の有無</span><span class="b rsn">公表されていない</span><div class=sm>**公表されていない**（出典3。本記録の確認）〈重要〉—— **エクスプロージョンは12月17日に「異常なログインや 配信ファイルへの不審なコードの混入を検知する監視システムを 稼働させました」と述べている**（出典3。逐語）—— **事故後に導入したと読めるが、同社は導入前の体制について 述べていない**（本記録の明示）。 **改ざんの発覚が「お取引先様からのご連絡」であったこと**（出典3）**は、 提供元側で自動的に検知できていなかったことを示すが、 同社はそう説明していない**（本記録の整理）。</div></li><li><span class=ui>改ざんの影響を受けた他の EC サイトの社名と数</span><span class="b rsn">公表されていない</span><div class=sm>**公表されていない**（出典3）〈重要〉—— **「現時点で改ざんを確認したのは、当社レコメンドサービスの 一部の EC サイトの運営事業者様に対応する配信ファイルです。 当社サービスをご利用のすべての EC サイトが対象ではありません」** （出典3。逐語）—— **「一部」が何件かは示されていない。** **対象となる事業者には個別に連絡するとされ、 今後新たに対象が判明した場合も個別連絡とされている**（出典3）。 **本記録の作成時点で、シロ以外に公表した事業者は 確認できていない**（本記録が2026年12月22日に確認）—— **公表するかどうかは各事業者の判断に委ねられている構造である** （本記録の整理）。</div></li><li><span class=ui>提供元による警察への届け出の有無</span><span class="b rsn">公表されていない</span><div class=sm>**公表されていない**（出典3。本記録の確認）〈重要〉—— **シロは12月17日に個人情報保護委員会へ報告、 12月18日に警察へ相談・被害申告を行ったと明記しているが**（出典2）、 **エクスプロージョンの第一報には当局への報告・届け出への言及が無い。** **同社サーバーに保存された閲覧・購入履歴等の記録についても 「不正な閲覧や持ち出しの有無は判明していません」とされている**（出典3）。</div></li><li><span class=ui>対象となった利用者の件数と、実際に外部へ送信された件数</span><span class="b rsn">調査中</span><div class=sm>**公表されていない**（出典1・2・3）〈重要〉—— **シロは第一報・第二報を通じて「対象となるお客様の範囲は、 調査により判明し次第お知らせします」「調査の進展により、 対象となるお客様の範囲が変わる可能性がございます」としており、 件数を示していない**（出典1・2）。 **また、第二報では「第一報ではスマートフォンの操作に限定して お伝えしておりましたが、その後の調査よりパソコンなどの 他の端末での操作においても、情報流出の対象外でない可能性が あることがわかったため、現在確認を進めております」とされており** （出典2。逐語）、**対象の端末範囲も確定していない。**</div></li><li><span class=ui>オンラインストアと公式アプリの再開時期</span><span class="b rsn">公表されていない</span><div class=sm>**公表されていない**（出典2）〈重要〉—— **「再開の時期につきましては、確定次第、本サイトにて お知らせいたします」とされている**（出典2。逐語）。 **停止は2026年12月17日からで、本記録の作成時点（12月22日）も 継続している**（本記録が確認）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>株式会社シロ（化粧品ブランド「SHIRO」）</span><span class="b role">被害組織</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>エクスプロージョン株式会社（レコメンドサービス「EC RECOMMENDER」提供）</span><span class="b role">侵害の起点となった組織（損失を負う組織とは別のことがある）</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>他の EC サイトの運営事業者（社名は非公表）</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>個人情報保護委員会</span><span class="b role">監督官庁</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>警察（所管は非公表）</span><span class="b role">捜査機関</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>情報が外部送信された可能性のある期間（第二報で確定）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>1,439<span class=fu>分</span></div><div class=fa>2026年12月21日 時点</div><div class=fn>**23時間59分である**（本記録が公表された時刻から算出）〈重要〉—— **2026年12月15日16時04分（改ざんにより外部送信される状態になった時刻）から 12月16日16時03分（連携削除）まで**（出典2）。 **第一報では「2026年12月14日（月）10:38〜2026年12月16日（水）16:03」 とされており、第二報で確定した**（出典1・2）—— **訂正の内容は corrections に記録した。**</div></div><div class=fig><div class=fh><span class=fl>情報が外部送信された可能性のある期間（第一報時点）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>3,205<span class=fu>分</span></div><div class=fa>2026年12月16日 時点</div><div class=fn>**53時間25分である**（本記録が公表された時刻から算出）〈重要〉—— **2026年12月14日10時38分〜12月16日16時03分**（出典1）。 **報道はこの値を「約53時間25分」として本件の見出しに用いている** （出典4）〈差異1〉—— **第二報（12月21日）で対象期間は約24時間に絞り込まれており、 本記録の作成時点でこの値は過去のものである。** **第一報の始期（12月14日10時38分）が何を指していたかは 説明されていない**（本記録の確認）—— **提供元が記録する最初の不正ログイン（12月14日16時54分）より 6時間16分早い**（本記録の算出）〈未確定1〉。</div><div class=corr>訂正 2026年12月21日: 3,205 → <b>1,439</b>（-1,766）　**シロが第二報で対象期間を確定したことによる訂正である**（出典2）〈重要〉—— **「調査の結果、日時が特定できましたので、 上記のとおり期間を確定いたしました」 「2026年12月14日（月）10:38〜2026年12月15日（火）16:03の間に ご利用のお客様は、情報流出の対象外であることを 確認しております」**（出典2。逐語）。 **期間は53時間25分から23時間59分へ、1766分（29時間26分）短くなった。** **ただし同じ第二報で対象となる操作と項目は広がっており、 「対象が狭くなった」とは言えない**（本記録の明示）—— **時間軸では絞られ、操作・端末の軸では広がっている。**</div></div><div class=fig><div class=fh><span class=fl>異常の判明から外部サービス連携の削除まで</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>55<span class=fu>分</span></div><div class=fa>2026年12月16日 時点</div><div class=fn>**本記録の算出である**〈重要〉—— **2026年12月16日15時08分の判明から16時03分の連携削除まで。** **報道も同じ値を示している**（出典4）。 **シロが行ったのは「当該の外部サービス連携を全て削除」であり、 改ざんされたファイルの修正ではない**（出典1・2）—— **自社側だけで完結する遮断手段を選んだため、 提供元の復旧を待たずに止められた**（本記録の評価）。</div></div><div class=fig><div class=fh><span class=fl>提供元サーバーへの最初の不正ログインから、改ざんによる外部送信の開始まで</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>1,390<span class=fu>分</span></div><div class=fa>2026年12月21日 時点</div><div class=fn>**23時間10分である**（本記録の算出）〈重要〉—— **2026年12月14日16時54分（提供元が記録する最初の不正ログイン・出典3）から 12月15日16時04分（シロが特定した改ざんによる外部送信の開始・出典2）まで。** **2社の別々の公表を突き合わせて算出した値であり、 どちらかの社が示した数ではない**（本記録の明示）。 **この約1日が、侵入から改ざん実行までの空白である**（本記録の整理）—— **その間に何が行われたかは、いずれの公表にも記載が無い**〈未確定1〉。</div></div><div class=fig><div class=fh><span class=fl>提供元が改ざんを確認してから公表するまで</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>2<span class=fu>日</span></div><div class=fa>2026年12月22日 時点</div><div class=fn>**本記録の算出である**〈重要〉—— **2026年12月16日の改ざん確認（出典3）から12月18日の第一報公表まで。** **利用側のシロは判明と同日（12月16日）に公表しており**（出典1）、 **提供元の公表はその2日後である**（本記録の整理）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**攻撃は、EC サイト本体ではなく、EC サイトが読み込む外部 JavaScript の 配信元を侵害する形で行われた**（出典3）〈重要〉—— **確認できる事実は5つである**—— **①2026年12月14日16時54分、エクスプロージョンのサーバーへの 不正ログインが記録された（同社が確認できた最初のもの）。 ②12月15日16時04分、配信していた JavaScript が改ざんされ、 入力された情報が外部へ送信される状態になった。 ③改ざんされたファイルには「外部のプログラムを読み込むコード」が 不正に追加されており、購入手続き画面などで外部から送られた プログラムが実行される可能性があった。 ④12月16日15時08分、シロが決済エラーの調査から異常に気づき、 16時03分に外部サービス連携を全削除した。 ⑤同日、エクスプロージョンが取引先からの連絡で改ざんを確認し、 ファイルを復旧して SSH 鍵による外部ログインを停止した** （出典2・3）。 **侵入経路・攻撃手法・送信先・読み込まれた二次ペイロードの内容は いずれも公表されていない**〈未確定1〉。 **本記録は手口を推定しない。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">disclosed</span><span class=srcs></span></div><div>**2026年12月14日16時54分、エクスプロージョンのサーバーへ 不正ログインが記録された**（出典3）〈重要〉—— **同社が「現時点で確認できた最初の不正ログイン」と 位置づけているものである。** **手口は公表されていない**〈未確定1〉—— **同社は対応として「SSH 鍵を用いた外部からのログインを停止」 （12月16日）、「全サーバーで内部通信用の SSH 鍵を交換」 （12月17日）を挙げている**（出典3）。</div><div class=fn>根拠: エクスプロージョン株式会社の2026年12月18日公表（出典3）</div></li><li><div class=stg><span class="b stage">2. 永続化</span><span class="b conf">disclosed</span><span class=srcs></span></div><div>**配信していた JavaScript ファイルに、外部のプログラムを 読み込むコードが不正に追加された**（出典3）〈重要〉—— **「改ざんされたファイルには、外部のプログラムを読み込む コードが不正に追加されていました」**（出典3。逐語）。 **この形により、改ざんされたファイル自体を差し替えなくても、 読み込み先を変えることで挙動を後から変更できる** （本記録の整理）—— **提供元は読み込み先のドメインも、二次ペイロードの内容も 公表していない**〈未確定1〉。</div><div class=fn>根拠: エクスプロージョン株式会社の2026年12月18日公表（出典3）</div></li><li><div class=stg><span class="b stage">3. 収集</span><span class="b conf">disclosed</span><span class=srcs></span></div><div>**2026年12月15日16時04分から、SHIRO オンラインストアで 入力された情報が外部に送信される状態になった**（出典2）〈重要〉—— **対象は購入手続き画面で入力・選択された情報であり、 クレジットカード情報（全桁・名義人・有効期限・ セキュリティコード）のほか、お届け先・ご依頼主の 氏名／住所／電話番号（変更前後）、配送情報、 ラッピングの選択が含まれる**（出典2）。 **購入を中断した場合や決済エラーとなった場合も対象とされている** （出典1・2）—— **「確定ボタンを押した」時点で読み取られる作りだったと読める** （本記録の整理。シロはそう説明していない）。</div><div class=fn>根拠: 株式会社シロの2026年12月21日第二報（出典2）</div></li><li><div class=stg><span class="b stage">4. 持ち出し</span><span class="b conf">disclosed</span><span class=srcs></span></div><div>**入力された情報が外部へ送信される状態が、 2026年12月16日16時03分まで続いた**（出典1・2）〈重要〉—— **シロが外部サービス連携をすべて削除し、 以降の送信は行われていないことを確認している。** **送信先・送信された件数・実際に送信されたかどうかの 個別の判定は、いずれも公表されていない**〈未確定5〉—— **シロは一貫して「流出した可能性がございます」 「対象となる可能性があるお客様」という表現を用いている。**</div><div class=fn>根拠: 株式会社シロの第一報・第二報（出典1・2）</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>異常の判明から外部サービス連携の削除まで（利用側）</div><div class=mv>**55分である**（本記録の算出）〈重要〉—— **2026年12月16日15時08分の判明から16時03分の連携削除まで** （出典1・2）。 **シロが選んだのは「連携の全削除」であり、 改ざんされたファイルの修正ではない**—— **改ざんされていたのは他社のサーバー上のファイルであるため、 自社で直すことはできない**（本記録の整理）。 **読み込みをやめるという、自社だけで完結する手段を 55分で実行している**（本記録の評価）。</div></div><div class=met><div class=ml>異常の判明から公表まで（利用側）</div><div class=mv>**同日である**（本記録の整理）〈重要〉—— **2026年12月16日15時08分の判明から、 同日中の第一報公表まで**（出典1）。 **第一報の時点では、外部サービスの名称も、 対象となる利用者の範囲も確定していない**（出典1）—— **「当社が利用している外部サービス」とのみ記載されている。** **その代わり、利用者が自分で判定できる条件 （期間・端末・画面・操作）を先に出している**（本記録の評価）。</div></div><div class=met><div class=ml>判明から個人情報保護委員会への報告まで（利用側）</div><div class=mv>**翌日である**（本記録の整理）〈重要〉—— **2026年12月16日の判明から12月17日の報告まで**（出典2）。 **12月18日には警察へ相談・被害申告を行っている**（出典2）。 **提供元（エクスプロージョン）の公表には、 当局への報告・届け出への言及が無い**（出典3）〈未確定4〉。</div></div><div class=met><div class=ml>改ざんの確認から公表まで（提供元）</div><div class=mv>**2日である**（本記録の算出）〈重要〉—— **2026年12月16日の改ざん確認から12月18日の第一報公表まで** （出典3）。 **利用側のシロが判明と同日に公表したのに対し、2日遅い** （本記録の整理）—— **ただし内容は技術的に踏み込んでおり、 不正ログインの記録時刻・改ざんの手口・対応が 日付つきで示されている**（出典3）。</div></div><div class=met><div class=ml>判明から対象顧客への個別連絡まで（利用側）</div><div class=mv>**完了していない**（出典2）〈重要〉—— **「対象となるお客様へは今後、個別の連絡を予定しておりますが、 関係各所との文面確認に時間を要しております」**（出典2。逐語）。 **そのため同社は、条件に心当たりのある利用者に対し、 個別連絡を待たずにカードの再発行と明細の確認を行うよう 求める形を採っている**（出典2。本記録の整理）。</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui></div><div class=fn><b>トレードオフ:</b> **売上と、安全確認の時間を引き換えにしている** （本記録の評価）〈重要〉—— **12月中旬の化粧品 EC は、贈答需要で年間の山にあたる時期である** （本記録の評価）。 **送信が止まった後も店を開けたままにすれば売上は立つが、 他の外部サービス連携に同種の改ざんが無いことを 確認する時間が取れない。** **同社は後者を選んでいる。**</div></li><li><div class=ui></div><div class=fn><b>トレードオフ:</b> **速さと正確さを引き換えにしている**（本記録の評価）〈重要〉—— **第一報の対象期間（12月14日10時38分〜）は、 第二報で12月15日16時04分〜に訂正され、 29時間26分ぶんの利用者が対象外と確認された**（出典1・2）。 **誤った期間で5日間、不要な不安を与えたことになる。** **一方、第一報を待っていれば、 実際に対象だった利用者の警戒も5日遅れた。** **シロは第一報の時点で「調査の進展により、対象となる期間および 情報が変更となる可能性がございます」と明記しており**（出典1）、 **暫定値であることは示されていた**（本記録の整理）。</div></li><li><div class=ui></div><div class=fn><b>トレードオフ:</b> **確実性と速さを引き換えにしている**（本記録の評価）〈重要〉—— **個別連絡を待てば、対象者を取り違えずに案内できる。** **しかし件数の特定に至っておらず、 文面の確認にも時間がかかっている状況では、 待つあいだにカードが使われうる。** **自己判断を求める方式は、対象外の利用者にも 再発行の手間をかける副作用があるが、 同社は費用負担を明示することでその摩擦を下げている** （本記録の評価）。</div></li><li><div class=ui></div><div class=fn><b>トレードオフ:</b> **侵害されたのは提供元のサーバーであるため、 原因究明は提供元に依存する**（本記録の整理）〈重要〉—— **利用側は、自社のログだけでは「いつから改ざんされていたか」を 確定できない。** **実際、シロが対象期間を確定できたのは第二報（12月21日）であり、 提供元の第一報（12月18日）の3日後である**（本記録の整理）—— **両者の関係は公表されていないが、 利用側の確定が提供元の調査の後に来ている。**</div></li></ul></div>
+<section id="s6"><h2>カード情報を保存していないのに、カード情報の全要素が出た<span class="b slot">原因・手口</span></h2><p>シロは第二報で、次のように明記している（出典2。逐語）〈重要〉——</p>
+<blockquote>
+<p>※当社では、クレジットカード情報を保存しておりませんが、今回の不正アクセスにより改ざんされたプログラムによって、入力の際に情報が読み取られたおそれがございます。</p>
+</blockquote>
+<p><strong>「保存しない」は、入力画面で読み取られる攻撃を防がない</strong>（本記録の評価）。本件で漏えいの可能性があるとされたのは、<strong>カード番号の全桁・カード名義人・有効期限・セキュリティコード</strong>—— <strong>カード決済に必要な4要素がすべて揃っている</strong>（出典1・2）。セキュリティコードは、加盟店が保存してはならないとされる項目であり、<strong>正しく運用している加盟店ほど「自社には無いはず」の情報である。</strong> <strong>それが出る経路が、自社が書いていない JavaScript だった</strong>（本記録の整理）。</p>
+<p>提供元の説明は、仕組みを一文で述べている（出典3。逐語）〈重要〉——</p>
+<blockquote>
+<p>改ざんされたファイルには、外部のプログラムを読み込むコードが不正に追加されていました。これにより、対象の EC サイトの購入手続き画面などで、外部から送られたプログラムが実行される可能性がありました。</p>
+</blockquote>
+<p><strong>二段構えである</strong>（本記録の整理）—— <strong>①配信される JavaScript に「別のプログラムを読み込む行」を足す。②実際に何をするかは、その先から送られてくる。</strong>この形だと、改ざんされたファイル自体を見ても「外部を読み込む1行」しか無く、<strong>攻撃の中身は後から差し替えられる。</strong></p>
+<p><strong>決済画面で動く JavaScript は、カード番号を入力するフォームと同じ文書の中にいる</strong>（本記録の評価）。ブラウザから見れば、サイトが自分で書いた行も、レコメンドサービスが配ってきた行も、同じ権限で動く。<strong>「自社は保存しない」という設計は、この層には届かない。</strong></p></section>
+<section id="s7"><h2>気づいたのは決済エラーで、止めたのは「連携の削除」だった<span class="b slot">発覚の端緒</span></h2><p>発覚の端緒は、侵害の検知ではない（出典2。逐語）〈重要〉——</p>
+<blockquote>
+<p>2026年12月15日（火）16:04、外部サービスにおいて第三者がプログラムを改ざんし、入力された情報が外部に送信される状態になっていました。<strong>同刻より当社オンラインストアにおける決済エラーが発生しました。</strong></p>
+<p>2026年12月16日（水）15:08、決済エラーの調査により、入力された情報が外部に送られる状態になっていたことが判明しました。</p>
+</blockquote>
+<p><strong>改ざんと同じ時刻に決済エラーが始まっている</strong>（出典2）。攻撃者が差し込んだコードが決済処理を壊したために、<strong>「売れない」という business 側の異常が先に見えた</strong>（本記録の整理）。そこから約23時間後、決済エラーの原因調査が外部送信に行き着いている。</p>
+<p><strong>止め方も記録しておく価値がある</strong>（本記録の評価）〈重要〉——</p>
+<blockquote>
+<p>2026年12月16日（水）16:03、当該の外部サービス連携を全て削除いたしました。以降の情報送信は行われておりません。</p>
+</blockquote>
+<p>シロが行ったのは<strong>「連携の削除」</strong>であり、改ざんされたファイルの修正ではない（出典1・2）。<strong>改ざんされたのは他社のサーバーにあるファイルであるため、自社で直すことはできない</strong>（本記録の整理）—— <strong>読み込みをやめるという、自社だけで完結する手段を選んだ。</strong> <strong>判明から55分である</strong>（本記録の算出。出典4も同じ値を示す）。</p>
+<p>一方、提供元側の発覚も自力ではない（出典3。逐語）——</p>
+<blockquote>
+<p>12月16日　お取引先様からのご連絡を受けて調査し、配信ファイルの改ざんを確認しました。</p>
+</blockquote>
+<p><strong>配信する側も、配信される側も、「配信物が書き換わったこと」そのものは検知していない</strong>（本記録の整理）〈重要〉。提供元が「配信ファイルへの不審なコードの混入を検知する監視システム」を稼働させたのは、改ざん確認の翌日（12月17日）である（出典3）〈未確定2〉。</p></section>
+<section id="s8"><h2>第二報で期間は半分以下に絞られ、同時に対象の操作は6類型へ広がった<span class="b slot">被害規模・影響範囲</span></h2><p>第一報と第二報で、対象の輪郭は2方向に動いている（出典1・2）〈重要〉——</p>
+<table>
+<thead>
+<tr>
+<th>軸</th>
+<th>第一報（12月16日）</th>
+<th>第二報（12月21日）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>期間</td>
+<td>12/14 10:38〜12/16 16:03（<strong>53時間25分</strong>）</td>
+<td>12/15 16:04〜12/16 16:03（<strong>23時間59分</strong>）</td>
+</tr>
+<tr>
+<td>端末</td>
+<td>スマートフォンに限定</td>
+<td><strong>パソコン等も対象外でない可能性</strong>（確認中）</td>
+</tr>
+<tr>
+<td>操作</td>
+<td>新規にカード情報を入力</td>
+<td><strong>6類型</strong>（登録済みカードの選択・Amazon Pay の変更・お届け先／ご依頼主の変更・配送情報・ラッピング）</td>
+</tr>
+<tr>
+<td>項目</td>
+<td>カード4要素</td>
+<td>上記＋<strong>氏名・住所・電話番号（変更前後）</strong>・配送情報・ラッピング</td>
+</tr>
+<tr>
+<td>外部サービス名</td>
+<td>記載なし</td>
+<td><strong>EC RECOMMENDER（エクスプロージョン株式会社提供）</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>期間は29時間26分短くなったが、「対象が狭くなった」とは言えない</strong>（本記録の明示）。時間軸では絞られ、<strong>端末と操作の軸では広がっている。</strong></p>
+<p><strong>とくに④⑤の「お届け先」「ご依頼主」の変更は、変更前および変更後の内容が対象とされている</strong>（出典2）〈重要〉—— <strong>贈答で他人の住所を入力した場合、その第三者の氏名・住所・電話番号も出た可能性がある</strong>（本記録の整理）。<strong>化粧品ブランドのオンラインストアであり、12月中旬は贈答の注文が集中する時期にあたる</strong>（本記録の評価）—— <strong>本人への個別連絡だけでは届かない対象が生じうる構造である。</strong>シロはこの点に触れていない。</p>
+<p><strong>「購入を中断した場合や、決済エラーとなった場合であっても対象」という注記も、第一報から一貫して置かれている</strong>（出典1・2）〈重要〉—— <strong>買っていない人は、自分が対象だと思わない</strong>（本記録の評価）。注文履歴にも、カード明細にも、手がかりが残らない。</p></section>
+<section id="s9"><h2>利用側は判明と同日に、提供元は確認の2日後に公表した<span class="b slot">組織の対応</span></h2><p>2社の公表は、速度も内容も違う（本記録の整理）〈重要〉——</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>シロ（利用側）</th>
+<th>エクスプロージョン（提供元）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>異常の把握</td>
+<td>12/16 15:08（決済エラーの調査）</td>
+<td>12/16（取引先からの連絡）</td>
+</tr>
+<tr>
+<td>封じ込め</td>
+<td>12/16 16:03（連携の全削除・55分後）</td>
+<td>12/16（ファイル復旧・外部 SSH ログイン停止）</td>
+</tr>
+<tr>
+<td>公表</td>
+<td><strong>12/16（同日）</strong> 第一報</td>
+<td><strong>12/18（2日後）</strong> 第一報</td>
+</tr>
+<tr>
+<td>当局</td>
+<td>12/17 個人情報保護委員会／12/18 警察</td>
+<td><strong>記載なし</strong>〈未確定4〉</td>
+</tr>
+<tr>
+<td>続報</td>
+<td>12/21 第二報（期間確定・対象拡張）</td>
+<td>本記録の作成時点で無し</td>
+</tr>
+</tbody>
+</table>
+<p><strong>シロは、外部サービスの名称も、対象の確定した範囲も分からない段階で公表している</strong>（出典1）。第一報には提供元の社名もサービス名も無く、「当社が利用している外部サービス」とだけ書かれている。<strong>その代わり、利用者が自分で判定できる条件（期間・端末・どの画面でどの操作をしたか）を先に出した</strong>（本記録の評価）〈重要〉—— <strong>件数が出せない段階で読者に渡せるのは、条件である。</strong></p>
+<p><strong>提供元の公表（12月18日）は、利用側より2日遅い</strong>（本記録の算出）。ただし内容は技術的に踏み込んでおり、<strong>不正ログインの記録時刻（12月14日16時54分）、改ざんの手口（外部プログラムを読み込むコードの追加）、対応（SSH 鍵の停止・交換、監視システムの稼働）が日付つきで並んでいる</strong>（出典3）。<strong>本記録は、この水準の技術的説明を出した点を評価する</strong>（本記録の評価）—— <strong>影響を受けた EC 事業者が、自社の対象期間を自分で検証できる材料になっている。</strong></p>
+<p><strong>一方、提供元の公表に当局への報告・届け出への言及は無い</strong>（出典3。本記録の確認）〈未確定4〉。<strong>また「対象となる EC サイトの運営事業者様には、当社から個別にご連絡し」とされており</strong>（出典3）、<strong>公表するかどうかは各事業者の判断に委ねられている</strong>（本記録の整理）—— <strong>利用者から見れば、自分が使った別の EC サイトが対象かどうかを知る手段が無い。</strong></p></section>
+<section id="s10"><h2>不正利用が確認されていなくても、カードの再発行を費用負担つきで求めた<span class="b slot">補償</span></h2><p>シロは第二報で、次のように述べている（出典2。逐語）〈重要〉——</p>
+<blockquote>
+<p>・クレジットカード再発行ご検討のお願い12月21日（月）現在、不正利用の事案は確認されておりませんが、お客様の安全を最優先に考え、対象となるお客様におかれましては、クレジットカードの再発行のお手続きをお願い申し上げます。なお、再発行に伴い費用が発生した場合は、当社にて負担いたします。対象のお客様ですでにお手続きいただいた方は、大変お手数ではございますが、お問い合わせ窓口までご連絡ください。</p>
+</blockquote>
+<p><strong>「不正利用は確認されていない」と「再発行してほしい」を同時に出している</strong>（本記録の整理）。<strong>本件で対象となったのはカード番号の全桁・名義人・有効期限・セキュリティコードであり</strong>（出典1・2）、<strong>この4つが揃うと、カード会社の明細に現れる前にオンラインでの決済が成立しうる</strong>（本記録の評価）—— <strong>不正利用の確認を待ってから動くと、被害が出た後になる。</strong></p>
+<p><strong>費用負担を明記した点が実務上効く</strong>（本記録の評価）〈重要〉。カード再発行には手数料がかかる場合があり、<strong>自己負担なら「様子を見る」利用者が残る。</strong> <strong>さらに、すでに再発行手続きを済ませた人にも窓口への連絡を呼びかけており</strong>（出典2）、<strong>公表前に自主的に動いた利用者を取りこぼさない設計になっている。</strong></p>
+<p><strong>一方、個別連絡は遅れている</strong>（出典2。逐語）——「対象となるお客様へは今後、個別の連絡を予定しておりますが、関係各所との文面確認に時間を要しております。」<strong>そのため同社は、条件に心当たりのある利用者に自己判断での対応を求める形になっている</strong>（本記録の整理）—— <strong>件数が特定できていない状況では、「個別連絡を待たずに動いてほしい」と言うほうが実害を減らす</strong>（本記録の評価）。</p></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>侵入経路</th><td>**提供元のサーバーへの不正ログインである**（出典3）〈重要〉—— **「12月14日16時54分　当社サーバーへの不正ログインが記録されました。 現時点で確認できた最初の不正ログインです」**（出典3。逐語）。 **シロ側は自社のシステムを侵害されたのではなく、 読み込んでいた外部の JavaScript ファイルが改ざんされた形である** （本記録の整理）—— **「改ざんされたファイルには、外部のプログラムを読み込むコードが 不正に追加されていました。これにより、対象の EC サイトの 購入手続き画面などで、外部から送られたプログラムが 実行される可能性がありました」**（出典3。逐語）。<div class=fn>**どう入られたかは公表されていない**〈未確定1〉—— **対応として SSH 鍵を用いた外部からのログインの停止と 全サーバーでの SSH 鍵の交換が挙げられており**（出典3）、 **ログインの資格情報が論点になっていることは読み取れるが、 鍵の窃取があったとは述べられていない**（本記録の明示）。 **「不正アクセスの経路を解明するため、外部の専門機関に 調査を依頼する予定です」とされている**（出典3）。</div></td></tr><tr><th>侵入経路の確度</th><td>調査中</td></tr><tr><th>leaked_items</th><td><ul class=cl><li>**【第一報・第二報共通】スマートフォンで新規にクレジットカード情報を 入力した場合**: クレジットカード番号（全桁）／カード名義人／ 有効期限／セキュリティコード（出典1・2）</li><li>**【第二報で追加】①「クレジットカード（登録以外）」からカード情報を入力**: カード番号（全桁）／カード名義人／有効期限／セキュリティコード（出典2）</li><li>**【第二報で追加】②「クレジットカード（登録済み）」から選択**: カード番号（下4桁）／カード名義人／有効期限（出典2）</li><li>**【第二報で追加】③「Amazon Pay」を選択、確定後に支払い方法を変更**: お届け先情報（氏名・住所・電話番号）／カード番号（下4桁）／ カード名義人／有効期限（出典2）</li><li>**【第二報で追加】④「お届け先」の変更**: 氏名・住所・電話番号（変更前および変更後の内容）（出典2）</li><li>**【第二報で追加】⑤「ご依頼主」の変更**: 氏名・住所・電話番号（変更前および変更後の内容）（出典2）</li><li>**【第二報で追加】⑥その他ご注文に関する操作**: 配送情報（お届け希望日・時間帯・宅配ボックスの利用有無）／ ラッピングの選択（出典2）</li></ul><span class="b rsn">stated</span></td></tr><tr><th>含まれていない情報</th><td><ul class=cl><li>**対象期間外に SHIRO オンラインストアで買い物をした利用者の情報**—— **「情報流出の対象外であることを確認しております」**（出典2。逐語）</li><li>**「Amazon 株式会社シロ公式ショップ」など、 SHIRO オンラインストア以外で買い物をした利用者の情報**—— **同上**（出典2）</li><li>**2026年12月14日10時38分〜12月15日16時03分の利用者の情報**—— **第二報で「対象外であることを確認」とされた**（出典2）</li></ul><span class="b rsn">stated</span><div class=fn>**シロは「流出の対象ではないお客様」を独立した見出しで列挙している** （出典2）〈重要〉—— **否定が明示されている点は、読者が自分の該当性を判断する助けになる** （本記録の評価）。 **一方、提供元のエクスプロージョンは 「当社サーバーに保存された閲覧・購入履歴などの記録についても、 不正な閲覧や持ち出しの有無は判明していません」としており** （出典3。逐語）、**こちらは否定ではなく未判明である** （本記録の明示）。</div></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認されていない　<b>時点:</b> 2026年12月21日　<b>補足:</b> **「12月21日（月）現在、不正利用の事案は確認されておりません」と シロが明記している**（出典2。逐語）〈重要〉—— **それでも同社は「お客様の安全を最優先に考え、 対象となるお客様におかれましては、クレジットカードの 再発行のお手続きをお願い申し上げます」として、 再発行費用を自社負担とする方針を示している**（出典2）。 **セキュリティコードを含むカード情報の全要素が 対象になっている以上、不正利用が確認されてから動くのでは 遅いという判断と読める**（本記録の評価）—— **同社はそう説明していない。**</td></tr><tr><th>ログの有無</th><td>**シロ側は分単位で特定できている**〈重要〉—— **第二報で対象期間を「2026年12月15日（火）16:04〜 2026年12月16日（水）16:03」と分単位で確定し、 第一報の始期（12月14日10時38分）を対象外と判定している**（出典2）—— **「調査の結果、日時が特定できました」とされており、 改ざんの開始時刻を分単位で割り出せる記録が存在したと読める** （本記録の評価）。 **提供元も不正ログインの時刻を「12月14日16時54分」と 分単位で示している**（出典3）。 **一方で、どの利用者の情報が実際に送信されたかを特定できる記録が あるかは、いずれの公表にも記載が無い**〈未確定5〉—— **シロが件数を示せていないこと、 「対象となる可能性があるお客様」という表現を使い続けていることは、 個別の特定に至っていないことを示唆する**（本記録の評価）。</td></tr><tr><th>response_actions</th><td><ul class=cl><li>外部サービス連携の全削除（シロ・2026年12月16日16時03分・出典1）</li><li>外部への送信が行われていないことの確認（シロ・出典1・2）</li><li>第一報の公表（シロ・判明と同日・出典1）</li><li>個人情報保護委員会への報告（シロ・2026年12月17日・出典2）</li><li>オンラインストアおよび公式アプリの一時停止（シロ・2026年12月17日・出典2）</li><li>警察への相談・被害申告（シロ・2026年12月18日・出典2）</li><li>第二報の公表と対象期間の確定（シロ・2026年12月21日・出典2）</li><li>クレジットカード再発行の依頼と費用負担の表明（シロ・出典2）</li><li>改ざんされた配信ファイルの復旧（提供元・2026年12月16日・出典3）</li><li>SSH 鍵を用いた外部からのログインの停止（提供元・2026年12月16日・出典3）</li><li>全サーバーでの内部通信用 SSH 鍵の交換（提供元・2026年12月17日・出典3）</li><li>異常なログイン・配信ファイルへの不審なコード混入を検知する監視システムの稼働（提供元・2026年12月17日・出典3）</li><li>対象 EC サイト運営事業者への個別連絡（提供元・出典3）</li><li>外部専門機関への調査依頼（提供元・予定・出典3）</li></ul><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年12月14日 16時54分（日本時間）</td><td class=nowrap><span class="b kind">発生</span></td><td>**エクスプロージョン株式会社のサーバーへの不正ログインが記録された** （出典3）〈重要〉—— **「12月14日16時54分　当社サーバーへの不正ログインが記録されました。 現時点で確認できた最初の不正ログインです」**（出典3。逐語）。 **「現時点で確認できた最初の」という限定が付いており、 これより前の侵入が無いとは述べられていない**（本記録の明示）〈未確定1〉。</td></tr><tr><td class="sm nowrap tw">2026年12月15日 16時04分</td><td class=nowrap><span class="b kind">露出の開始</span></td><td>**外部サービスにおいて第三者がプログラムを改ざんし、 入力された情報が外部に送信される状態になった**（出典2）〈重要〉—— **「2026年12月15日（火）16:04、外部サービスにおいて第三者が プログラムを改ざんし、入力された情報が外部に送信される状態に なっていました。同刻より当社オンラインストアにおける 決済エラーが発生しました」**（出典2。逐語）。 **改ざんと同じ時刻に決済エラーが始まっている点が、 後の発覚の端緒につながる**（本記録の整理）。 **提供元の記録する最初の不正ログイン（12月14日16時54分）から 23時間10分後である**（本記録の算出）。</td></tr><tr><td class="sm nowrap tw">2026年12月16日 15時08分</td><td class=nowrap><span class="b kind">判明</span></td><td>**決済エラーの調査により、入力された情報が外部に送られる状態に なっていたことが判明した**（出典1・2）〈重要〉—— **発覚の端緒は、侵害の検知ではなく「決済エラー」という 業務上の不具合である**（本記録の整理）。 **改ざんの開始（12月15日16時04分）から23時間04分後である** （本記録の算出）。</td></tr><tr><td class="sm nowrap tw">2026年12月16日 16時03分</td><td class=nowrap><span class="b kind">露出の解消</span></td><td>**当該の外部サービス連携をすべて削除し、以降の情報送信が 行われていないことを確認した**（出典1・2）〈重要〉—— **判明（15時08分）から55分後である**（本記録の算出）。 **シロが行ったのは「連携の削除」であり、 改ざんされたファイルの修正ではない**（本記録の整理）—— **自社側で断てる手段を選んでいる。**</td></tr><tr><td class="sm nowrap tw">2026年12月16日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**エクスプロージョンが取引先からの連絡を受けて調査し、 配信ファイルの改ざんを確認した**（出典3）〈重要〉—— **「12月16日　お取引先様からのご連絡を受けて調査し、 配信ファイルの改ざんを確認しました。同日、当該ファイルを復旧し、 SSH 鍵を用いた外部からのログインを停止しました」**（出典3。逐語）。 **提供元は自力では気づいておらず、利用側（EC 事業者）からの 連絡が端緒になっている**（本記録の整理）〈重要〉。 **連絡した取引先がシロかどうかは明示されていない**（本記録の確認）。</td></tr><tr><td class="sm nowrap tw">2026年12月16日</td><td class=nowrap><span class="b kind">公表</span></td><td>**シロが第一報「外部サービスへの不正アクセスによる 『SHIRO オンラインストア』での個人情報流出の可能性に関する お詫びとお知らせ」を公表した**（出典1）〈重要〉—— **対象期間は2026年12月14日10時38分〜12月16日16時03分、 対象はスマートフォンで「ご注文内容の編集・ご確認」の 「お支払い方法の選択」にて「クレジットカード（登録以外）」を選択し、 新規でカード情報を入力した利用者とされた。** **外部サービスの名称は記載されていない**（本記録の確認）。 **判明（15時08分）から同日中の公表である**（本記録の整理）。</td></tr><tr><td class="sm nowrap tw">2026年12月17日</td><td class=nowrap><span class="b kind">当局・上位機関への報告（組織 → 当局の向き）</span></td><td>**シロが個人情報保護委員会へ報告した**（出典2）〈重要〉—— **判明（12月16日15時08分）から翌日である**（本記録の整理）。</td></tr><tr><td class="sm nowrap tw">2026年12月17日</td><td class=nowrap><span class="b kind">サービス停止</span></td><td>**シロがオンラインストアおよび公式アプリのサービスを一時停止した** （出典2。同社サイトの「【重要】SHIRO オンラインストアおよび 公式アプリのサービス停止のお知らせ」は2026年12月17日付）〈重要〉—— **「より安心・安全にサービスをご利用いただくための セキュリティ強化にあたり」停止するとされ、 再開時期は確定次第の公表とされている**（出典2）。 **情報送信は12月16日16時03分に止まっているため、 この停止は送信の遮断ではなく安全確認のためである**（本記録の整理）。</td></tr><tr><td class="sm nowrap tw">2026年12月17日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**エクスプロージョンが全サーバーで内部通信用の SSH 鍵を交換し、 異常なログインや配信ファイルへの不審なコードの混入を検知する 監視システムを稼働させた**（出典3）〈重要〉—— **「配信ファイルへの不審なコードの混入を検知する監視」が 改ざん後に導入されたと読める記述である**（本記録の整理）—— **同社は導入前の監視体制について述べていない**〈未確定2〉。</td></tr><tr><td class="sm nowrap tw">2026年12月18日</td><td class=nowrap><span class="b kind">刑事対応</span></td><td>**シロが警察へ相談し、被害を申告した**（出典2）〈重要〉—— **「2026年12月18日（金）警察への相談、被害を申告いたしました」** （出典2。逐語）。</td></tr><tr><td class="sm nowrap tw">2026年12月18日</td><td class=nowrap><span class="b kind">公表</span></td><td>**エクスプロージョンが「当社レコメンドサービス（EC RECOMMENDER）への 不正アクセスおよび配信ファイルの改ざんに関するお詫びとお知らせ（第一報）」を 公表した**（出典3）〈重要〉—— **改ざんの確認（12月16日）から2日後である**（本記録の算出）。 **「クレジットカード情報を含むお客様の情報が外部に送信された 可能性を否定できません」と明記している**（出典3。逐語）。</td></tr><tr><td class="sm nowrap tw">2026年12月21日</td><td class=nowrap><span class="b kind">訂正</span></td><td>**シロが第二報を公表し、対象期間を2026年12月15日16時04分〜 12月16日16時03分に確定した**（出典2）〈重要〉—— **「第一報では、対象期間を『2026年12月14日（月）10:38〜』として お知らせしておりました。調査の結果、日時が特定できましたので、 上記のとおり期間を確定いたしました」 「2026年12月14日（月）10:38〜2026年12月15日（火）16:03の間に ご利用のお客様は、情報流出の対象外であることを確認しております」** （出典2。逐語）。 **同時に、外部サービス名が「EC RECOMMENDER」（エクスプロージョン 株式会社提供）であることが明かされ、 対象となる操作と流出しうる項目が6類型に拡張された。**</td></tr><tr><td class="sm nowrap tw">2026年12月21日</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>**シロが対象顧客にクレジットカードの再発行を依頼し、 再発行に伴う費用を同社が負担すると表明した**（出典2）〈重要〉—— **「12月21日（月）現在、不正利用の事案は確認されておりませんが、 お客様の安全を最優先に考え、対象となるお客様におかれましては、 クレジットカードの再発行のお手続きをお願い申し上げます。 なお、再発行に伴い費用が発生した場合は、当社にて負担いたします」** （出典2。逐語）。 **個別連絡は「関係各所との文面確認に時間を要しております」として 先行していない**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月22日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**＠IT Security &amp; Trust が本件を報じた**（出典4）〈重要〉—— **本記録の起点となった記事である。** **記事は第一報（12月16日）に基づいており、 対象期間を「約53時間25分」、判明から遮断までを「55分」と 整理している**（出典4）—— **第二報（12月21日）による期間の確定は反映されていない** （本記録の確認）〈差異1〉。</td></tr><tr><td class="sm nowrap tw">2026年12月22日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の作成時点で、対象となった利用者の件数、 他の EC サイトの社名と件数、侵入経路、 オンラインストアの再開時期は、いずれも公表されていない** （本記録が2026年12月22日に両社サイトで確認）〈重要〉—— **シロの公表は第二報（12月21日）が最新、 エクスプロージョンの公表は第一報（12月18日）が最新である。**</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>3</span></div><ul><li><span class="b dk">一次資料が改訂された</span><span class=ui>報道の「約53時間25分」は第一報に基づく値で、第二報では約24時間に確定している</span><div class=sm>**＠IT Security &amp; Trust の記事（2026年12月22日・出典4）は、 対象期間を「2026年12月14日10時38分〜12月16日16時3分」とし、 「情報が外部送信された可能性のある期間は約53時間25分に及ぶ」と 記している**〈重要〉—— **これは第一報（12月16日・出典1）の記載に基づく値である。** **シロは12月21日の第二報（出典2）で、対象期間を 「2026年12月15日（火）16:04〜2026年12月16日（水）16:03」に確定し、 「2026年12月14日（月）10:38〜2026年12月15日（火）16:03の間に ご利用のお客様は、情報流出の対象外であることを確認しております」 と明記している**（逐語）。 **確定後の期間は23時間59分であり、報道の値の半分以下である** （本記録の算出）。 **記事は12月16日の第一報を主題としており、 第二報には言及していない**（本記録の確認）—— **記事の内容は執筆時点では正確だったが、 本記録の作成時点では古い値である。** **本記録は両方を figures に残し、訂正の内容を corrections に記録した。**</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>第一報の対象期間の始期（12月14日10時38分）が、提供元の記録する最初の不正ログイン（同日16時54分）より早い</span><div class=sm>**シロの第一報（出典1）は対象期間の始期を 2026年12月14日10時38分としていた**〈重要〉。 **一方、エクスプロージョンの公表（出典3）は 「12月14日16時54分　当社サーバーへの不正ログインが記録されました。 現時点で確認できた最初の不正ログインです」としている**（逐語）—— **シロの始期のほうが6時間16分早い**（本記録の算出）。 **第一報の始期が何に基づいていたか（決済ログの保存範囲か、 調査開始時点で確認できた最古の記録か）は説明されていない** （本記録の確認）〈未確定1〉。 **第二報（出典2）でこの始期は対象外と訂正されたため、 結果として2社の時刻は矛盾しなくなっている**（本記録の整理）—— **ただし「なぜ最初は12月14日10時38分だったのか」は いずれの公表でも説明されていない。**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>提供元の公表に当局への報告・届け出への言及が無い</span><div class=sm>**シロは「2026年12月17日（木）個人情報保護委員会へ報告および、 2026年12月18日（金）警察への相談、被害を申告いたしました」と 明記している**（出典2。逐語）〈重要〉。 **一方、エクスプロージョンの第一報（出典3）には、 当局への報告・届け出への言及が一切無い**（本記録の確認）—— **記載されているのは、対象事業者への個別連絡、 外部専門機関への調査依頼の予定、問い合わせ先である。** **同社サーバーに保存された閲覧・購入履歴等の記録についても 「不正な閲覧や持ち出しの有無は判明していません」とされており、 自社が保有する個人データの漏えいの有無が未確定の状態である** （出典3）—— **その場合でも報告の要否は生じうるが、同社は触れていない** （本記録の整理。法的評価は行わない）。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>侵害されたのは提供元のサーバーで、被害が出たのは利用側の決済画面という構造</div><div class=svgwrap><svg viewBox="0 0 998 578" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,238.0 C91.0,238.0 91.0,333.0 16,333.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,333.0 C193.0,333.0 193.0,187.0 220,187.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,187.0 C295.0,187.0 295.0,289.0 220,289.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,289.0 C295.0,289.0 295.0,391.0 220,391.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,289.0 C397.0,289.0 397.0,53.0 424,53.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,289.0 C397.0,289.0 397.0,148.0 424,148.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,53.0 C499.0,53.0 499.0,250.0 424,250.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,391.0 C397.0,391.0 397.0,250.0 424,250.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,250.0 C499.0,250.0 499.0,352.0 424,352.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,250.0 C499.0,250.0 499.0,448.0 424,448.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,250.0 C499.0,250.0 499.0,531.0 424,531.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,352.0 C601.0,352.0 601.0,245.0 628,245.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,448.0 C601.0,448.0 601.0,326.0 628,326.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,250.0 C703.0,250.0 703.0,97.0 832,97.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,97.0 C907.0,97.0 907.0,175.0 832,175.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,352.0 C703.0,352.0 703.0,246.0 832,246.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,187.0 C601.0,187.0 601.0,323.0 832,323.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,97.0 C907.0,97.0 907.0,400.0 832,400.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,97.0 C907.0,97.0 907.0,476.0 832,476.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="201.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="223.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">第三者（帰属・手口・送信</text><text x="91.0" y="237.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">先はいずれも非公表）</text><text x="91.0" y="250.0" text-anchor="middle" fill="#f48fb1" font-size="10">提供元の記載は「不正ログ</text><text x="91.0" y="262.0" text-anchor="middle" fill="#f48fb1" font-size="10">インが記録されました」</text><rect x="16" y="289.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="311.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">提供元サーバーへの不正ロ</text><text x="91.0" y="325.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">グイン（2026年12月</text><text x="91.0" y="339.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">14日16時54分）</text><text x="91.0" y="352.0" text-anchor="middle" fill="#f48fb1" font-size="10">「現時点で確認できた最初</text><text x="91.0" y="364.0" text-anchor="middle" fill="#f48fb1" font-size="10">の不正ログイン」</text><rect x="220" y="143.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="295.0" y="165.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">エクスプロージョン株式会</text><text x="295.0" y="179.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">社（EC RECOMME</text><text x="295.0" y="193.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">NDER の提供元）</text><text x="295.0" y="206.0" text-anchor="middle" fill="#64b5f6" font-size="10">12月16日に取引先から</text><text x="295.0" y="218.0" text-anchor="middle" fill="#64b5f6" font-size="10">の連絡で改ざんを確認</text><rect x="220" y="245.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="267.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">EC サイト向け配信ファ</text><text x="295.0" y="281.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">イル（JavaScrip</text><text x="295.0" y="295.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">t）</text><text x="295.0" y="308.0" text-anchor="middle" fill="#f48fb1" font-size="10">外部のプログラムを読み込</text><text x="295.0" y="320.0" text-anchor="middle" fill="#f48fb1" font-size="10">むコードが不正に追加され</text><rect x="220" y="347.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="369.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">外部から送られるプログラ</text><text x="295.0" y="383.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ム（内容・送信先は非公表</text><text x="295.0" y="397.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><text x="295.0" y="410.0" text-anchor="middle" fill="#f48fb1" font-size="10">購入手続き画面などで実行</text><text x="295.0" y="422.0" text-anchor="middle" fill="#f48fb1" font-size="10">される可能性があった</text><rect x="424" y="16.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="499.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">SHIRO オンラインス</text><text x="499.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">トア（株式会社シロ）</text><text x="499.0" y="65.0" text-anchor="middle" fill="#80cbc4" font-size="10">自社サーバーの侵害は公表</text><text x="499.0" y="77.0" text-anchor="middle" fill="#80cbc4" font-size="10">されていない</text><rect x="424" y="104.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="499.0" y="126.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">他の EC サイト運営事</text><text x="499.0" y="140.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">業者（一部・社名と件数は</text><text x="499.0" y="154.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">非公表）</text><text x="499.0" y="167.0" text-anchor="middle" fill="#80cbc4" font-size="10">「すべての EC サイト</text><text x="499.0" y="179.0" text-anchor="middle" fill="#80cbc4" font-size="10">が対象ではありません」</text><rect x="424" y="206.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="228.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">購入手続き画面（ご注文内</text><text x="499.0" y="242.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">容の編集・確認／お支払い</text><text x="499.0" y="256.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">方法の選択）</text><text x="499.0" y="269.0" text-anchor="middle" fill="#f48fb1" font-size="10">2026/12/15 1</text><text x="499.0" y="281.0" text-anchor="middle" fill="#f48fb1" font-size="10">6:04〜12/16 1</text><rect x="424" y="308.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="330.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">クレジットカード情報（全</text><text x="499.0" y="344.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">桁・名義人・有効期限・セ</text><text x="499.0" y="358.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">キュリティコード）</text><text x="499.0" y="371.0" text-anchor="middle" fill="#ffcc80" font-size="10">シロは保存していないが入</text><text x="499.0" y="383.0" text-anchor="middle" fill="#ffcc80" font-size="10">力時に読み取られたおそれ</text><rect x="424" y="410.0" width="150" height="76" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="432.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">お届け先・ご依頼主の氏名</text><text x="499.0" y="446.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">／住所／電話番号（変更前</text><text x="499.0" y="460.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">後）</text><text x="499.0" y="473.0" text-anchor="middle" fill="#ffcc80" font-size="10">第二報で新たに判明</text><rect x="424" y="500.0" width="150" height="62" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="522.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">配送情報・ラッピングの選</text><text x="499.0" y="536.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">択</text><text x="499.0" y="549.0" text-anchor="middle" fill="#ffcc80" font-size="10">第二報で追加</text><rect x="628" y="215.0" width="150" height="60" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="237.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">カードの不正利用</text><text x="703.0" y="250.0" text-anchor="middle" fill="#ffcc80" font-size="10">2026年12月21日時</text><text x="703.0" y="262.0" text-anchor="middle" fill="#ffcc80" font-size="10">点で確認されていない</text><rect x="628" y="289.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="311.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">シロを名乗る不審な電話・</text><text x="703.0" y="325.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">郵便物・SMS</text><text x="703.0" y="338.0" text-anchor="middle" fill="#ffcc80" font-size="10">同社が注意喚起。連絡手段</text><text x="703.0" y="350.0" text-anchor="middle" fill="#ffcc80" font-size="10">を明示</text><rect x="832" y="65.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="87.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">外部サービス連携の全削除</text><text x="907.0" y="101.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（12月16日16時03</text><text x="907.0" y="115.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">分・判明から55分）</text><rect x="832" y="143.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="165.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">オンラインストア・公式ア</text><text x="907.0" y="179.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">プリの一時停止（12月1</text><text x="907.0" y="193.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">7日〜・再開未定）</text><rect x="832" y="221.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="243.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">カード再発行の依頼（費用</text><text x="907.0" y="257.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">はシロが負担）</text><rect x="832" y="285.0" width="150" height="76" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="307.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">SSH 鍵による外部ログ</text><text x="907.0" y="321.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">インの停止（12/16）</text><text x="907.0" y="335.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">・全サーバーの鍵交換と…</text><text x="907.0" y="348.0" text-anchor="middle" fill="#f48fb1" font-size="10">提供元の対応</text><rect x="832" y="375.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="907.0" y="397.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">個人情報保護委員会（12</text><text x="907.0" y="411.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">月17日にシロが報告）</text><rect x="832" y="439.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="907.0" y="461.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">警察（12月18日にシロ</text><text x="907.0" y="475.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">が相談・被害申告）</text><text x="907.0" y="488.0" text-anchor="middle" fill="#b0bec5" font-size="10">提供元の届け出の有無は非</text><text x="907.0" y="500.0" text-anchor="middle" fill="#b0bec5" font-size="10">公表</text></svg></div><div class=fn>layer 0 は攻撃者と、提供元サーバーへの不正ログイン（手口は非公表）。 layer 1 は配信の経路—— **改ざんされたのは EC サイト向けに配信される JavaScript ファイルで、 そこに「外部のプログラムを読み込むコード」が追加された。** layer 2 は利用側の画面と、そこで入力された情報。 **シロ自身のサーバーは侵害されていない。** layer 3 は懸念される二次利用（不正利用は確認されていない）。 layer 4 は対応と関係先。 **改ざんの影響は「一部の EC サイト」に及んでいるが、 社名も件数も公表されていない—— そのため他の利用事業者へは点線でしか結べない。**</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**ログインは「記録されました」とされており、 記録は残っていた**（出典3）〈重要〉—— **しかし異常として扱われた形跡は無い**（本記録の整理）—— **改ざん（翌日16時04分）も、その後の発覚（12月16日）も、 このログイン記録を端緒としていない。** **同社が「異常なログインを検知する監視システム」を 稼働させたのは12月17日である**（出典3）〈未確定2〉。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span></div><div class=ctl><span class="b eff">検知できた</span></div></td></tr><tr><td class=nowrap><span class="b stage">永続化</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**配信ファイルの改ざんは、提供元では検知されていない** （本記録の整理）〈重要〉—— **発覚は「お取引先様からのご連絡」である**（出典3）。 **同社が「配信ファイルへの不審なコードの混入を検知する 監視システム」を稼働させたのは、改ざん確認の翌日 （12月17日）である**（出典3）〈未確定2〉。</div></td><td><div class=ctl><span class="b eff">検知できた</span></div><div class=ctl><span class="b eff">侵入を防げた</span></div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">検知した</span><div class=sm>**改ざんと同時刻（12月15日16時04分）から決済エラーが 発生しており、これが調査の端緒となった**（出典2）〈重要〉—— **ただし気づくまでに約23時間かかっている** （本記録の算出）。 **検知したのは「情報が送られていること」ではなく 「決済が失敗すること」である**（本記録の整理）—— **攻撃が決済処理を壊していなければ、 発覚はさらに遅れた可能性がある**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span></div><div class=ctl><span class="b eff">侵入を防げた</span></div></td></tr><tr><td class=nowrap><span class="b stage">持ち出し</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**外向きの送信そのものを検知した記載は無い** （本記録の確認）〈重要〉—— **ブラウザ上で実行されるスクリプトからの送信であるため、 サイト運営側のサーバーログには現れない** （本記録の整理。シロはそう説明していない）。</div></td><td><div class=ctl><span class="b eff">検知できた</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td></td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録の評価である**〈重要〉—— **55分での連携削除に加え、翌日にサービス自体を止めて 点検に入る判断は、繁忙期であることを踏まえると重い。** **評価を effective にとどめ「完全」としないのは、 再開の条件と見込み時期が示されておらず、 利用者が待ち方を決められないためである**（本記録の留保）。</td></tr><tr><td></td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録の評価である**〈重要〉—— **①判明と同日に出したこと、 ②件数ではなく「利用者が自分で判定できる条件」を出したこと、 ③暫定であることを明記したこと、 ④第二報で訂正の内容（第一報の期間・対象外と確認した範囲）を 明示したこと——この4点を評価する**（出典1・2）。 **とくに④は、読者が自分の該当性を更新できる形になっている。** **残る課題は、第一報の始期（12月14日10時38分）が 何に基づいていたかの説明が無いことである**（本記録の留保）〈未確定1〉。</td></tr><tr><td></td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録の評価である**〈重要〉—— **「不正利用は確認されていないが再発行してほしい」 「費用は当社負担」「すでに手続き済みの方も窓口へ連絡を」 の3点を同時に出した設計は、利用者の行動の障壁を 丁寧に外している**（出典2）。 **また、自社からの連絡手段（メールアドレス・電話番号）を 明示したことは、便乗詐欺と本物を見分ける材料になる** （本記録の評価）。</td></tr><tr><td></td><td class=nowrap><span class="b assess">評価材料なし</span></td><td class=sm>**評価できる材料がない**（本記録の確認）〈重要〉—— **提供元の外部調査は「依頼する予定」の段階であり、 調査主体・範囲・報告の公表予定はいずれも示されていない** （出典3）〈未確定1〉。 **侵入経路が公表されない限り、 同じサービスを使う他の EC 事業者は 「自社が対象でないことを確認する方法」を持てない** （本記録の評価）。</td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>決済画面で動く第三者スクリプトを一覧にし、「保存していない」を安全の根拠にしない</div><div class=lw>**シロは「当社では、クレジットカード情報を保存しておりませんが、 今回の不正アクセスにより改ざんされたプログラムによって、 入力の際に情報が読み取られたおそれがございます」と 明記している**（出典2。逐語）〈重要〉。 **漏えいの可能性があるのはカード番号の全桁・名義人・有効期限・ セキュリティコードで、決済に必要な4要素が揃っている**（出典1・2）。 **「保存しない」設計は、入力画面のブラウザ上で読み取る攻撃には 効かない**（本記録の評価）—— **ブラウザから見れば、自社が書いた行も外部サービスが配ってきた行も 同じ権限で動く。**</div><div class=la><b>取るべき行動</b> **カード情報・個人情報を入力する画面（カート・決済・会員登録・ 問い合わせ）ごとに、読み込んでいる第三者スクリプトを すべて列挙する（タグマネージャ経由で入っているものを含む）。** **各スクリプトについて、①提供元、②配信ドメイン、 ③その画面で本当に必要か、④外せない場合の代替 （入力画面では読み込まない設定にできるか）を書き出す。** **決済画面については「第三者スクリプトを原則ゼロにする」ことを 到達目標に置き、例外は個別に承認する。**</div></li><li><div class=lp>外部サービスの契約に「侵害時の通知と情報提供」の条件を入れる</div><div class=lw>**本件で、提供元の公表（12月18日）は利用側の公表（12月16日）より 2日遅い**（本記録の算出）〈重要〉。 **提供元は「対象となる EC サイトの運営事業者様には、 当社から個別にご連絡し、各サイトの影響範囲や対象期間、 必要な対応について、判明した内容から順次ご案内いたします」と している**（出典3。逐語）—— **利用事業者は、個別連絡が来るまで自社が対象かを知れない。** **シロが対象期間を分単位で確定できたのは第二報（12月21日）であり、 提供元の第一報の3日後である**（本記録の整理）—— **利用側だけでは「いつから改ざんされていたか」を確定できない。**</div><div class=la><b>取るべき行動</b> **サイト上で実行されるコードを配信する事業者との契約に、 ①侵害を認知してから自社へ通知するまでの時間、 ②通知に含める最低限の情報（影響期間・影響範囲・ 改ざんされたファイルの識別子・推奨する対応）、 ③自社が顧客へ公表する際に参照してよい情報の範囲——を書き込む。** **既存契約に無い場合は、更新時の交渉事項として一覧化し、 交渉できない相手については「決済画面では使わない」の判断材料にする。** **あわせて、提供元の障害・セキュリティ情報ページを 監視対象に入れる（本件では提供元サイトの「お知らせ」に掲載された）。**</div></li><li><div class=lp>件数が出せない段階では、「利用者が自分で判定できる条件」を先に出す</div><div class=lw>**シロは判明と同日に第一報を出し、件数ではなく 期間・端末・画面・操作という条件を示した**（出典1）〈重要〉。 **本記録の作成時点でも件数は公表されていない**〈未確定5〉—— **それでも利用者は、自分が対象かを条件で判定できる。** **さらに第二報では「流出の対象ではないお客様」を 独立した見出しで列挙しており**（出典2）、 **対象外の人が安心できる形になっている**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **公表文のひな形に、「件数」ではなく「対象の条件」を 先に書く欄を置く（いつからいつまで・どの端末で・どの画面で・ どの操作をした人か）。** **あわせて「対象ではないと確認できた範囲」の欄も用意する—— 否定が無いと、全利用者が自分を対象だと考える。** **条件が変わりうる場合は「変更の可能性がある」と明記し、 次の更新の予定時期を書く。** **購入・取引が完了していない利用者も対象になる場合は、 それを見出しの高さで書く（履歴に残らないため気づけない）。**</div></li><li><div class=lp>不正利用が確認されていなくても、再発行を費用負担つきで促す判断を事前に決めておく</div><div class=lw>**シロは「12月21日（月）現在、不正利用の事案は確認されておりませんが、 お客様の安全を最優先に考え……クレジットカードの再発行の お手続きをお願い申し上げます。なお、再発行に伴い費用が発生した場合は、 当社にて負担いたします」としている**（出典2。逐語）〈重要〉。 **対象にセキュリティコードを含むカード4要素が揃っている以上、 不正利用の確認を待つと被害が出た後になる**（本記録の評価）。 **費用を自己負担にすると「様子を見る」利用者が残り、 結果として被害が出てから対応することになる。**</div><div class=la><b>取るべき行動</b> **カード情報の漏えいが疑われる場合の方針を、事故が起きる前に決めておく—— ①どの条件で再発行を促すか（セキュリティコードが対象かどうかで分ける）、 ②費用負担をするか、その原資と承認者は誰か、 ③すでに自主的に再発行した利用者への遡及対応をどうするか。** **決めた方針は公表文のひな形に組み込み、 事故時に法務・経理と調整する時間を省く。** **カード会社・決済代行との連絡手順も同時に用意する （番号の無効化・モニタリング強化の依頼先）。**</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>決済画面のカード入力欄を、自社ページのスクリプトから到達できない場所へ移す</div><div class=lw>**本件では、EC サイト本体は侵害されていない**（出典3。本記録の整理）〈重要〉—— **改ざんされたのは、サイトが読み込んでいた外部の JavaScript である。** **その JavaScript は決済画面のフォームと同じ文書の中で動くため、 入力値を読める**（本記録の評価）。 **シロが「カード情報を保存していない」ことは、この層では効かない** （出典2）。</div><div class=la><b>取るべき行動</b> **カード番号・セキュリティコードの入力欄を、 決済代行会社のドメイン上の iframe、またはホスト型の決済ページに 分離する（同一文書内のスクリプトから読めなくする）。** **トークン化方式を使っている場合も、 トークン化の JavaScript が自社ページ上で入力値を扱っていないかを 実装レベルで確認する—— 同一文書内で値を受け取ってから送る実装では分離にならない。** **分離後、決済画面を開いた状態でブラウザの開発者ツールから 入力欄の値が他のスクリプトに見えないことを確認する。**</div></li><li><div class=lp>Content Security Policy と Subresource Integrity を決済画面から入れる</div><div class=lw>**改ざんの手口は「外部のプログラムを読み込むコードの不正な追加」で ある**（出典3。逐語）〈重要〉—— **この形は、読み込み先を許可済みドメインに限定すれば 二次ペイロードの取得を止められる**（本記録の判断）。 **また、配信ファイル自体のハッシュを固定しておけば、 改ざんされたファイルはブラウザが読み込まない。** **本件では、改ざんの検知は提供元でも利用側でも行われておらず、 発覚は決済エラーと取引先からの連絡だった**（出典2・3）。</div><div class=la><b>取るべき行動</b> **①決済・カート画面に Content Security Policy を設定し、 script-src と connect-src を許可済みドメインに限定する。 まず report-only で導入し、想定外の接続先が報告されるかを見る。** **②外部から読み込む静的 JavaScript に Subresource Integrity（integrity 属性）を設定する—— 提供元がファイルを更新するたびにハッシュの更新が要るため、 更新の通知を受ける手順と対で運用する。** **③SRI を設定できない（内容が頻繁に変わる）スクリプトは、 決済画面では読み込まないという判断に倒す。**</div></li><li><div class=lp>配信する側は、配信物のハッシュを配信前に固定して差分で止める</div><div class=lw>**提供元の発覚は「お取引先様からのご連絡」であり、 自社では改ざんを検知していない**（出典3。本記録の整理）〈重要〉。 **「配信ファイルへの不審なコードの混入を検知する監視システム」を 稼働させたのは、改ざん確認の翌日（12月17日）である**（出典3）〈未確定2〉。 **配信基盤は、侵害されると利用事業者全体に同時に影響が及ぶ** （本記録の評価）—— **本件でも「一部の EC サイトの運営事業者様に対応する配信ファイル」が 対象になっている**（出典3）。</div><div class=la><b>取るべき行動</b> **①ビルド時に配信物のハッシュを記録し、 配信サーバー上の実体と定期的に突き合わせる（差分で配信を止める）。** **②配信サーバーへの書き込みを、CI/CD の限定された経路のみに絞り、 対話的なログイン（SSH 等）からは書き込めなくする。** **③公開鍵の追加・変更、配信ディレクトリへの書き込み、 時間外のログインをそれぞれ即時に通知する。** **④利用事業者に対し、配信ファイルのハッシュを公開して SRI を設定できるようにする。**</div></li><li><div class=lp>「業務の不具合」として上がってきた事象を、改ざんの可能性で一度は読む</div><div class=lw>**本件で発覚の端緒は決済エラーである**（出典2）〈重要〉—— **改ざんと同時刻（12月15日16時04分）から決済エラーが始まり、 原因調査が外部送信に行き着いたのは約23時間後である** （本記録の算出）。 **攻撃者が決済処理を壊していなければ、 発覚はさらに遅れた可能性がある**（本記録の評価）—— **情報を抜くだけなら、画面の挙動は変わらない。**</div><div class=la><b>取るべき行動</b> **決済失敗率・カート離脱率・JavaScript エラー率を常時監視し、 急変時のアラートを設定する（原因が分からない急変を放置しない）。** **決済エラーやフォームの不具合が報告されたときの初動手順に、 「読み込んでいる外部スクリプトが変わっていないかの確認」を 明示的に入れる（直近のデプロイが無いのに挙動が変わった場合は とくに）。** **確認手段として、本番ページで読み込まれるスクリプトの一覧と ハッシュを日次で取得して差分を見る仕組みを用意する—— 外部サービス側の更新は予告なく行われる。**</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> カート・決済・会員登録などの入力画面で、第三者が配信する JavaScript （レコメンド・チャット・アクセス解析・A/B テスト・タグマネージャ）を 読み込んでいる</td><td class=sm>本件で改ざんされたのは EC サイト本体ではなく、 読み込んでいた外部レコメンドサービスの配信ファイルである（出典3）—— ブラウザ上では自社のコードと同じ権限で動く（本記録の評価）</td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> 「カード情報は保存していない」ことを、カード情報漏えいのリスクが 低い根拠にしている</td><td class=sm>シロは保存していないにもかかわらず、カード番号の全桁・名義人・ 有効期限・セキュリティコードが対象になった（出典1・2）—— 入力画面で読み取られる経路には保存の有無が効かない</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> カード番号・セキュリティコードの入力欄が、自社ページと同一の文書内に あり、同じ文書内のスクリプトから値を読める</td><td class=sm>本件の改ざんコードは購入手続き画面で実行される形だった（出典3）—— 決済代行のドメイン上へ分離していれば読めない（本記録の判断）</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 本番ページで読み込まれる外部スクリプトの変更を検知する仕組みが無い</td><td class=sm>本件では提供元も利用側も改ざんそのものを検知しておらず、 発覚は決済エラーと取引先からの連絡だった（出典2・3）</td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> サイト上で実行されるコードを配信する事業者との契約に、 侵害時の通知時限と提供情報の範囲が定められていない</td><td class=sm>本件では提供元の公表が利用側の2日後で、対象期間の確定は さらに3日後である（本記録の算出）—— 利用側だけでは改ざんの開始時刻を確定できない</td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> 贈答・配送先指定の機能があり、注文者本人以外の氏名・住所・電話番号を 入力画面で扱っている</td><td class=sm>本件では「お届け先」「ご依頼主」の変更が対象操作に含まれ、 変更前後の氏名・住所・電話番号が流出しうるとされた（出典2）—— 本人への個別連絡では第三者に届かない（本記録の評価）</td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月16日（水） 株式会社シロ</span> <a href="https://hello.shiro-shiro.jp/news/2026/12/post-2.html" target="_blank" rel="noreferrer noopener nofollow">【第一報】外部サービスへの不正アクセスによる「SHIRO オンラインストア」での 個人情報流出の可能性に関するお詫びとお知らせ</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**被害側の第一報である**〈重要〉—— **本記録は2026年12月22日に本文を直接取得して全文を確認した。** **構成は、1. 経緯、2. 現時点で漏えいした可能性がある情報、 3. 現在の対応状況、4. お客様へのお願い、5. 今後の対応、問い合わせ窓口。** **対象期間（12月14日10時38分〜12月16日16時03分）、 カード情報4項目、「入力後ご購入いただいていないお客様」も 対象になりうること、15時08分の判明と16時03分の連携削除は本資料による。** **外部サービスの名称は記載されていない**（本記録の確認）。）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月21日（月） 株式会社シロ</span> <a href="https://hello.shiro-shiro.jp/news/2026/12/post-3.html" target="_blank" rel="noreferrer noopener nofollow">【第二報】外部サービスへの不正アクセスによる「SHIRO オンラインストア」での 個人情報流出の可能性に関するお詫びとお知らせ</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**被害側の第二報であり、本記録の中核となる資料である**〈重要〉—— **本記録は2026年12月22日に本文を直接取得して全文を確認した。** **本資料で新たに判明したのは4点**—— **①外部サービス名が「EC RECOMMENDER」（エクスプロージョン株式会社提供） であること、②対象期間が12月15日16時04分〜12月16日16時03分に確定し、 12月14日10時38分〜12月15日16時03分の利用者は対象外と確認されたこと、 ③対象となる操作が6類型に拡張され、お届け先・ご依頼主の 氏名／住所／電話番号（変更前後）等も対象になったこと、 ④カード再発行の依頼と費用負担、個人情報保護委員会への報告（12月17日）、 警察への相談・被害申告（12月18日）。** **supersedes: 出典1（対象期間の記載を更新している）。**）</span></li><li><span class=rid>[3]</span> <span class=sm>2026年12月18日 エクスプロージョン株式会社</span> <a href="https://exp-data.com/261218001-2" target="_blank" rel="noreferrer noopener nofollow">当社レコメンドサービス（EC RECOMMENDER）への不正アクセスおよび 配信ファイルの改ざんに関するお詫びとお知らせ（第一報）</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**侵害の起点となった提供元の公表である**〈重要〉—— **本記録は2026年12月22日に本文を直接取得して全文を確認した。** **構成は、対象となる EC サイトと個別のご連絡について、 EC サイトをご利用のお客様への影響、これまでの経緯と当社の対応、 今後の対応について、問い合わせ。** **本資料でのみ確認できるのは、 ①不正ログインの記録時刻（12月14日16時54分・日本時間）、 ②改ざんの手口（外部のプログラムを読み込むコードの不正な追加）、 ③発覚が取引先からの連絡であったこと、 ④SSH 鍵を用いた外部ログインの停止（12月16日）と 全サーバーでの鍵交換・監視システムの稼働（12月17日）、 ⑤改ざんが「一部の EC サイトの運営事業者様に対応する配信ファイル」に 及んでいること、 ⑥同社サーバーに保存された閲覧・購入履歴等への不正な閲覧・ 持ち出しの有無が判明していないこと。** **当局への報告・届け出への言及は無い**〈差異3〉。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月22日 ＠IT Security &amp; Trust（ITmedia）</span> <a href="https://atmarkit.itmedia.co.jp/ait/articles/2612/22/news042.html" target="_blank" rel="noreferrer noopener nofollow">53時間にわたりカード情報が外部送信された恐れ　SHIRO、スマホ利用者に注意喚起</a> <span class="b kind">記事</span><span class=sm>（**本記録の起点となった報道である**〈重要〉—— **第一報（出典1）に基づいており、対象期間を「約53時間25分」、 判明から遮断までを「55分」と整理している。** **第二報（12月21日・出典2）による対象期間の確定 （23時間59分）と対象操作の拡張は反映されていない** （本記録の確認）〈差異1〉。 **「購入を完了していない利用者も対象になり得る」点を 見出し級に扱っており、読者の行動に直結する論点を 正しく拾っている**（本記録の評価）。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月22日</span> <span class="b rev">新規作成</span> **新規作成。2026年12月22日収集の＠IT Security &amp; Trust の記事 〈output/articles/20261222/0037_it-security-trust_53shiro.md（出典4）〉を 起点に、株式会社シロの第一報・第二報（出典1・2）と、 提供元エクスプロージョン株式会社の第一報（出典3）を すべて直接取得して裏取りした。** **一次資料で確認できた最も重要な事実は4つである**〈重要〉—— **①記事が依拠した第一報の対象期間（53時間25分）は、 12月21日の第二報で12月15日16時04分〜12月16日16時03分 （23時間59分）に確定しており、記事の値は古いこと。 ただし同じ第二報で対象となる操作は6類型へ、 対象端末もスマートフォン以外へ広がっている。 ②外部サービスは「EC RECOMMENDER」（エクスプロージョン株式会社提供）で、 同社サーバーへの最初の不正ログインは12月14日16時54分に 記録されていたこと。 ③改ざんの手口は「外部のプログラムを読み込むコードの不正な追加」で、 二段構えだったこと。提供元・利用側のいずれも改ざん自体は検知しておらず、 発覚は決済エラーの調査と取引先からの連絡だったこと。 ④シロはカード情報を保存していないが、入力時に読み取られたおそれが あるとして、不正利用が確認されていない段階でカード再発行を 費用負担つきで求めていること。** **侵入経路・送信先・対象件数・他の EC サイトの社名と数・ 再開時期はいずれも公表されておらず、本記録は推定していない。** **記録した齟齬は3件**—— **報道の53時間が第一報由来で第二報では約24時間であること（差異1）、 第一報の始期が提供元の最初の不正ログインより6時間16分早いこと（差異2）、 提供元の公表に当局への報告・届け出への言及が無いこと（差異3）。** **当事者による訂正1件（対象期間の確定）を corrections に記録した。**</li></ul></div></div>
+<div class="blk " id="s22"><h3>タグ</h3><span class="b tag">SHIRO</span><span class="b tag">株式会社シロ</span><span class="b tag">EC RECOMMENDER</span><span class="b tag">エクスプロージョン</span><span class="b tag">Webスキミング</span><span class="b tag">クレジットカード情報</span><span class="b tag">サプライチェーン</span><span class="b tag">小売・EC</span><span class="b tag">国内</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-22 15:22 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
