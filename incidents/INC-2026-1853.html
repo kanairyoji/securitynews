@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>DNSSEC の継ぎ目で3実装が偽応答を認証済みと返す — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1853</span>DNSSEC の継ぎ目で3実装が偽応答を認証済みと返す</h1>
+<header class="site-header">
+  <p class="subtitle">**Palo Alto Networks Unit 42 は2026年12月22日、DNSSEC の RFC を 10本まとめて形式検証した結果、個々の RFC では守られている保護が 「RFC どうしの継ぎ目」——リゾルバのキャッシュ——で破れることを公表した** （出典1）〈重要〉—— **主要な欠陥は親ゾーンをまたぐワイルドカードのキャッシュ汚染で、 署名済みの子ゾーンを登録しただけの攻撃者が、 その親ゾーンに存在しない名前について偽の応答を、 しかも AD ビット（認証済みの印）を立てた状態でリゾルバに返させられる。** **原因は RFC 4034 §3.1.3 が RRSIG の Labels フィールドを上限しか縛らず、 RFC 4035 §5.3.2 が再構成したワイルドカード名が署名者のゾーン内に 収まっているかを確かめず、RFC 8198 がキャッシュ済みワイルドカードと NSEC からの合成を許すという3点の組み合わせにある**（出典1）。 **攻撃には経路上の位置も鍵の侵害も設定不備も要らず、3回の問い合わせで成立する。** **影響を受けたのは BIND・Knot Resolver・PowerDNS Recursor・Unbound の4実装で、 修正はいずれも2026年7月22日に公表されている** （CVE-2026-11721・CVE-2026-44690・CVE-2026-52688。出典2・3・4・5）。 **同時に、否定応答（存在しないことの証明）をめぐる可用性の欠陥2件も 新たに見つかっており、こちらは各実装の保守者から 「設計上の取捨選択」と扱われ修正されていない**（出典1）。</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年7月22日（各実装のアドバイザリ公表。研究としての公表は2026年12月22日）</span>
+  <span>最終更新: 2026年12月23日（本記録の作成時点）</span>
+</div>
+
+<div class="lead"><p><strong>一次公表（Unit 42 のブログ・2026年12月22日）が述べているのは次の点である</strong>（出典1。訳・原文英語）。</p>
+<ul>
+<li><strong>研究の形</strong>: Unit 42 は Purdue University・University of Texas at Dallas・UC Irvine と共同で、DNSSEC 関連の 41本の RFC を調査したうえで<strong>10本を SAPIC+ でモデル化し、Tamarin と ProVerif で23個のセキュリティ特性を検査した</strong>。<strong>17個は成立し、成立しなかった6個のうち3個は既知の攻撃の再現、残る3個が新しい欠陥である</strong>（完全性に関するもの1件・可用性に関するもの2件）。論文名は "Mind the Gap: Cross-RFC Formal Analysis Exposes DNSSEC's Hidden Vulnerabilities"（ACM CCS 2026）。</li>
+<li><strong>主たる欠陥（完全性）</strong>: <strong>親ゾーンをまたぐワイルドカードのキャッシュ汚染。</strong>署名済みの子ゾーン <code>attacker.test.</code> を支配する攻撃者が、<strong>3回の問い合わせで</strong> <code>nope.test.</code> に対する偽の応答（<code>6.6.6.6</code>）を<strong>AD ビットを立てた状態で</strong> リゾルバに返させられる。</li>
+<li><strong>成立の条件</strong>: <strong>経路上の位置・鍵の侵害・設定不備はいずれも不要。</strong>必要なのは①署名済みの子ゾーン、②対象の名前を覆う親の NSEC レコード、③積極的合成が有効なリゾルバ、の3つだけである。<strong>既存の親のレコードは壊れない</strong>（改ざんの痕跡が残らない）。</li>
+<li><strong>影響を受けた実装</strong>: BIND 9.20.22・Knot Resolver 6.2.0・PowerDNS Recursor 5.4.0 は <strong>AD=1 を立てた偽応答</strong> を返した。Unbound 1.24.2 は基本形を防いだが、<strong>未対応アルゴリズムの DS レコードを使う変種では AD=0 の偽応答</strong> を返した。Technitium 14.3.0 と Hickory DNS 0.26.0 は偽応答を返さなかった（キャッシュ済みワイルドカードからの合成を行わないため）。</li>
+<li><strong>露出の実測</strong>: 2026年5月1日の走査で、<strong>検証を行うオープンリゾルバ62,618台のうち 3,742台（6.0%）がキャッシュ済み NSEC から応答を合成した</strong>（悪用可能性までは試していない）。2026年9月9日の全 TLD（1,438件）の走査では、<strong>51件が正しい親の NSEC を返した</strong>。<strong>NSEC3 は 1,309件（91.0%）で使われており、本攻撃の経路の外にあるため最上位での露出は限定される。</strong></li>
+<li><strong>可用性の欠陥2件</strong>（いずれも未修正）: ①DNSSEC が壊れたゾーンの検証を一時的に切る <strong>否定トラストアンカー（NTA）の最中に注入された未検証の否定レコードが、NTA 終了後も使われ続ける</strong>（PowerDNS Recursor と Technitium は終了後も使い続け、BIND は期限切れでは残り、運用者が明示的に外したときは残らない）。②<strong>同一ゾーンについて矛盾する NSEC と NSEC3 の証明を与えると、存在する名前を NXDOMAIN にできる</strong>（Knot Resolver と、一部の遷移後の PowerDNS Recursor）。<strong>保守者はこれらを設計上の取捨選択、または既存の文書の警告でカバー済みとした。</strong></li>
+<li><strong>標準化への働きかけ</strong>: Internet-Draft "Signer-Zone Containment for DNSSEC Wildcard Validation" は、<strong>RFC 4035 を「再構成したワイルドカード名が署名者のゾーンの外に出る署名は拒否する」ように、RFC 8198 を「合成に使えるのは、検証によって元の所有者と署名ゾーンに結び付けられたデータだけ」に改める</strong> ことを求めている。<strong>IETF 127 時点では個人提出（individual submission）のままで、errata にするか RFC 改訂にするかは議論中。</strong></li>
+</ul>
+<p><strong>一次公表が示した是正は4つである</strong>（出典1。訳・原文英語）—— <strong>①リゾルバ運用者は修正版へ上げ、DNSSEC 検証は有効のままにする、②NTA を使う運用者は、NTA が終わるたびに（外したときも期限切れのときも）当該ゾーンのキャッシュ済み否定レコードを消す、③リゾルバ開発者は「署名は署名者のゾーン内の名前しか認証しない」「合成は検証済みのレコードだけから行う」「同一ゾーンの否定証明は一致する」の3条件を強制する、④標準化に関わる者は Internet-Draft を査読しDNSOP のメーリングリストで意見を述べる。</strong></p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（6件）">公表・報道からわかったこと（6件）</a></li><li><a href="#s12" title="事案の詳細">事案の詳細</a></li><li><a href="#s13" title="経過">経過</a></li><li><a href="#s14" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s15" title="波及の構造">波及の構造</a></li><li><a href="#s16" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s17" title="対応の評価">対応の評価</a></li><li><a href="#s18" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s19" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s20" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s21" title="出典">出典</a></li><li><a href="#s22" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s23" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>実際に悪用された事例の有無</span><span class="b rsn">公表されていない</span></li><li><span class=ui>修正版へ上がっていないリゾルバの数（2026年12月時点）</span><span class="b rsn">公表されていない</span></li><li><span class=ui>親の NSEC を返した 51件の TLD の名前</span><span class="b rsn">意図的に非開示</span></li><li><span class=ui>ICANN が NSEC 署名 TLD の運用者へ実際に通知を行ったか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>NLnet Labs のアドバイザリの公表日</span><span class="b rsn">公表されていない</span></li><li><span class=ui>可用性の欠陥2件に CVE が採番されるかどうか、修正されるかどうか</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Internet Systems Consortium（ISC・BIND 9）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>NLnet Labs（Unbound）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>PowerDNS（Open-Xchange・PowerDNS Recursor）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CZ.NIC（Knot Resolver）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Palo Alto Networks Unit 42</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>ICANN</span><span class="b role">注意喚起主体</span><span class="b lc">間接言及</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVSS 3.1 の基本値（BIND・CVE-2026-11721）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>7.5<span class=fu>点</span></div><div class=fn>**`CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N`・深刻度 High**（出典2） 〈重要〉—— **完全性への影響のみが High で、機密性と可用性は None。 「読まれる」のではなく「偽物を掴まされる」種類の脆弱性であることが、 ベクタにそのまま出ている**（本記録の読み取り）。 **PowerDNS も同じ 7.5・同じベクタを付けている**（出典4）。</div></div><div class=fig><div class=fh><span class=fl>AD=1 の偽応答を返した実装の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>3<span class=fu>実装</span></div><div class=fn>**BIND 9.20.22・Knot Resolver 6.2.0・PowerDNS Recursor 5.4.0 の3つ** （出典1）〈重要〉—— **Unbound 1.24.2 は SERVFAIL を返したが、 未対応アルゴリズムの DS レコードを使う変種では AD=0 の偽応答を返したため、 「修正を要した実装」としては4つである**（出典1）。 **Technitium 14.3.0 と Hickory DNS 0.26.0 は偽応答を返さず、 修正不要（N/A）とされた**（出典1）。</div></div><div class=fig><div class=fh><span class=fl>走査した検証ありオープンリゾルバの数（2026年5月1日）</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>62,618<span class=fu>台</span></div><div class=fn>**露出の分母**（出典1）—— **「検証を行うオープンリゾルバ」に限った母数であり、 世界の全リゾルバではない**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>キャッシュ済み NSEC から応答を合成したリゾルバの数（2026年5月1日）</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>3,742<span class=fu>台</span></div><div class=fn>**62,618台のうち 3,742台で、割合は 6.0%**（出典1）〈重要〉—— **一次公表は「悪用可能性までは試していない」と明記している** （although it did not test exploitation。訳・原文英語）。 **「合成する＝攻撃が成立する」ではない**（本記録の明示）—— **合成は攻撃の必要条件であって十分条件ではなく、 修正版かどうかで結果は変わる。**</div></div><div class=fig><div class=fh><span class=fl>走査した TLD の数（2026年9月9日）</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>1,438<span class=fu>件</span></div></div><div class=fig><div class=fh><span class=fl>正しい親の NSEC レコードを返した TLD の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>51<span class=fu>件</span></div><div class=fn>**1,438件中 51件**（出典1）—— **一次公表はこれを「攻撃者が悪用しうる攻撃経路の存在を示す」と 位置づけており、51件の名前は挙げていない**（本記録の確認）〈未確定3〉。</div></div><div class=fig><div class=fh><span class=fl>NSEC3 を使っている TLD の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>1,309<span class=fu>件</span></div><div class=fn>**1,438件中 1,309件（91.0%）**（出典1）〈重要〉—— **NSEC3 は本研究が解析した攻撃経路の外にあり、 最上位（TLD）での露出を限定している**（出典1）。 **ただし Unit 42 自身が「解析は NSEC を対象としており NSEC3 はまだ対象外」と述べており、 NSEC3 で同種の問題が無いことを示したわけではない**（出典1）〈重要〉。</div></div><div class=fig><div class=fh><span class=fl>攻撃の成立に要する問い合わせの回数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>3<span class=fu>回</span></div><div class=fn>**Q1（キャッシュ汚染）・Q2（正当な否定証明のキャッシュ）・ Q3（偽応答の取得）の3回**（出典1）〈重要〉—— **試験環境（testbed）での回数であり、 実環境での成立回数ではない**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>まとめてモデル化した DNSSEC 関連 RFC の本数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>10<span class=fu>本</span></div><div class=fn>**41本の DNSSEC 関連 RFC を調査したうえで 10本を SAPIC+ でモデル化し、 Tamarin と ProVerif で 23個の特性を検査した**（出典1）〈重要〉—— **17個は成立し、6個が不成立（うち3個は既知の攻撃の再現、 3個が新しい欠陥）。** **先行する形式モデルは RFC を個別に解析していた点が、 本研究との違いである**（出典1）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**実際の攻撃は公表されていない**（出典1。本記録の確認）〈重要〉〈未確定1〉—— **以下の chain は、一次公表が試験環境（testbed）で実証した 3回の問い合わせ（Q1・Q2・Q3）の経過を段階に割り当てたものであり、 実環境で観測された攻撃の再現ではない**（本記録の明示）。 **攻撃者が支配する署名済み子ゾーンを `attacker.test.`、 その親を `test.`、偽装の対象を `nope.test.` とする 一次公表の例をそのまま用いる。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 偵察</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>攻撃者が、対象のリゾルバが DNSSEC 検証を行い、 かつ積極的合成（キャッシュ済み NSEC からの応答合成）を 有効にしていることを確かめる。 また、親ゾーンが NSEC（NSEC3 ではない）で署名されており、 対象の名前を覆う NSEC レコードがあることを確かめる。</div><div class=fn>根拠: 一次公表の記述——「署名済みの子ゾーンのほかに必要なのは、 対象の名前を覆う親の NSEC レコードと、積極的合成が有効なリゾルバだけで、 影響を受けた4実装はいずれも既定でこれを有効にしている」 （出典1。訳・原文英語）。 **2026年5月1日の走査で、検証ありオープンリゾルバ 62,618台のうち 3,742台（6.0%）が合成を行うことが実測されている**（出典1）。</div></li><li><div class=stg><span class="b stage">2. 初期侵入</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>攻撃者が、親ゾーン `test.` の下に署名済みの子ゾーン `attacker.test.` を登録し、その鍵で正当に署名できる状態を作る。 **侵害・鍵の窃取・設定不備の利用はいずれも行わない。**</div><div class=fn>根拠: 一次公表の記述——「この攻撃には経路上の位置も、鍵の侵害も、 設定不備も要らない」（The attack needs no on-path position, key compromise or misconfiguration。出典1。訳・原文英語）。</div></li><li><div class=stg><span class="b stage">3. 実行</span><span class="b conf">確認済</span><span class=srcs>[1] [3]</span></div><div>**Q1（キャッシュの汚染）**——攻撃者の権威サーバが、 `www.attacker.test.` への問い合わせに対し `6.6.6.6` を返す。 この応答は `attacker.test.` の鍵で署名されており、 RRSIG の **Labels を 1 に設定** してある。 リゾルバは Labels からワイルドカード名を再構成し、 **親ゾーンのワイルドカード `*.test.` として「Secure（検証済み）」の 状態でキャッシュする。**</div><div class=fn>根拠: 一次公表の記述——「Q1 がキャッシュを汚染する。攻撃者は www.attacker.test. に 6.6.6.6 を返し、attacker.test. で署名し、 Labels を 1 に設定する。リゾルバはこれを Secure な親のワイルドカード *.test. としてキャッシュする」（出典1。訳・原文英語）。 **再構成の際に「署名者のゾーン内に収まっているか」を 確かめないのが RFC 4035 §5.3.2 の隙間である**（出典1）。</div></li><li><div class=stg><span class="b stage">4. 実行</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**Q2（正当な否定証明のキャッシュ）**——攻撃者が、 存在しない兄弟の名前を問い合わせる。 親ゾーンは `attacker.test.` から `zz.test.` までの範囲を覆う **正当な署名付き NSEC レコード** を返し、 リゾルバはこれをキャッシュする。 **この NSEC は `nope.test.` を覆っている。**</div><div class=fn>根拠: 一次公表の記述——「Q2 は正当な証明をキャッシュさせる。 存在しない兄弟への問い合わせが、attacker.test. から zz.test. までを 覆う親の署名付き NSEC レコードを返し、これは nope.test. を覆う」 （出典1。訳・原文英語）。</div></li><li><div class=stg><span class="b stage">5. 影響（暗号化・破壊・改ざん）</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**Q3（偽応答の取得）**——`nope.test.` への問い合わせに対し、 リゾルバは Q1 で汚染されたワイルドカードと Q2 でキャッシュした NSEC を組み合わせ、**自らのキャッシュから `6.6.6.6` を、 AD ビットを立てた状態で応答する。** **既存の親のレコードは一切壊れていない。**</div><div class=fn>根拠: 一次公表の記述——「Q3 が応答を偽造する。リゾルバは nope.test. に対してキャッシュから 6.6.6.6 を AD ビット付きで応答する」 「既存の親のレコードはそのまま残る」（出典1。訳・原文英語）。 **「クライアントは AD ビットを根拠に動作するため、 AD ビットを伴う偽応答は検証の目的そのものを破る」**（出典1）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**親の NSEC を返す 51件の TLD の名前を公表しない**（出典1）。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **捨てたのは、読者が自組織の該当可否を自分で確かめる手段である** （本記録の評価）—— **51件の名前が分からないため、自組織のドメインの親 TLD が 該当するかを読者は判断できない。** **「親が NSEC か NSEC3 か」は自分で問い合わせれば分かるため、 失われたものは大きくないが、ゼロではない。**</div></li><li><div class=ui>**修正公表（2026年7月22日）から約5か月後に、 研究としての全体像を公表した**（出典1・2・4・5）。</div><div class=fn><b>トレードオフ:</b> **捨てたのは、修正の適用を急がせる機会である**（本記録の評価）〈重要〉—— **7月の各アドバイザリは「ワイルドカード検証の迂回」としか書いておらず、 3回の問い合わせで AD ビット付きの偽応答が作れることまでは示していない （出典2・4）。** **攻撃の容易さが読者に伝わったのは12月であり、 7〜12月の5か月間、適用の優先度は低く見積もられた可能性がある。** **これは調整済み開示（修正が出るまで手口を伏せる）の 代償として不可避な面もある。**</div></li></ul></div>
+<section id="s6"><h2>署名はすべて正当なのに、子ゾーンの署名が親の名前を「認証済み」にした<span class="b slot">概観</span></h2><p>Palo Alto Networks Unit 42 は2026年12月22日、DNSSEC の RFC を 10本まとめて形式検証した研究の全体像を公表した（出典1）。論文名は <strong>"Mind the Gap: Cross-RFC Formal Analysis Exposes DNSSEC's Hidden Vulnerabilities"</strong>（ACM CCS 2026）。共同研究者は Purdue University・University of Texas at Dallas・UC Irvine。</p>
+<p>見つかった主たる欠陥は、<strong>親ゾーンをまたぐワイルドカードのキャッシュ汚染</strong>である。成立の筋は次のとおり（出典1。訳・原文英語）。</p>
+<ul>
+<li>ワイルドカード（<code>*.example.</code> のような記法）は、存在しない名前に応答するための仕組みで、その RRSIG 署名は <strong>Labels フィールド</strong>を持つ。検証側はそこからワイルドカード名を再構成する。</li>
+<li><strong>RFC 4034 §3.1.3 は Labels を上限からしか縛っていない。</strong></li>
+<li><strong>RFC 4035 §5.3.2 は名前を再構成するが、それが署名者のゾーン内に収まっているかを確かめない。</strong></li>
+<li><strong>RFC 8198 は、キャッシュ済みのワイルドカードと NSEC レコードからリゾルバが応答を合成することを許す。</strong></li>
+</ul>
+<p>この3点が重なると、攻撃者が支配する署名済み子ゾーン<code>attacker.test.</code> の正当な署名が、親ゾーン <code>test.</code> の存在しない名前 <code>nope.test.</code> に対する偽の応答を<strong>AD ビット（認証済みの印）付きで</strong> 成立させる。</p>
+<p><strong>鍵は盗まれていない。署名は偽造されていない。設定も間違っていない。</strong>壊れているのは「その署名が何を認証しているのか」という<strong>範囲の管理</strong>であり、それがリゾルバのキャッシュで引き継がれないことにある（本記録の読み取り）。</p>
+<p>Unit 42 自身の言葉では、<strong>「DNSSEC の保護は各 RFC の中では成立していても、RFC どうしが出会うリゾルバのキャッシュで破れる」</strong>（出典1。訳・原文英語）。</p></section>
+<section id="s7"><h2>3回の問い合わせで済み、経路上の位置も鍵の侵害も要らない<span class="b slot">原因・手口</span></h2><p>試験環境での攻撃は3回の問い合わせで成立する（出典1。訳・原文英語）。</p>
+<ol>
+<li><strong>Q1（キャッシュの汚染）</strong>——攻撃者の権威サーバが<code>www.attacker.test.</code> に <code>6.6.6.6</code> を返す。応答は <code>attacker.test.</code> の鍵で正当に署名され、<strong>RRSIG の Labels は 1</strong> に設定されている。リゾルバは Labels から名前を再構成し、<strong>親のワイルドカード <code>*.test.</code> として、Secure（検証済み）の状態でキャッシュする。</strong></li>
+<li><strong>Q2（正当な否定証明のキャッシュ）</strong>——存在しない兄弟の名前を問い合わせると、親ゾーンが <code>attacker.test.</code> から <code>zz.test.</code> までを覆う<strong>正当な署名付き NSEC レコード</strong>を返す。<strong>この NSEC は <code>nope.test.</code> を覆っている。</strong></li>
+<li><strong>Q3（偽応答の取得）</strong>——<code>nope.test.</code> への問い合わせに対し、リゾルバは汚染されたワイルドカードと正当な NSEC を組み合わせて<strong>自らのキャッシュから <code>6.6.6.6</code> を AD ビット付きで返す。</strong></li>
+</ol>
+<p>成立に要るのは3つだけである（出典1）。<strong>①署名済みの子ゾーン、②対象の名前を覆う親の NSEC レコード、③積極的合成が有効なリゾルバ。</strong> <strong>経路上の位置も、鍵の侵害も、設定不備も要らない。</strong></p>
+<p>従来の DNS キャッシュ汚染——応答を推測して先に差し込む Kaminsky 型や、経路に割り込む型——が要求してきた条件が、ここでは一切要らない（本記録の評価）。攻撃者がすることは<strong>「ドメインを1つ取って、正しく署名する」</strong>だけである。</p>
+<p>そして <strong>既存の親のレコードは壊れない</strong>（出典1）。改ざんの痕跡を探しても何も出てこない。</p></section>
+<section id="s8"><h2>4実装が修正を要し、修正はすでに7月に出ていた<span class="b slot">被害規模・影響範囲</span></h2><p>一次公表の表が示す試験結果は次のとおり（出典1）。</p>
+<table>
+<thead>
+<tr>
+<th>実装</th>
+<th>試験した版</th>
+<th>結果</th>
+<th>修正版</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BIND</td>
+<td>9.20.22</td>
+<td>AD=1 の偽応答</td>
+<td>9.20.26・9.21.24</td>
+</tr>
+<tr>
+<td>Knot Resolver</td>
+<td>6.2.0</td>
+<td>AD=1 の偽応答</td>
+<td>6.4.1</td>
+</tr>
+<tr>
+<td>PowerDNS Recursor</td>
+<td>5.4.0</td>
+<td>AD=1 の偽応答</td>
+<td>5.2.12・5.3.9・5.4.4</td>
+</tr>
+<tr>
+<td>Unbound</td>
+<td>1.24.2</td>
+<td>SERVFAIL（DS 変種では AD=0 の偽応答）</td>
+<td>1.25.2</td>
+</tr>
+<tr>
+<td>Technitium</td>
+<td>14.3.0</td>
+<td>偽応答なし</td>
+<td>該当なし</td>
+</tr>
+<tr>
+<td>Hickory DNS</td>
+<td>0.26.0</td>
+<td>偽応答なし</td>
+<td>該当なし</td>
+</tr>
+</tbody>
+</table>
+<p>Technitium と Hickory DNS が無事だったのは、<strong>キャッシュ済みワイルドカードからの合成を行わないため</strong>である（出典1）。「より安全に作ってあった」のではなく「その機能を実装していなかった」という差である（本記録の読み取り）。</p>
+<p>各ベンダーのアドバイザリを突き合わせると、影響範囲は試験版より広い。</p>
+<ul>
+<li><strong>BIND</strong>: 9.11.0〜9.18.50、9.20.0〜9.20.24、9.21.0〜9.21.23、および Supported Preview Edition の 9.11.3-S1〜9.18.50-S1、9.20.9-S1〜9.20.24-S1（出典2）。<strong>CVSS 3.1 で 7.5・High。回避策は無し。</strong></li>
+<li><strong>Unbound</strong>: 1.7.0〜1.25.1（出典3）。<strong>修正は「RRSIG の Labels の下限検査」「キャッシュ書き込みを検証の後へ厳密に移動」「ワイルドカード更新時の bailiwick 検査」の3点。</strong></li>
+<li><strong>PowerDNS Recursor</strong>: 5.2.11・5.3.8・5.4.3 以前（出典4）。<strong>CVSS 3.1 で 7.5・High、CWE-345。発見日は2026年4月12日。</strong></li>
+<li><strong>Knot Resolver</strong>: 6.4.1 で修正（出典5）。<strong>CVE 番号は付与されていない。</strong></li>
+</ul>
+<p><strong>そして肝心なのは日付である</strong>（本記録の明示）〈重要〉。<strong>4実装のアドバイザリ・リリースはいずれも2026年7月22日付であり、修正は5か月前にすでに出ていた。</strong> 12月に報じられたのは「新しい脆弱性の発見」ではなく、<strong>7月に修正された欠陥について、その成立の筋と露出の広さを研究として公表したもの</strong>である。</p></section>
+<section id="s9"><h2>露出の数字は「6.0%」だが、測ったのは修正が出る前の5月である<span class="b slot">評価・解釈</span></h2><p>一次公表は露出を2度測っている（出典1）。</p>
+<ul>
+<li><strong>2026年5月1日</strong>——検証を行うオープンリゾルバ <strong>62,618台のうち3,742台（6.0%）</strong> がキャッシュ済み NSEC レコードから応答を合成した。<strong>ただし「悪用可能性までは試していない」と明記されている。</strong></li>
+<li><strong>2026年9月9日</strong>——全 TLD <strong>1,438件のうち 51件</strong> が正しい親の NSEC レコードを返した。<strong>NSEC3 を使っている TLD は 1,309件（91.0%）で、本攻撃の経路の外にあるため最上位での露出は限定される。</strong></li>
+</ul>
+<p>この数字の読み方には注意が要る（本記録の評価）〈重要〉。</p>
+<p><strong>第一に、5月1日の走査は修正公表（7月22日）より前である。</strong>修正から5か月後の2026年12月時点で、どれだけのリゾルバが上がったのかを示す数値は、一次公表にも各アドバイザリにも無い〈未確定2〉。6.0% という数字をいまの露出として読むことはできない。</p>
+<p><strong>第二に、「合成する」は「攻撃が成立する」ではない。</strong>積極的合成は攻撃の必要条件であって十分条件ではない。修正版で合成を行っているリゾルバは、合成はするが汚染はされない。</p>
+<p><strong>第三に、NSEC3 が 91.0% という数字を「安心材料」として読まない。</strong> Unit 42 自身が <strong>「解析は NSEC を対象としており NSEC3 はまだ対象外」</strong>と述べたうえで、<strong>「だから両方の RFC を改めるほうが多層防御になる」</strong>と標準化側の意見に同意している（出典1）。<strong>NSEC3 で同種の問題が無いことを示したわけではない。</strong></p></section>
+<section id="s10"><h2>可用性の欠陥2件は「設計上の取捨選択」として残されたままである<span class="b slot">未確定事項</span></h2><p>新しく見つかった3件の欠陥のうち、完全性に関わるのは上記のキャッシュ汚染1件で、残る2件は可用性に関わる—— <strong>存在する名前に対してリゾルバが NXDOMAIN を返すようにできる</strong>（出典1。訳・原文英語）。</p>
+<p><strong>1件目は NTA（否定トラストアンカー）をめぐるものである。</strong> NTA は DNSSEC が壊れたゾーンについて検証を一時的に切る仕組みで、Cloudflare が <code>.de</code> TLD の障害のときに事実上これを行った（出典1）。<strong>経路上の攻撃者は、NTA が効いているあいだに未検証の否定レコードを注入できる。</strong>問題はそのあとで、<strong>PowerDNS Recursor と Technitium は NTA が終わったあともそれを使い続け、BIND は期限切れのときは残し、運用者が明示的に外したときは残さなかった。</strong></p>
+<p><strong>2件目は、同一ゾーンについて矛盾する NSEC と NSEC3 の証明を与えるものである。</strong>これにより <strong>Knot Resolver は——一部の遷移を経たあとのPowerDNS Recursor も——存在する名前を否定した。</strong></p>
+<p>どちらも構造は同じである（出典1）。<strong>「否定レコードが、それを信頼に足るものにしていた条件の外側までキャッシュに残って再利用される」。</strong></p>
+<p>そして <strong>保守者はこれらを修正していない</strong>（出典1）〈重要〉。<strong>「設計上の取捨選択」と説明するか、既存の文書にある警告を指し示した。</strong> CVE が採番されるのか、将来修正されるのかは公表されていない〈未確定6〉。</p>
+<p><strong>運用者の側に残された手は1つだけである</strong>（出典1）—— <strong>NTA が終わるたびに、外したときも期限切れのときも、当該ゾーンのキャッシュ済み否定レコードを消す。</strong></p></section>
+<section id="s11"><h2>仕様の側を直す提案が出ているが、errata か RFC 改訂かは決まっていない<span class="b slot">再発防止</span></h2><p>Unit 42 は IETF に Internet-Draft <strong>"Signer-Zone Containment for DNSSEC Wildcard Validation"</strong> を提出した（出典1）。改めようとしているのは2本の RFC である（訳・原文英語）。</p>
+<ul>
+<li><strong>RFC 4035</strong>——「再構成したワイルドカード名が署名者のゾーンの外に出る署名は、検証側が拒否する」ようにする。</li>
+<li><strong>RFC 8198</strong>——「合成に使えるのは、検証によって元の所有者と署名ゾーンに結び付けられたデータだけ」にする。</li>
+</ul>
+<p>IETF 127 の DNSOP 会合では、<strong>技術的 errata とするか RFC 改訂とするかの判断</strong>が求められた（出典1）。<strong>参加者2名は errata では収まらないとし、うち1名は「あなたたちは隙間（gap）を見つけた」と述べて、問題の所在を実装ではなく仕様の側に置き、両方の RFC の改訂を勧めた。</strong> <strong>本記録の作成時点で、Internet-Draft は個人提出のままであり、errata か RFC 改訂かは議論中である。</strong></p>
+<p>一次公表が結論として置いているのは次の原則である（出典1。訳・原文英語）—— <strong>「検証済みのデータを再利用するすべての RFC は、自らが前提としている検証の文脈を明記すべきであり、すべての実装はそれを強制すべきである」。</strong></p>
+<p><strong>この一文が、本件から読者が持ち帰るべきものである</strong>（本記録の評価）〈重要〉—— <strong>個々の仕様がそれぞれ正しくても、「検証済み」という状態を受け渡す境界に文脈が書かれていなければ、受け取った側は何を根拠に信じてよいか分からない。</strong> <strong>DNSSEC に限らず、署名・トークン・検証結果を層をまたいで引き回す設計すべてに当てはまる。</strong></p></section>
+<div class="blk " id="s12"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>flaw_nature</th><td>**成立の経過は、一次公表の記述から次のように整理できる** （出典1。訳・原文英語）〈重要〉——
+**①ワイルドカード（`*.example.` のような記法）は、 存在しない名前に対して応答するための仕組みである。 その RRSIG 署名は Labels フィールドを持ち、 検証側はそこからワイルドカード名を再構成する。** （A wildcard such as `*.example.` answers for nonexistent names, and its RRSIG signature carries a Labels field from which a validator rebuilds the wildcard name.）
+**②RFC 4034 §3.1.3 は Labels を上限からしか縛っていない。** （RFC 4034 §3.1.3 bounds Labels only from above.）
+**③RFC 4035 §5.3.2 は名前を再構成するが、 それが署名者のゾーン内に収まっているかを確かめない。** （RFC 4035 §5.3.2 rebuilds the name without checking that it stays inside the signer&#x27;s zone.）
+**④RFC 8198 は、キャッシュ済みのワイルドカードと、 存在する名前のあいだの空きを示す NSEC レコードから リゾルバが応答することを許す。** （RFC 8198 then lets resolvers answer from cached wildcards and from NSEC records, which mark gaps between existing names.）
+**⑤結果として、子ゾーンの正当な署名が、 その親ゾーンのデータを「認証済み」にしてしまう。** （A child zone&#x27;s valid signature authenticated data in its parent.）<div class=fn>**この脆弱性の要点は「署名が偽造されたこと」ではない**（本記録の整理） 〈重要〉—— **署名はすべて正当である。攻撃者は自分のゾーンの鍵で正しく署名しており、 鍵の侵害も署名の偽造も起きていない。** **壊れているのは「その署名が何を認証しているか」の範囲の管理であり、 それをリゾルバのキャッシュが引き継がないことにある**（本記録の読み取り）。
+**だから「鍵を強くする」「アルゴリズムを上げる」では防げない** （本記録の評価）〈重要〉—— **防ぎ方は実装を修正版へ上げることだけであり、 一次公表も是正の筆頭に「修正版への更新」を置いている**（出典1）。</div></td></tr><tr><th>flaw_nature_confidence</th><td>公表あり</td></tr><tr><th>attack_preconditions</th><td><ul class=cl><li>**攻撃者が、署名済みの子ゾーンを1つ登録・支配していること** （出典1。親ゾーンの下に正規の手続きで取得すればよい）。</li><li>**対象の名前を覆う親の NSEC レコードが存在すること** （出典1。NSEC3 を使っているゾーンは本経路の外）。</li><li>**対象のリゾルバが DNSSEC 検証を行い、かつ RFC 8198 の積極的合成が 有効であること**（出典1。影響を受けた4実装はいずれも既定で有効）。</li></ul><span class="b rsn">stated</span><div class=fn>**「経路上の位置」「鍵の侵害」「設定不備」はいずれも不要である** （出典1。The attack needs no on-path position, key compromise or misconfiguration。訳・原文英語）〈重要〉—— **従来の DNS キャッシュ汚染（Kaminsky 型）が要求した 「応答の推測」や「経路への割り込み」が一切要らない点が、 本件の性質を決めている**（本記録の評価）。</div></td></tr><tr><th>impact_scope</th><td><b>affected_products:</b> **試験で偽応答を返した実装と修正版**（出典1。表の値）〈重要〉——
+- **BIND 9.20.22 → AD=1 の偽応答。修正は 9.20.26 と 9.21.24**
+  （ISC の影響範囲は 9.11.0〜9.18.50、9.20.0〜9.20.24、
+  9.21.0〜9.21.23・出典2）
+- **Knot Resolver 6.2.0 → AD=1 の偽応答。修正は 6.4.1**
+  （CVE 番号なし・出典5）
+- **PowerDNS Recursor 5.4.0 → AD=1 の偽応答。
+  修正は 5.2.12・5.3.9・5.4.4**（影響範囲は 5.2.11／5.3.8／5.4.3 以前・出典4）
+- **Unbound 1.24.2 → SERVFAIL（DS 変種では AD=0 の偽応答）。
+  修正は 1.25.2**（影響範囲は 1.7.0〜1.25.1・出典3）
+- **Technitium 14.3.0・Hickory DNS 0.26.0 → 偽応答なし（修正不要）**　<b>affected_productsの公表状況:</b> stated　<b>victim_class:</b> **DNSSEC 検証を行い、RFC 8198 の積極的合成を有効にしている キャッシュリゾルバの運用者と、その配下の利用者**（本記録の整理）〈重要〉—— **被害側に当たる具体的な組織は1つも公表されていない**〈未確定1〉。 **構造上の被害者は「偽の応答に認証済みの印が付いたことを根拠に 通信先を決めるクライアント」である**（出典1の記述をもとにした本記録の読み取り）—— **一次公表は「クライアントは AD ビットを根拠に動作するため、 AD ビットを伴う偽応答は検証の目的そのものを破る」と述べている**（出典1）。　<b>victim_classの公表状況:</b> 公表されていない</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> リゾルバを修正版へ更新する（BIND 9.20.26／9.21.24、Knot Resolver 6.4.1、 PowerDNS Recursor 5.2.12／5.3.9／5.4.4、Unbound 1.25.2）。 **DNSSEC 検証は有効のままにする。**　<b>source:</b> 出典1・2・3・4・5　<b>副作用:</b> 更新そのものの副作用は公表されていない。 **本記録として指摘するのは「検証を切る」方向の誤った回避である**—— **DNSSEC 検証を無効にすれば本攻撃は成立しなくなるが、 それは DNSSEC が防いでいた他の攻撃をすべて開けることになる。** **一次公表も「検証は有効のままにする」と明示している**（出典1）。</div><div class=sub><b>数え方:</b> NTA（否定トラストアンカー）を使っている運用者は、 NTA が終わるたびに——運用者が外したときも、期限切れのときも—— 当該ゾーンのキャッシュ済み否定レコードを消す。　<b>source:</b> 出典1　<b>副作用:</b> 当該ゾーンへの問い合わせが一時的に増える （キャッシュを消すため）。 **これは一次公表には書かれておらず、本記録の評価である。**</div><div class=sub><b>数え方:</b> 積極的合成（BIND の `synth-from-dnssec`、Unbound の `aggressive-nsec`）を 無効にする。　<b>source:</b> 本記録の整理（出典1・2の記述から導いた選択肢）　<b>副作用:</b> **一次公表はこれを推奨していない**（本記録の明示）〈重要〉—— **ISC は回避策を「無し」としている**（出典2）。 積極的合成は存在しない名前への問い合わせを権威サーバへ送らずに 済ませる仕組みであり、無効にすると権威サーバへの負荷と 応答遅延が増える（本記録の評価）。 **修正版へ上げられない場合の一時しのぎとしてのみ意味を持つ。**</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s13"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年4月12日（PowerDNS アドバイザリ記載の発見日）</td><td class=nowrap><span class="b kind">判明</span></td><td>PowerDNS のアドバイザリが「発見日（Date discovered）」として 記載している日付。 **4実装のうち、発見の時期を日付で示しているのは PowerDNS だけである** （本記録の確認）。</td></tr><tr><td class="sm nowrap tw">2026年5月1日（オープンリゾルバの走査）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>検証を行うオープンリゾルバ 62,618台を走査し、 3,742台（6.0%）がキャッシュ済み NSEC レコードから応答を合成することを確認した。 **悪用可能性までは試していない**（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年7月15日（ISC の早期通知 v1.0）</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>ISC が CVE-2026-11721 の早期通知（Early Notification）を 版 1.0 として出した。7月20日に修正版の一覧を改訂（版 1.1）。</td></tr><tr><td class="sm nowrap tw">2026年7月22日（4実装の公表・修正リリース）</td><td class=nowrap><span class="b kind">公表</span></td><td>ISC が CVE-2026-11721 を公開（版 2.0・BIND 9.20.26／9.21.24）、 PowerDNS が CVE-2026-52688 を公開（5.2.12／5.3.9／5.4.4）、 CZ.NIC が Knot Resolver 6.4.1 を公開。 **NLnet Labs の CVE-2026-44690 のアドバイザリには日付の記載が無い** （出典3。本記録の確認）〈未確定5〉。</td></tr><tr><td class="sm nowrap tw">2026年9月9日（全 TLD の走査）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>1,438件のすべての TLD を走査し、51件が正しい親の NSEC レコードを 返すことを確認した（攻撃の足がかりになりうる）。 **NSEC3 を使っている TLD は 1,309件（91.0%）で、 本攻撃の経路の外にある**（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年11月（ACM CCS 2026・DNS-OARC 47 での発表）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>研究者向けに ACM CCS 2026 で、DNS の運用者・開発者向けに DNS-OARC 47 で発表した。 **日付の値は月のみを便宜的に置いたものである**（本記録の明示）。</td></tr><tr><td class="sm nowrap tw">2026年11月〜2027年初（IETF 127 DNSOP・UFMRG）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>RFC を保守する標準化コミュニティに向けて IETF 127 で発表し、 DNSOP ワーキンググループに「技術的 errata とするか RFC 改訂とするか」の 判断を求めた。 **参加者2名は errata では収まらないとし、1名は 「あなたたちは隙間を見つけた」と述べて問題を仕様の側に置き、 両方の RFC の改訂を勧めた**（出典1）。 **日付の値は月のみを便宜的に置いたものである**（本記録の明示）。</td></tr><tr><td class="sm nowrap tw">2026年12月22日 23:00 UTC（Unit 42 のブログ公表）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>Unit 42 が一連の研究と開示の経過をブログで公表した。 **本記録の起点となる公表である。**</td></tr><tr><td class="sm nowrap tw">2026年12月23日 12:56 UTC（The Hacker News の報道）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>The Hacker News が「DNSSEC の欠陥により、主要な DNS リゾルバが 偽の応答を認証済みとして返していた」として報じた。</td></tr></tbody></table></div></div>
+<div id="s14"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">一次資料が沈黙している</span><span class=ui>修正の公表日（2026年7月22日）が一次公表のブログに書かれていないこと</span><div class=sm>**Unit 42 のブログは修正版の番号を表で示すが、 各アドバイザリの公表日に一切触れていない**（出典1。本記録の確認）〈重要〉—— **本記録は ISC・PowerDNS・CZ.NIC の各アドバイザリを個別に取得し、 いずれも2026年7月22日付であることを確認した**（出典2・4・5）。 **この沈黙は読者の判断に影響する**（本記録の評価）—— **12月のブログと報道だけを読むと「いま出た脆弱性」に見えるが、 実際には修正から5か月が経っている。** **「対応が必要か」ではなく「なぜまだ上げていないのか」が 問うべき問いになる。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>修正公表後の露出を本記録の作成者も測っていないこと</span><div class=sm>**本記録の作成者は、2026年12月時点でどれだけのリゾルバが 修正版へ上がっているかを独自に確認していない**（本記録の明示）〈重要〉—— **一次公表の 6.0%（3,742／62,618台）は2026年5月1日の走査であり、 修正公表より前である**（出典1）。 **オープンリゾルバの走査は本記録の実施範囲の外にあり、 また走査自体が対象に負荷を与える行為であるため行わない。** **したがって「いまどれだけ危ないか」については、 本記録は答えを持たない**〈未確定2〉。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>NLnet Labs のアドバイザリに日付の記載が無いこと</span><div class=sm>**CVE-2026-44690 のアドバイザリ本文には、公表日も発見日も 記載されていない**（出典3。本記録の確認）—— **本記録の作成者は本文全体を取得し （output/incidents_work/primary/20261223/INC-2026-1853__02.txt）、 Summary・Affected products・Description・Mitigation・Acknowledgments の 各節に日付が無いことを確認した。** **本記録は T4 を他3実装に合わせて2026年7月22日としているが、 Unbound 1.25.2 のリリース日は確認できていない**〈未確定5〉。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>The Hacker News の記事本文を取得できていないこと</span><div class=sm>**出典6（The Hacker News・2026年12月23日）は、 本プロジェクトの収集時に本文の取得に失敗しており （`content_source: fetch_failed`）、 記録に残っているのは見出しと冒頭の2文だけである** （本記録の明示）〈重要〉—— **本記録は出典6を「報道があった事実」としてのみ用い、 事実関係はすべて出典1〜5から取っている。** **冒頭の2文の内容（BIND・Knot Resolver・PowerDNS Recursor の3実装が 偽の応答を認証済みとして返した／攻撃者に必要なのは自前の DNSSEC 署名済みドメインだけ）は出典1の記述と矛盾しない** （本記録の確認）。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s15"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>子ゾーンの正当な署名が、親ゾーンの偽応答に認証済みの印を付けるまで</div><div class=svgwrap><svg viewBox="0 0 2018 252" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,165.0 C397.0,165.0 397.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,94.0 C193.0,94.0 193.0,94.0 220,94.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,94.0 C397.0,94.0 397.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,48.0 C499.0,48.0 499.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,126.0 C601.0,126.0 601.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,94.0 C193.0,94.0 193.0,165.0 220,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,165.0 C397.0,165.0 397.0,204.0 424,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,204.0 C601.0,204.0 601.0,165.0 628,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C805.0,87.0 805.0,126.0 832,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,165.0 C805.0,165.0 805.0,126.0 832,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,126.0 C1009.0,126.0 1009.0,126.0 832,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,126.0 C1111.0,126.0 1111.0,126.0 1240,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,126.0 C1417.0,126.0 1417.0,126.0 1444,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,126.0 C1519.0,126.0 1519.0,126.0 1648,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M2002,165.0 C1927.0,165.0 1927.0,87.0 1852,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M2002,87.0 C1825.0,87.0 1825.0,126.0 1648,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="62.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（署名済み子ゾーン</text><text x="91.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> attacker.te</text><text x="91.0" y="112.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">st. を正規に登録・…</text><rect x="16" y="140.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">経路上の位置・鍵の侵害・</text><text x="91.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">設定不備（いずれも不要）</text><rect x="220" y="62.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Q1 — www.att</text><text x="295.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">acker.test. </text><text x="295.0" y="112.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">に 6.6.6.6 を…</text><rect x="424" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">RFC 4034 §3.</text><text x="499.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">1.3 — Labels</text><text x="499.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> を上限からしか縛らない</text><rect x="424" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">RFC 4035 §5.</text><text x="499.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">3.2 — 再構成した名</text><text x="499.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">前が署名者のゾーン内か…</text><rect x="628" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">リゾルバのキャッシュ —</text><text x="703.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> 親のワイルドカード *</text><text x="703.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.test. を Se…</text><rect x="220" y="140.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Q2 — 存在しない兄弟</text><text x="295.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">名への問い合わせ</text><rect x="424" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">親ゾーンの正当な署名付き</text><text x="499.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> NSEC（attack</text><text x="499.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">er.test. 〜 …</text><rect x="628" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">リゾルバのキャッシュ —</text><text x="703.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> nope.test. </text><text x="703.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">を覆う NSEC を保持</text><rect x="832" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">RFC 8198 — キ</text><text x="907.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ャッシュ済みワイルドカー</text><text x="907.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ドと NSEC からの…</text><rect x="1036" y="101.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Q3 — nope.te</text><text x="1111.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">st. への問い合わせ</text><rect x="1240" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">偽応答 6.6.6.6（</text><text x="1315.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">AD ビット＝認証済みの</text><text x="1315.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">印を伴う）</text><rect x="1444" y="101.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="1519.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">クライアント（AD ビッ</text><text x="1519.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">トを根拠に動作する）</text><rect x="1648" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1723.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">影響を受けた4実装（BI</text><text x="1723.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ND・Knot Reso</text><text x="1723.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">lver・PowerD…</text><rect x="1852" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1927.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">各実装の開発元（2026</text><text x="1927.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">年7月22日に修正を公表</text><text x="1927.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）</text><rect x="1852" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1927.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Palo Alto Ne</text><text x="1927.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">tworks Unit </text><text x="1927.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">42 ほか3大学（形式…</text></svg></div><div class=fn>Palo Alto Networks Unit 42 の公表（2026年12月22日・出典1）が 試験環境で実証した3回の問い合わせ（Q1・Q2・Q3）の構造。 実線は一次公表に書かれた事実、破線は本攻撃が要求しない経路 （経路上の位置・鍵の侵害・設定不備）。 要は、攻撃者が何も壊していないことである—— 署名はすべて正当で、親の既存レコードも無傷のまま、 出口の応答にだけ AD ビットが立つ。</div></div></div>
+<div class="blk " id="s16"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**現実的な検知機会は無い**（本記録の評価）〈重要〉—— **この段階で攻撃者が行うのは、ごく普通の問い合わせを 何回か投げて応答の形を見ることだけであり、 正常な名前解決と区別できる特徴が無い**（本記録の整理）。 **一次公表も検知方法には触れていない**〈未確定1〉。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>権威側で NSEC ではなく NSEC3 を使う （本攻撃が解析した経路の外に出る）。</div><div class=ctl><span class="b eff">侵入を防げた</span>リゾルバを修正版へ更新する （偵察が成立しても後続の段階で止まる）。</div></td></tr><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**正規のドメイン登録と区別できない**（本記録の評価）〈重要〉—— **DNSSEC を正しく設定した子ゾーンの登録は、 本来は推奨される行為そのものである。** **レジストリ側に「新規登録ドメインの署名設定」を 不審とみなす根拠は無い**（本記録の整理）。</div></td><td><div class=ctl><span class="b eff">効果は期待できない</span>該当なし（登録そのものを止める手段は、 正当な利用者の登録も止めることになる）。</div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**機会は構造上あるが、現実には見ていない**（本記録の評価）〈重要〉—— **「RRSIG の Labels が署名者のゾーンのラベル数より小さい」という 条件は機械的に判定でき、実際に修正版はそれを検査している** （出典3の修正内容）。 **しかしリゾルバの運用者が、キャッシュに入るレコードの Labels の整合性を外形から監視している例は、 本記録の確認範囲では見当たらない**（本記録の整理）。 **修正版へ上げることが、この検査を入れる唯一の現実的な手段である。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>リゾルバを修正版へ更新する （RRSIG の Labels に下限の検査、ワイルドカード更新時の bailiwick 検査が入る）。</div><div class=ctl><span class="b eff">侵入を防げた</span>キャッシュへの書き込みを検証の後に厳密に移した実装を使う （Unbound 1.25.2 の修正内容）。</div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**ここで起きているのは完全に正当な処理である** （本記録の評価）〈重要〉—— **返ってくる NSEC は親ゾーンが正しく署名した本物であり、 リゾルバがそれをキャッシュするのも仕様どおりである。** **検知すべき異常が存在しない。**</div></td><td><div class=ctl><span class="b eff">効果は期待できない</span>該当なし（正当な否定証明のキャッシュを止めることは RFC 8198 の機能そのものを止めることになる）。</div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**被害側から見た最後の機会だが、見分けがつかない** （本記録の評価）〈重要〉—— **応答は AD=1 であり、クライアントから見れば 「DNSSEC 検証を通った正しい答え」に見える。** **TLS を使っていればサーバ証明書の検証で止まる可能性があるが、 それは DNS 層の検知ではない**（本記録の整理）。 **一次公表は痕跡にも検知方法にも触れていない**〈未確定1〉。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>リゾルバを修正版へ更新する（Q1 の段階で止まる）。</div><div class=ctl><span class="b eff">影響を限定できた</span>通信先の正しさを DNS 以外の層でも確かめる （TLS 証明書の検証、HSTS、証明書の固定）。</div><div class=ctl><span class="b eff">侵入を防げた</span>積極的合成を一時的に無効にする（修正版へ上げられない場合）。</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s17"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**親の NSEC を返す 51件の TLD の名前を公表しない**（出典1）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**妥当な判断である**（本記録の評価）〈重要〉—— **51件という件数は露出の広さを読者に伝えるのに足り、 名前を伏せても読者が自組織の判断を誤ることは無い。** **一方、名前を出せば修正版へ上げていないリゾルバと組み合わせた 攻撃の下準備をそのまま渡すことになる。** **留保として——本記録は ICANN 側の通知が実際に行われたかを 確認できていない**〈未確定4〉。</td></tr><tr><td>**修正公表（2026年7月22日）から約5か月後に、 研究としての全体像を公表した**（出典1・2・4・5）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**順序は守られている**（本記録の評価）—— **修正版が4実装すべてで出てから、攻撃の手順を含む全体像を公表している。** **一方で本記録として指摘したいのは、 読者の側に生じる時差である**〈重要〉—— **12月の報道で初めて本件を知った運用者にとって、 修正はすでに5か月前に出ている。 この間に上げていなければ、5か月間そのままだったことになる。** **「新しい脆弱性の発見」として読むと対応を誤る。**</td></tr></tbody></table></div></div>
+<div id="s18"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>「DNSSEC を導入済み」を、DNS の安全性が確保された根拠にしない。</div><div class=lw>本件は DNSSEC 検証を行っているリゾルバほど影響を受ける （出典1。本記録の整理）。 偽の応答に AD ビット（認証済みの印）が付くため、 検証を信頼してクライアント側の確認を省いていた構成ほど 影響が大きい（本記録の評価）。 一次公表は「クライアントは AD ビットを根拠に動作するため、 AD ビットを伴う偽応答は検証の目的そのものを破る」と述べている（出典1）。</div><div class=la><b>取るべき行動</b> 社内・社外向けキャッシュリゾルバの一覧と、それぞれの実装・版・ DNSSEC 検証と積極的合成（synth-from-dnssec / aggressive-nsec）の 設定状態を台帳に持つ。 DNS を「止まらなければよいインフラ」ではなく 「脆弱性管理の対象となるソフトウェア」として扱う規則を明文化する。</div></li><li><div class=lp>報道で初めて知った脆弱性については、まず「修正がいつ出たか」を確かめる。</div><div class=lw>本件の修正は2026年7月22日に4実装すべてで公表されており、 12月の報道は研究としての公表である （出典1・2・3・4・5。本記録の確認）。 「新しい脆弱性」として緊急対応の枠に載せると、 本来問うべき「5か月間なぜ上がっていなかったのか」という 運用の問題が見えなくなる（本記録の評価）。</div><div class=la><b>取るべき行動</b> 脆弱性の受付手順に「一次公表の日付」と「修正の提供日」を 別々に記録する欄を設ける。 両者が離れている案件は、緊急対応ではなく パッチ適用の遅延として扱い、適用率の指標に反映させる。</div></li><li><div class=lp>CVE 番号を持たない修正も追跡できる情報源を確保する。</div><div class=lw>Knot Resolver の修正には CVE 番号が付与されていない （出典1・5。本記録の確認）。 同じ1つの欠陥に対し、BIND・Unbound・PowerDNS は CVE を取り、 Knot Resolver は取っていない（本記録の整理）。 CVE を鍵にした仕組みだけでは、同じ欠陥の一部を取りこぼす （本記録の評価）。</div><div class=la><b>取るべき行動</b> 利用しているリゾルバ実装について、上流のリリースノート・ アドバイザリページを直接購読先に加える。 資産台帳の脆弱性欄を CVE 以外の識別子 （GHSA・ベンダー独自の番号・リリース番号）でも引けるようにする。</div></li><li><div class=lp>外部の調査報告に出てくる露出率を、自組織の現況の代わりにしない。</div><div class=lw>「検証ありオープンリゾルバの 6.0% が合成を行う」という数字は 2026年5月1日の走査であり、修正公表より前である （出典1。本記録の確認）。 修正後の露出を示す数値は公表されていない〈未確定2〉。 外部の数字は傾向を示すだけで、自組織が該当するかは答えない （本記録の評価）。</div><div class=la><b>取るべき行動</b> 自組織のリゾルバについて、実装・版・設定を自前で棚卸しし、 「修正版に達しているか」を内部の指標として持つ。 外部調査の数字は経営報告の背景としてのみ用い、 自組織の状態の代用にしない。</div></li></ul></div></div>
+<div id="s19"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>キャッシュリゾルバを修正版へ上げ、DNSSEC 検証は有効のままにする。</div><div class=lw>一次公表が是正の筆頭に置いているのがこれである（出典1）。 ISC は回避策を「無し」と明記しており（出典2）、 更新以外に本質的な対処が無い（本記録の整理）。 検証を無効にすれば本攻撃は成立しなくなるが、 DNSSEC が防いでいた他の攻撃をすべて開けることになる （本記録の評価）。</div><div class=la><b>取るべき行動</b> BIND は 9.20.26 または 9.21.24 以降（Preview は 9.20.26-S1）、 Unbound は 1.25.2 以降、PowerDNS Recursor は 5.2.12／5.3.9／5.4.4 以降、 Knot Resolver は 6.4.1 以降へ上げる。 直ちに上げられない場合に限り、積極的合成 （synth-from-dnssec / aggressive-nsec）の一時的な無効化を検討し、 権威サーバへの問い合わせ増加を見込んでおく。</div></li><li><div class=lp>NTA（否定トラストアンカー）を使う運用では、終了時のキャッシュ消去を 手順に組み込む。</div><div class=lw>NTA 中に注入された未検証の否定レコードが、NTA 終了後も使われ続ける 欠陥は修正されていない（出典1）。 PowerDNS Recursor と Technitium は終了後も使い続け、 BIND は期限切れのときに残した（出典1）。 実装によって挙動が違ううえ、保守者は設計上の取捨選択としている （本記録の整理）。</div><div class=la><b>取るべき行動</b> NTA の設定・解除を手順書化し、解除の手順に 「当該ゾーンのキャッシュ済み否定レコードの消去」を必須項目として入れる。 期限切れで自動解除される設定を使っている場合は、 期限切れ時にも消去が走るようにする（自動化できないなら 期限切れによる解除を使わない）。</div></li><li><div class=lp>権威側では NSEC ではなく NSEC3 を使い、ただしそれを安全の根拠にしない。</div><div class=lw>本攻撃は親ゾーンが NSEC で署名されていることを前提とし、 NSEC3 は解析された経路の外にある（出典1）。 全 TLD の 91.0% が NSEC3 を使っていることが、 最上位での露出を限定している（出典1）。 一方 Unit 42 自身が「NSEC3 はまだ解析対象外」と述べており、 同種の問題が無いことは示されていない（出典1）〈重要〉。</div><div class=la><b>取るべき行動</b> 自組織が権威サーバを運用している場合、NSEC3 を使っているかを確認する。 NSEC を使っているゾーンがあれば、NSEC3 への移行を検討する。 ただし移行後も、リゾルバ側の更新を止めない。</div></li><li><div class=lp>DNS 以外の層でも通信先の正しさを確かめる構成にしておく。</div><div class=lw>本攻撃の出口は「AD=1 の偽応答」であり、 DNS 層では正しい答えと見分けがつかない（本記録の評価）。 クライアントが AD ビットを根拠に動作することを 一次公表自身が問題視している（出典1）。 TLS の証明書検証は DNS 層の偽装を後段で止める唯一の現実的な手段である （本記録の整理）。</div><div class=la><b>取るべき行動</b> 社内システム間の通信を含めて TLS の証明書検証を省略しない。 重要な接続先には HSTS・証明書の固定・相互 TLS を適用する。 「社内だから平文」「社内だから証明書検証を緩める」という構成を洗い出し、 DNS 偽装で何が起きるかを評価する。</div></li><li><div class=lp>署名・検証結果を層をまたいで受け渡す自前の設計を、同じ目で見直す。</div><div class=lw>本件の本質は「検証済みという状態を、その前提条件を添えずに 次の層へ渡したこと」である（出典1の結論部）。 一次公表は「検証済みのデータを再利用するすべての RFC は、 自らが前提としている検証の文脈を明記すべきである」と結んでいる （出典1。訳・原文英語）。 これは DNSSEC 固有の話ではない（本記録の評価）〈重要〉。</div><div class=la><b>取るべき行動</b> 自組織のシステムで、ある層が検証した結果 （署名の検証結果・トークンの検証済みフラグ・認証済みの印）を 別の層やキャッシュが再利用している箇所を洗い出す。 各箇所について「その印はどの範囲について何を保証しているのか」を 文書化し、範囲の外で使われていないかを確認する。</div></li></ul></div></div>
+<div class="blk " id="s20"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 社内または顧客向けに BIND・Unbound・PowerDNS Recursor・Knot Resolver の キャッシュリゾルバを運用しており、修正版（BIND 9.20.26／9.21.24、 Unbound 1.25.2、PowerDNS Recursor 5.2.12／5.3.9／5.4.4、 Knot Resolver 6.4.1）より前の版が残っている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> リゾルバで DNSSEC 検証を有効にしており、 積極的合成（synth-from-dnssec / aggressive-nsec）が有効のままである。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 自組織が権威 DNS を運用しており、NSEC3 ではなく NSEC で ゾーンに署名している。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> DNSSEC が壊れたゾーンへの対処として NTA（否定トラストアンカー）を 使う運用がある。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> DNS サーバのソフトウェア版を資産台帳に持っておらず、 更新をネットワーク部門の裁量に委ねている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 外部の調査レポートに出る露出率・感染率を、 自組織のリスク評価にそのまま用いている。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s21"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年7月22日（版 2.0・公開。版 1.0 の早期通知は7月15日） Internet Systems Consortium（ISC）</span> <a href="https://kb.isc.org/docs/cve-2026-11721" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-11721: Cache poisoning possible with label count discrepancy, RRSIG, and wildcards</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**BIND 9 の一次公表**（原文英語）〈重要〉—— **本記録の作成者が本文を取得し output/incidents_work/primary/20261223/INC-2026-1853__01.txt に 保存した**（本記録の明示）。 影響範囲（9.11.0〜9.18.50／9.20.0〜9.20.24／9.21.0〜9.21.23 および Preview Edition の2系列）、修正版（9.20.26・9.21.24・9.20.26-S1）、 深刻度 High・CVSS 3.1 で 7.5 （`AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N`）、 「`synth-from-dnssec yes;`（既定）が設定されている場合にのみ影響する」 という条件、回避策が「無し」であること、 「活発な悪用は把握していない」こと、 報告者として Palo Alto Networks の Qifan Zhang への謝辞、 改訂履歴（1.0 早期通知 7月15日／1.1 修正版一覧の改訂 7月20日／ 2.0 公開 7月22日）を原文で確認している。）</span></li><li><span class=rid>[3]</span> <span class=sm>日付の記載なし（本記録の確認） NLnet Labs</span> <a href="https://nlnetlabs.nl/downloads/unbound/CVE-2026-44690.txt" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-44690 (Unbound security advisory)</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**Unbound の一次公表**（原文英語・プレーンテキスト）〈重要〉—— **本記録の作成者が本文全体を取得し output/incidents_work/primary/20261223/INC-2026-1853__02.txt に 保存した**（本記録の明示）。 「複数ベンダーにまたがる交差ゾーン型ワイルドカードキャッシュ汚染」 という位置づけ、`aggressive-nsec` を使う場合に Unbound も影響を 受けること、影響範囲（1.7.0〜1.25.1）、修正版（1.25.2）、 修正の3点（RRSIG Labels の下限検査・キャッシュ書き込みを検証の後へ 厳密に移動・ワイルドカード更新時の bailiwick 検査）、 1.25.1 向け個別パッチの提供、 Qifan Zhang（Palo Alto Networks）への謝辞を原文で確認している。 **本文に日付の記載が無い**〈齟齬3〉〈未確定5〉。）</span></li><li><span class=rid>[4]</span> <span class=sm>2026年7月22日（アドバイザリ日。発見日は2026年4月12日と記載） PowerDNS（Open-Xchange）</span> <a href="https://doc.powerdns.com/recursor/security-advisories/powerdns-advisory-2026-10.html" target="_blank" rel="noreferrer noopener nofollow">PowerDNS Security Advisory 2026-10 — CVE-2026-52688: RRSIGs with too few labels can lead to bypass of DNSSEC wildcard validation</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**PowerDNS Recursor の一次公表**（原文英語）〈重要〉—— **本記録の作成者が本文を取得し output/incidents_work/primary/20261223/INC-2026-1853__03.txt に 保存した**（本記録の明示）。 CVE-2026-52688、アドバイザリ日 2026-07-22、発見日 2026-04-12、 影響範囲（5.2.11・5.3.8・5.4.3 以前）、 修正版（5.2.12・5.3.9・5.4.4）、CVSS 3.1 で 7.5・High、CWE-345、 「悪意ある権威サーバが細工した応答で DNSSEC のワイルドカード検証を 迂回できる。影響は DNSSEC 検証の迂回であり、 システム侵害の危険は無い」という影響の記述、 Qifan Zhang（Palo Alto Networks）への謝辞を原文で確認している。）</span></li><li><span class=rid>[5]</span> <span class=sm>2026年7月22日（Knot Resolver 6.4.1 リリース） CZ.NIC</span> <a href="https://www.knot-resolver.cz/documentation/latest/NEWS.html" target="_blank" rel="noreferrer noopener nofollow">Knot Resolver 6.4.1 Release notes</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**Knot Resolver の一次公表**（原文英語）—— **本記録の作成者が 6.4.1 の節を取得し output/incidents_work/primary/20261223/INC-2026-1853__04.txt に 保存した**（本記録の明示）。 Security 節に「DNSSEC の正しさの問題（主に積極的キャッシュを通じて 作用する）——RRSIG の Labels フィールドが署名者のものより小さい場合の 扱い／NSEC の next-name がゾーンの外を指す場合の扱い」と記載され、 「Qifan Zhang（Palo Alto Networks）に特に感謝する」と続くことを 原文で確認した。 **CVE 番号への言及は無い**（本記録の確認）。 **同じ節には DNS-over-QUIC の重大な問題（RCE に至りうる）の修正も 並んでおり、こちらは本件とは別の報告である**（本記録の明示）。）</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月22日 23:00 UTC Palo Alto Networks Unit 42</span> <a href="https://unit42.paloaltonetworks.com/dnssec-insights-acm-ccs-2026/" target="_blank" rel="noreferrer noopener nofollow">A Valid Signature in the Wrong Zone: DNSSEC Insights From ACM CCS 2026, DNS-OARC 47 and IETF 127</a> <span class="b kind">調査レポート</span><span class=sm>（**本研究の一次公表**（原文英語）〈重要〉—— **本記録の作成者が本文全体を取得し output/incidents_work/primary/20261223/INC-2026-1853__05.txt に 保存した**（本記録の明示）。 形式モデルの規模（41本中10本・SAPIC+・Tamarin／ProVerif・23特性・ 17成立／6不成立／うち新規3）、 交差ゾーン型ワイルドカードキャッシュ汚染の成立条件（RFC 4034 §3.1.3・ RFC 4035 §5.3.2・RFC 8198）、Q1〜Q3 の手順、 実装別の試験結果の表、2度の走査（2026年5月1日・9月9日）の数値、 可用性の欠陥2件、Internet-Draft と IETF 127 DNSOP での議論、 4つの是正を原文で確認している。 **論文は ACM CCS 2026（https://doi.org/10.1145/3830454.3846592）、 拡張版は arXiv（https://doi.org/10.48550/arXiv.2512.11431）。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[6]</span> <span class=sm>2026年12月23日 12:56 UTC The Hacker News</span> <a href="https://thehackernews.com/2026/12/dnssec-flaw-let-attackers-trick-major.html" target="_blank" rel="noreferrer noopener nofollow">DNSSEC Flaw Let Attackers Trick Major DNS Resolvers Into Authenticating Forged Answers</a> <span class="b kind">記事</span><span class=sm>（**報道**（原文英語）—— **本プロジェクトの収集時に本文の取得に失敗しており （`content_source: fetch_failed`）、 手元にあるのは見出しと冒頭2文のみである**（本記録の明示）〈齟齬4〉。 **本記録は本件を「報道があった事実」としてのみ用いている。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s22"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月23日</span> <span class="b rev">新規作成</span> Palo Alto Networks Unit 42 のブログ（2026年12月22日・出典1）と The Hacker News の報道（同12月23日・出典6）を起点に作成した。 一次公表である4実装のアドバイザリ——ISC の CVE-2026-11721、 NLnet Labs の CVE-2026-44690、PowerDNS の 2026-10 アドバイザリ （CVE-2026-52688）、Knot Resolver 6.4.1 のリリースノート——を それぞれ取得し、影響範囲・修正版・CVSS・謝辞・公表日を原文で確認して output/incidents_work/primary/20261223/ に保存した （INC-2026-1853__01.txt 〜 __05.txt）。 **確認の結果、修正はいずれも2026年7月22日に公表済みであり、 12月の報道は研究としての公表であることが分かった。** Unit 42 のブログがこの日付に触れていないこと、 NLnet Labs のアドバイザリに日付の記載が無いこと、 修正公表後の露出を本記録も測っていないこと、 The Hacker News の本文を取得できていないことを 齟齬として記録している。 可用性の欠陥2件が未修正のまま残っていること、 Internet-Draft の扱いが未決であることは未確定事項に置いた。</li></ul></div></div>
+<div class="blk " id="s23"><h3>タグ</h3><span class="b tag">DNSSEC</span><span class="b tag">DNS</span><span class="b tag">キャッシュ汚染</span><span class="b tag">BIND</span><span class="b tag">Unbound</span><span class="b tag">PowerDNS</span><span class="b tag">Knot Resolver</span><span class="b tag">NSEC</span><span class="b tag">ワイルドカード</span><span class="b tag">RFC</span><span class="b tag">形式検証</span><span class="b tag">脆弱性管理</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-24 09:13 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>

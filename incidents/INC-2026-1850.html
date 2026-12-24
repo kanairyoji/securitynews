@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>ScyllaDB、削除済み資格情報で再侵入 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1850</span>ScyllaDB、削除済み資格情報で再侵入</h1>
+<header class="site-header">
+  <p class="subtitle">**ScyllaDB のマネージドサービス Scylla Cloud が侵害され、
+攻撃者は内部のビルド監視サービスのゼロデイを足がかりに Jenkins の
+保管資格情報を一括で復号し、約17時間で本番コントロールプレーンへ到達した**
+（出典1・2）〈重要〉——
+**12月18日の封じ込めで Jenkins から資格情報を削除したのに、
+12月19日（土）に攻撃者は同じ資格情報で戻ってきた**（出典2・3）〈重要〉——
+**「発行元では依然として有効だった」ためで、調査にあたった NebuSec は
+「資格情報は発行元で失効させよ。ローカルから消すだけでは足りない」と
+まとめている**（出典2。原文英語。日本語訳は本記録）〈重要〉——
+**ScyllaDB は12月20日の更新で「2026年12月16日から18日にかけて、
+攻撃者は窃取した ScyllaDB の資格情報を使って当社クラウドアカウント内の
+秘密情報を読み出し、限られた数の顧客クラスタへのネットワーク到達を開いた。
+その一部のクラスタではデータを読み出した。該当する11顧客すべてに
+データ侵害を通知した」と述べている**（出典1。原文英語。日本語訳は本記録）
+〈重要〉——
+**影響は Scylla Cloud のみで、ScyllaDB Enterprise・オープンソース版の
+自己運用は影響を受けない**（出典1）——
+**ScyllaDB は FBI とイスラエル国家サイバー総局、
+および攻撃元のホスティング事業者に通報した**（出典1）。</p>
+  <div><span class="b type">不正アクセス・侵害</span><span class="b st">続報が続いている</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">未知の脆弱性の悪用</span><span class="b cause">認証情報の悪用（使い回し・推測可能・窃取）</span><span class="b cause">権限管理の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月19日17時37分 UTC（ScyllaDB CEO の書簡）</span>
+  <span>最終更新: 2026年12月24日</span>
+</div>
+
+<div class="lead"><p><strong>一次公表（ScyllaDB 共同創業者兼 CEO Dor Laor による2026年12月19日17時37分UTC の書簡、および同じページに積み上げられた12月20日・21日・22日の更新）が述べているのは次の点である</strong>（出典1。原文英語。日本語訳は本記録）。</p>
+<ul>
+<li><strong>何が起きたか</strong>: 「2026年12月16日に始まり12月17日も続いて、権限のない行為者が Scylla Cloud のコントロールプレーンの一部へアクセスした。行為者はクラスタ運用のための資格情報を読み出し、一部のクラスタについては自分の IP アドレスからのネットワーク到達を開いた」</li>
+<li><strong>検知の端緒</strong>: 「12月18日、顧客のクラウドアカウントに予期しないセキュリティグループのエントリが現れ始め、当社は12月18日の約09時00分 UTC に事案を宣言した」</li>
+<li><strong>侵入経路（ScyllaDB の説明）</strong>: 「攻撃者は窃取した資格情報で当社の内部の開発・テスト環境に入ることができた。そこから追加の秘密情報を集め、本番コントロールプレーンへの経路を見つけた。明確にしておくと、アクセスは ScyllaDB データベースソフトウェアの脆弱性によるものではない。影響を受けたのは Scylla Cloud だけである」</li>
+<li><strong>被害の範囲</strong>（12月20日の更新）: 「2026年12月16日から18日にかけて、攻撃者は窃取した ScyllaDB の資格情報を使って当社クラウドアカウント内の秘密情報を読み出し、限られた数の顧客クラスタへのネットワーク到達を開いた。その一部のクラスタではデータを読み出した。<strong>該当する11顧客すべてにデータ侵害を通知した</strong>」</li>
+<li><strong>読み出された情報の種別</strong>（FAQ）: 「顧客クラスタを運用するために当社が保管している資格情報。複数クラスタのデータベースパスワード、本番の制御設定、ログインプロバイダで使う鍵を含む。少数のクラスタでは、テーブルのダンプや検索に相当する読み出しのパターンを確認している。アクセスは CQL ポートへのネットワーク制御グループ（ファイアウォール）変更を通じてであり、当社の知る限り攻撃者はホストの制御を得ていない」</li>
+<li><strong>改ざんの有無</strong>: 「顧客データが変更・削除・暗号化された証拠は確認していない。見つかった変更はネットワーク設定に対するものである」</li>
+<li><strong>当局通報</strong>: 「本件は FBI、イスラエル国家サイバー総局、および攻撃の発信元となったホスティング事業者に報告した」</li>
+<li><strong>影響範囲の限定</strong>: 「Scylla Cloud のみ。ScyllaDB Enterprise またはオープンソース版を使っていて Scylla Cloud を使っていない場合、影響は受けない」</li>
+</ul>
+<p><strong>独立した調査にあたった NebuSec の報告（12月22日公表・出典2）が加えているのは次の点である</strong>（原文英語。日本語訳は本記録）。</p>
+<ul>
+<li><strong>初期侵入</strong>: 「攻撃者はインターネットから到達できる内部のビルド監視サービスのゼロデイ脆弱性を悪用して最初の足場を得た。このサービスは Jenkins のビルド状況を見るための小さな内部サービスである。サービスは Jenkins サービスアカウントの管理者トークンを露出させ、攻撃者はそのトークンで Jenkins に保管されていた資格情報をすべて抽出した」</li>
+<li><strong>手口の核心</strong>: 「ビルド監視の1つのエンドポイントにサーバサイドリクエストフォージェリ（SSRF）の脆弱性があり、攻撃者はこれを使ってサービス自身に Jenkins 管理者トークンを攻撃者が制御するサーバへ送信させた。そのトークンで Jenkins のスクリプトコンソールを使い、保管された資格情報を一括で復号した」</li>
+<li><strong>到達の速さ</strong>: 「攻撃者が ScyllaDB の本番環境に到達するまで約17時間」。<strong>本番コントロールプレーンへの到達は12月16日20時47分 UTC</strong></li>
+<li><strong>再侵入</strong>: 「12月18日の ScyllaDB の最初の封じ込めののち、攻撃者は12月19日に別の窃取資格情報で戻ってきた。ScyllaDB は同日中に2回目の封じ込めを行い、攻撃者の最後の記録されたアクセスは18時52分 UTC だった」</li>
+<li><strong>封じ込めの速さ</strong>: 「12月18日に封じ込めを開始してから21分以内に、ScyllaDB は攻撃者が本番 AWS アカウントに追加したセキュリティグループの規則をすべて削除した」</li>
+<li><strong>防御側への教訓</strong>（4点の3番目）: 「<strong>発行元で失効させ、信頼できる基準から作り直せ</strong>。第2波は Jenkins からは削除されたが発行元では依然として有効だった資格情報を使った。各資格情報はその発行元で失効させること」〈重要〉</li>
+</ul>
+<p><strong>ScyllaDB は12月21日の更新で NebuSec の報告書が近く公表されると予告し、12月22日の更新でその公表を案内した</strong>（出典1）。<strong>報告書の記載は2026年12月21日14時15分 UTC 時点の調査状況を反映する</strong>（出典2）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（6件）">公表・報道からわかったこと（6件）</a></li><li><a href="#s12" title="事案の詳細">事案の詳細</a></li><li><a href="#s13" title="経過">経過</a></li><li><a href="#s14" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s15" title="波及の構造">波及の構造</a></li><li><a href="#s16" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s17" title="対応の評価">対応の評価</a></li><li><a href="#s18" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s19" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s20" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s21" title="出典">出典</a></li><li><a href="#s22" title="この記録の更新履歴">この記録の更新履歴</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>攻撃者の正体・動機</span><span class="b rsn">公表されていない</span></li><li><span class=ui>初期侵入がゼロデイか窃取資格情報か（両者の説明が異なる）</span><span class="b rsn">見解が分かれる</span></li><li><span class=ui>持ち出されたデータの中身・量・対象クラスタ数</span><span class="b rsn">公表されていない</span></li><li><span class=ui>日本の組織が影響を受けたか</span><span class="b rsn">公表されていない</span></li><li><span class=ui>補償・契約上の扱い</span><span class="b rsn">調査中</span></li><li><span class=ui>ビルド監視サービスのゼロデイの技術的詳細・CVE の有無</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>ScyllaDB（ScyllaDB Ltd.）</span><span class="b role">被害組織</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Scylla Cloud の顧客11社（データ侵害を通知された範囲）</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>自分の AWS アカウントで Scylla Cloud を運用する顧客（BYOA）</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>NebuSec</span><span class="b role">フォレンジック調査の実施者</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>米連邦捜査局（FBI）</span><span class="b role">捜査機関</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>イスラエル国家サイバー総局（Israeli National Cyber Directorate）</span><span class="b role">外国当局</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>データ侵害を通知された顧客数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>11<span class=fu>顧客</span></div><div class=fn>**「該当する11顧客すべてにデータ侵害を通知した」** （出典1・12月20日の更新。原文英語。日本語訳は本記録）〈重要〉—— **これは「秘密情報の読み出し → ネットワーク到達の開放 → データの読み出し」まで至ったクラスタの保有者の数である** （出典1 の記述から本記録が整理）。 **ファイアウォール規則だけが変更されアクセスは無かった顧客も いるとされ、その数は公表されていない**（出典1）〈未確定3〉。 **単位は「顧客」であり、クラスタ数でも人数でもない**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>初期侵入から本番環境到達までの時間</span><span class="b conf">約</span><span class="b org">公表値</span></div><div class=fv>17<span class=fu>時間</span></div><div class=fn>**「攻撃者が ScyllaDB の本番環境に到達するまで約17時間かかった」** （出典2。原文英語。日本語訳は本記録）〈重要〉—— **本番コントロールプレーンへの到達時刻は12月16日20時47分 UTC** （出典2）。 **NebuSec の表現が about であるため確度は approx とする。**</div></div><div class=fig><div class=fh><span class=fl>封じ込め開始から攻撃者のセキュリティグループ規則を削除し終えるまで</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>21<span class=fu>分</span></div><div class=fn>**「12月18日に封じ込めを開始してから21分以内に、ScyllaDB は 攻撃者が本番 AWS アカウントに追加したセキュリティグループの規則を すべて削除した」**（出典2。原文英語。日本語訳は本記録）〈重要〉—— **これは封じ込め全体の所要ではなく、 攻撃者が開けたネットワーク経路を閉じるまでの所要である** （本記録の明示）。**実際、翌19日に別経路で再侵入されている。**</div></div><div class=fig><div class=fh><span class=fl>Jenkins 探索と併せて記録された SSO サインイン失敗回数（1アドレスから）</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>724<span class=fu>回</span></div><div class=fn>**IOC 表によると 193.178.159[.]151 から 「Jenkins probing; 724 failed SSO sign-in attempts」** （出典2。原文英語）〈重要〉—— **別に、12月16日に7つのアドレス群から834回の SSO パスワードスプレーが 行われ、すべて失敗した**（出典2）。 **NebuSec は後者について「タイミングと標的から攻撃者と結びつけたが、 共有インフラは無い」と留保を付けている**（出典2）。</div></div><div class=fig><div class=fh><span class=fl>初期侵入から事案宣言まで</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>2<span class=fu>日</span></div><div class=fn>**12月16日の初期侵入から12月18日約09時00分 UTC の事案宣言まで2日** （本記録の算出。起点は出典2、終点は出典1）〈重要〉—— **初期侵入の時刻は公表されていないため日単位とする。** **検知したのは ScyllaDB 自身の監視ではなく、 顧客のクラウドアカウントに現れた予期しないセキュリティグループの エントリである**（出典1）〈重要〉。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**構図は「インターネットから見える小さな内部ツール → Jenkins の管理者トークン → Jenkins が抱えていた資格情報すべて → クラウドアカウント群 → 本番コントロールプレーン → 顧客クラスタ」である** （出典2）〈重要〉—— **ビルド監視サービスは「Jenkins のビルド状況を見やすくするために 書かれた小さなサービス」であり、本番の入口になることを 想定した作りではなかった**（出典2。原文英語。日本語訳は本記録）—— **顧客クラスタは承認済みのネットワークアドレスからしか接続を 受け付けないため、攻撃者は標的ごとにファイアウォール規則を 追加して経路を開く必要があり、その変更がクラウド事業者の記録に残った。 事案の発覚はこの記録からである**（出典2）〈重要〉。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**インターネットから到達できる内部のビルド監視サービス （Jenkins のビルド状況を見るための小さな内部サービス）の 1エンドポイントに SSRF があり、攻撃者はこれを使って サービス自身に Jenkins サービスアカウントの管理者トークンを 攻撃者が制御するサーバへ送信させた**（出典2）〈重要〉。</div><div class=fn>根拠: **「One endpoint of the build monitor had a server-side request forgery (SSRF) vulnerability, which the attacker used to make the service send its Jenkins administrator token to a server the attacker controlled」（出典2。訳・原文英語）。** **ScyllaDB 側は窃取資格情報による侵入と説明している（出典1） 〈齟齬1〉。**</div></li><li><div class=stg><span class="b stage">2. 認証情報アクセス</span><span class="b conf">確認済</span><span class=srcs>[2] [3]</span></div><div>**攻撃者は入手した Jenkins 管理者トークンで Jenkins のスクリプトコンソールを使い、 保管されていた資格情報を一括で復号した**（出典2）〈重要〉—— **その中にはクラウドアカウントのロール資格情報、 複数クラスタのデータベースパスワード、本番の設定、 ログインプロバイダの鍵が含まれていた**（出典1・2・3）。</div><div class=fn>根拠: **「With that token, the attacker used the Jenkins script console to decrypt the stored credentials in bulk」（出典2。訳・原文英語）—— 「One Jenkins administrator token exposed the credentials Jenkins kept for its build jobs, spanning cloud accounts, source code, servers and signing keys」（出典2。訳・原文英語）。**</div></li><li><div class=stg><span class="b stage">3. 横展開</span><span class="b conf">確認済</span><span class=srcs>[2]</span></div><div>**攻撃者はプライベート GitHub リポジトリを複製し、 ScyllaDB の分離されたラボ・サンドボックス・データ用アカウントを 渡り歩いた**（出典2）—— **12月16日20時47分 UTC、本番のアクセスキーで 本番コントロールプレーンへ到達した。初期侵入から約17時間**（出典2）。</div><div class=fn>根拠: **「Over the following hours, it cloned private GitHub repositories and worked through ScyllaDB&#x27;s separate lab, sandbox and data accounts」「The attacker reached the production control plane at 20:47 UTC using a production access key」（出典2。訳・原文英語）。**</div></li><li><div class=stg><span class="b stage">4. 収集</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**本番コントロールプレーンから顧客クラスタのデータベースパスワードを 読み出したうえで、クラスタごとにファイアウォール規則を追加して 自分のサーバだけを許可し、CQL ポート経由で接続した** （出典1・2）〈重要〉—— **ScyllaDB の確認では、少数のクラスタで テーブルのダンプや検索に相当する読み出しのパターンが 見つかっている**（出典1）。</div><div class=fn>根拠: **「Because clusters accept connections only from approved network addresses, the attacker then had to open a path to each targeted cluster separately, adding firewall rules that admitted only its own servers」（出典2。訳・原文英語）—— 「On a small number of clusters we have seen read patterns consistent with tables being dumped or searched」（出典1。訳・原文英語）。**</div></li><li><div class=stg><span class="b stage">5. 永続化</span><span class="b conf">確認済</span><span class=srcs>[2] [3]</span></div><div>**攻撃者はバックドアとなる IAM ユーザーを作成し、 プラットフォームのアクセストークンを自ら発行した**（出典2）—— **12月18日の封じ込め後、12月19日に別の窃取資格情報で再侵入した。 Jenkins からは削除済みだったが、発行元では有効なままだった** （出典2・3）〈重要〉。</div><div class=fn>根拠: **「The second wave used credentials that had been removed from Jenkins but were still valid at their issuers」（出典2。訳・原文英語）—— 「The services that had issued those credentials still accepted them」（出典3。訳・原文英語）。** **バックドア IAM ユーザーは12月21日に無害化が確認された（出典2）。**</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>初期侵入から事案宣言まで</div><div class=mv>**2026年12月16日の初期侵入から12月18日約09時00分 UTC の事案宣言まで 2日**（本記録の算出。起点は出典2、終点は出典1）〈重要〉—— **初期侵入の時刻は公表されていないため日単位。 検知の端緒は顧客のクラウドアカウントに現れた 予期しないセキュリティグループのエントリである**（出典1）。</div></div><div class=met><div class=ml>封じ込め開始から攻撃者のネットワーク経路を閉じるまで</div><div class=mv>**「封じ込めを開始してから21分以内に、本番 AWS アカウントに 追加されたセキュリティグループ規則をすべて削除した」** （出典2。訳・原文英語）〈重要〉—— **ただし封じ込めはこれで完結せず、12月19日に再侵入を許している。 最終的な封じ込めは12月19日18時52分 UTC の 最後の記録されたアクセスをもって区切られる**（出典2。本記録の整理）。</div></div><div class=met><div class=ml>事案宣言から公開の書簡まで</div><div class=mv>**12月18日約09時00分 UTC の事案宣言から、 12月19日17時37分 UTC の CEO 書簡公表まで約1日** （本記録の算出。起点・終点とも出典1）—— **顧客への個別通知は事案宣言の当日（12月18日）に全顧客へ メールで行われている**（出典1）〈重要〉。</div></div><div class=met><div class=ml>事案宣言からデータ侵害該当顧客への通知の公表まで</div><div class=mv>**12月18日の事案宣言から、12月20日の更新で 「該当する11顧客すべてにデータ侵害を通知した」と公表するまで2日** （本記録の算出。起点・終点とも出典1）—— **個々の顧客への通知時点は公表されていない**（本記録の明示） 〈未確定3〉。</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**事案宣言と同じ12月18日に、独立したインシデント対応会社 NebuSec を 起用した**（出典1・2）〈重要〉—— **12月22日にはその報告書を自社ページから公開した**（出典1）。</div><div class=fn><b>トレードオフ:</b> **外部の報告書を公開すると、自社の説明と食い違う部分 （初期侵入がゼロデイか窃取資格情報か）も表に出る** （本記録の評価）〈齟齬1〉—— **IOC・攻撃者 IP・内部構成の一端も公になる。 それでも公開したことで、顧客は自組織のログ照合に使える材料を得た。**</div></li><li><div class=ui>**ScyllaDB は影響の有無にかかわらず、 データベース管理者・利用者の資格情報、データベースホストの SSH 鍵、 監視ホストの鍵をすべて交換し、 ファイアウォール設定を変更されたクラスタでは データベースノードの仮想マシンそのものを入れ替えた** （出典1・2）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **顧客側は接続設定の更新を迫られ、 ノード入れ替えの間は性能の揺れや再起動を伴う**（本記録の評価）—— **ScyllaDB は「全顧客・全クラスタのホスト群の入れ替えは 長い工程であり、完了したものと進行中のものがある」と 述べている**（出典1）。</div></li><li><div class=ui>**Scylla Cloud のコンソールと公開 API を予防的に停止した （データベースクラスタは稼働を継続）**（出典1）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **顧客はクラスタの操作・拡張・API 連携ができなくなるが、 データ提供自体は止まらない**（本記録の評価）〈重要〉—— **「止める範囲を管理面に限る」判断であり、 業務継続と封じ込めの折り合いの付け方として参考になる。**</div></li></ul></div>
+<section id="s6"><h2>ビルド状況を見るための小さな内部ツールが、本番への17時間の入口になった<span class="b slot">概観</span></h2><p>ScyllaDB は高速な分散データベースの開発元で、そのマネージドサービスが <strong>Scylla Cloud</strong> である。2026年12月19日17時37分 UTC、共同創業者兼 CEO の Dor Laor 名義で書簡が公表された（出典1）。要点はこうである—— <strong>12月16日から17日にかけて、権限のない行為者が Scylla Cloud のコントロールプレーンの一部へアクセスし、クラスタ運用のための資格情報を読み出し、一部のクラスタについては自分の IP アドレスからのネットワーク到達を開いた</strong>（出典1。訳・原文英語）。</p>
+<p>12月22日、独立調査にあたった <strong>NebuSec</strong> が報告を公表し、経路がはっきりした（出典2。訳・原文英語）。</p>
+<ol>
+<li><strong>インターネットから到達できる内部の「ビルド監視」サービス</strong>（Jenkins のビルド状況を見るための小さな内部サービス）の1エンドポイントに <strong>SSRF</strong> があった</li>
+<li>攻撃者はこれを使って、サービス自身に<strong>Jenkins サービスアカウントの管理者トークン</strong>を攻撃者のサーバへ送信させた</li>
+<li>そのトークンで <strong>Jenkins のスクリプトコンソール</strong>を使い、<strong>保管されていた資格情報を一括で復号</strong>した</li>
+<li>プライベート GitHub リポジトリを複製し、ラボ・サンドボックス・データ用アカウントを渡り歩き、<strong>12月16日20時47分 UTC に本番のアクセスキーで本番コントロールプレーンへ到達</strong>した。<strong>初期侵入から約17時間</strong></li>
+</ol>
+<p>NebuSec はこの入口を一言でまとめている—— <strong>「侵入口は、ビルド状況を見やすくするために書かれた小さなサービスだった」</strong>（出典2。訳・原文英語）〈重要〉。</p></section>
+<section id="s7"><h2>気づいたのは提供者ではなく顧客——クラウド事業者の記録に残る変更が端緒になった<span class="b slot">発覚の端緒</span></h2><p>顧客クラスタは<strong>承認済みのネットワークアドレスからしか接続を受け付けない</strong>。だから攻撃者は、データベースパスワードを手に入れただけでは接続できず、<strong>標的のクラスタごとにファイアウォール規則を追加</strong>して自分のサーバだけを通す経路を開く必要があった（出典2）。</p>
+<p>この変更が記録に残った。<strong>「12月18日、顧客のクラウドアカウントに予期しないセキュリティグループのエントリが現れ始め、当社は12月18日の約09時00分 UTC に事案を宣言した」</strong>（出典1。訳・原文英語）〈重要〉。</p>
+<p><strong>検知したのは ScyllaDB 自身の監視ではなく、顧客側である</strong>（本記録の指摘）。ScyllaDB は12月20日の更新で、<strong>「窃取したデータベースパスワードだけではクラスタは開かない。攻撃者はクラスタへのネットワーク経路も必要で、それはクラウド事業者が記録するファイアウォール変更によって作るしかなかった」</strong>と説明している（出典1。訳・原文英語）。<strong>多数派のクラスタでは経路は開かれておらず、規則だけが変更されてアクセスは無かった顧客もいた</strong>（出典1）。</p>
+<p>初期侵入（12月16日）から事案宣言（12月18日）までは<strong>2日</strong>である（本記録の算出）。</p></section>
+<section id="s8"><h2>21分で経路を閉じたのに、翌日「削除済み」の資格情報で戻られた<span class="b slot">組織の対応</span></h2><p>封じ込めの速さ自体は際立っている。<strong>「12月18日に封じ込めを開始してから21分以内に、ScyllaDB は攻撃者が本番 AWS アカウントに追加したセキュリティグループの規則をすべて削除した」</strong>（出典2。訳・原文英語）。同日中に本番キーを無効化し、Jenkins コントローラを隔離し、<strong>Jenkins から窃取された資格情報を削除</strong>している（出典2）。</p>
+<p>ところが<strong>12月19日（土）、攻撃者は戻ってきた</strong>（出典2・3）。理由は1行で書ける—— <strong>「第2波は、Jenkins からは削除されたが発行元では依然として有効だった資格情報を使った」</strong>（出典2。訳・原文英語）〈重要〉。The Hacker News の見出しはこの点を取っている—— <strong>「それらの資格情報を発行したサービスは、依然としてそれを受け付けていた」</strong>（出典3。訳・原文英語）。</p>
+<p>ScyllaDB は同日、該当する AWS ロールの<strong>信頼ポリシーをロック</strong>し、攻撃者が作成したキーを無効化、GitHub トークンを制限し、組織全体で GitHub Actions を一時停止した。<strong>攻撃者の最後の記録されたアクセスは12月19日18時52分 UTC</strong>（出典2）。</p>
+<p><strong>ここが本件の最大の学びである</strong>（本記録の評価）。保管庫（Jenkins）から資格情報を消すことと、<strong>発行元（AWS・GitHub・SSO・各種 SaaS）でその資格情報を失効させること</strong>は別の作業である。前者だけでは、攻撃者の手元にあるコピーは生き続ける。NebuSec の提言もそのまま同じことを言っている—— <strong>「各資格情報はその発行元で失効させよ。復旧したシステムを戻す前にローカルのトークンを失効させよ」</strong>（出典2。訳・原文英語）。</p></section>
+<section id="s9"><h2>データ侵害の通知は11顧客、ただし「何がどれだけ出たか」は公表されていない<span class="b slot">被害規模・影響範囲</span></h2><p>12月20日の更新に、数値はひとつだけ出てくる—— <strong>「2026年12月16日から18日にかけて、攻撃者は窃取した ScyllaDB の資格情報を使って当社クラウドアカウント内の秘密情報を読み出し、限られた数の顧客クラスタへのネットワーク到達を開いた。その一部のクラスタではデータを読み出した。該当する11顧客すべてにデータ侵害を通知した」</strong>（出典1。訳・原文英語）〈重要〉。</p>
+<p>読み出された資格情報・データの種別は、NebuSec の報告が出所のシステム別に一覧にしている（出典2）—— Jenkins の資格情報ストア、プライベートリポジトリのソースコード、顧客クラスタのデータベースパスワードと基盤の秘密情報（AWS Secrets Manager）、本番パラメータと監視用 CA 鍵、ラボの秘密情報、S3 上の Terraform 状態ファイル、コントロールプレーンのデータベースの内容、従業員の SSOリフレッシュトークン、CI パイプラインのトークン、そして<strong>一部の顧客クラスタの業務データ</strong>。</p>
+<p>一方で、<strong>持ち出された量・中身・対象クラスタ数は公表されていない</strong>（本記録の確認）〈未確定3〉。ScyllaDB は「少数のクラスタでは、ネットワークの指標からデータがクラスタの外へ出たことが分かる」とだけ述べ（出典1）、個人データの有無は「クラスタ次第」として顧客側の判断に委ねている。</p>
+<p><strong>影響は Scylla Cloud に限られる。ScyllaDB Enterprise やオープンソース版を自己運用している利用者は影響を受けない</strong>（出典1）〈重要〉。また「攻撃者はホストの制御を得ていない」「顧客データが変更・削除・暗号化された証拠は無い」とも述べている（出典1）。</p></section>
+<section id="s10"><h2>失敗したのは「消し方」であり、ログの残し方は再構成を可能にした<span class="b slot">再発防止</span></h2><p>NebuSec が防御側への教訓として挙げた4点のうち、3点目が前述の「発行元で失効させる」である。4点目は性格が違う—— <strong>「影響の問いに答えられるログを残せ。ScyllaDB のロギングこそがこの詳細な再構成を可能にしたものである。ScyllaDB はクラウド・GitHub・Kubernetes の監査記録、ID および SaaS の監査ログを数か月分、サービスによっては数年分、顧客クラスタの接続スナップショット、影響を受けたホストのフォレンジックコピーを、ためらいなく共有した」</strong>（出典2。訳・原文英語）〈重要〉。</p>
+<p><strong>「どこまでやられたか」を言えるかどうかは、事案の最中ではなく平時のログ設計で決まる</strong>（本記録の整理）。本件で ScyllaDB が「11顧客」と言い切れたのも、「多数派のクラスタでは経路が開かれていない」と言えたのも、クラウドとデータベースの記録が残っていたからである。</p>
+<p>ScyllaDB が事後に挙げた施策は次の4つである（出典2）—— <strong>①アカウントの TTL</strong>（AWS・GCP・Azure のサブアカウントを資格情報・EBS ボリューム・オブジェクトストレージ・仮想マシンごと半年ごとに入れ替える）、<strong>②イミュータブルなインフラ</strong>（各アカウントのデータベースサーバを2週間ごとに入れ替え、更新は新しいサーバを足して古いものを外す形で行う）、<strong>③2階層のコントロールプレーン</strong>（顧客ごとに最低1つ、リージョンごとに1つ、2階層の間はゼロトラスト）、<strong>④厳格な分離</strong>（複数の GitHub アカウント、チーム・プロジェクト・環境の間に固い境界）。</p>
+<p><strong>これらは「侵入されない」ための策ではなく、「侵入されたときに渡るものを減らす」ための策である</strong>（本記録の整理）。</p></section>
+<section id="s11"><h2>日本の読者が持ち帰るべきは「CI の周辺」と「失効の宛先」の2点<span class="b slot">評価・解釈</span></h2><p>本件は日本の組織が当事者ではない。それでも読む価値がある理由を2つに絞る（本記録の評価）。</p>
+<p><strong>第一に、入口が「CI の周辺にぶら下がっている小さな内部ツール」だったこと。</strong>ビルド監視サービスは、Jenkins のビルド状況を見やすくするために書かれた内部向けの小道具である（出典2）。棚卸しの対象にも、脆弱性管理の対象にも入りにくい。だがそれが<strong>インターネットから到達でき、Jenkins の管理者トークンを持っていた</strong>。そして Jenkins は、クラウドアカウント・ソースコード・サーバ・署名鍵にまたがる資格情報をまとめて抱えていた（出典2）。<strong>1本のトークンで全部開く作りになっていたことが、17時間という到達の速さを作った</strong>（本記録の整理）。なお、2026年12月には Redis の開発基盤でも「ソフトウェアのテスト結果を管理するサービス」が起点になっている（本記録の別記録 INC-2026-1700）。<strong>CI 本体ではなく、その周りにぶら下がるサービスが狙われている</strong>（本記録の指摘）。</p>
+<p><strong>第二に、封じ込めの手順に「発行元での失効」が入っていなかったこと。</strong> 21分でネットワーク経路を閉じられる組織でも、保管庫から資格情報を削除しただけでは終わらなかった（出典2・3）。<strong>自組織の封じ込め手順書に、「どの資格情報を、どの発行元で、誰が失効させるか」が書かれているかを確かめる価値がある</strong>（本記録の提案）。AWS の IAM、GitHub のトークン、SSO のリフレッシュトークン、SaaS の API キーは、それぞれ別の場所で別の手順で失効させる。<strong>この一覧が無い組織では、同じ再侵入が起こりうる</strong>（本記録の評価）。</p>
+<p>対応の透明性については、本記録は高く評価する—— <strong>調査会社の報告書を要約せずに公開し、IOC と確認すべき時間帯を顧客が使える形で出している</strong>（出典1・2）。一方で、<strong>初期侵入の説明が自社 FAQ と調査報告で食い違ったまま並んでいる</strong>点は読者が注意して読む必要がある〈齟齬1〉。</p></section>
+<div class="blk " id="s12"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>affected_system</th><td>**Scylla Cloud（ScyllaDB のマネージドデータベースサービス）の コントロールプレーンおよび一部の顧客クラスタ**（出典1）〈重要〉—— **侵害の経路上にあったのは、インターネットから到達できた内部の ビルド監視サービス、Jenkins コントローラ、 GitHub のプライベートリポジトリ、AWS Secrets Manager / Systems Manager、S3 上の Terraform 状態ファイル、 ラボ・サンドボックス・データ用のアカウント、 本番コントロールプレーンのデータベースである**（出典2）—— **ScyllaDB Enterprise・オープンソース版の自己運用環境は影響を受けない** （出典1）〈重要〉。<div class=fn>**「アクセスは ScyllaDB データベースソフトウェアの脆弱性によるものではない。 影響を受けたのは Scylla Cloud だけである」**（出典1。原文英語。 日本語訳は本記録）〈重要〉—— **NebuSec の報告は、露出した資格情報・データを 出所のシステム別に一覧（Table 1）で示している**（出典2）。</div></td></tr><tr><th>affected_system_confidence</th><td>確認済み</td></tr><tr><th>leaked_items</th><td><ul class=cl><li>**Jenkins の資格情報ストアに保管されていた資格情報一式**（出典2）</li><li>**プライベート GitHub リポジトリのソースコード**（出典2）</li><li>**顧客クラスタのデータベースパスワードおよび基盤の秘密情報 （AWS Secrets Manager）**（出典1・2）</li><li>**本番のパラメータおよび監視用 CA 鍵 （AWS Systems Manager / Secrets Manager）**（出典2）</li><li>**ラボ環境の秘密情報、S3 上の Terraform 状態ファイル （顧客インフラのオブジェクトを含む）**（出典2）</li><li>**本番コントロールプレーンのデータベースの内容 （クラウド資格情報の設定・クラスタの属性・ネットワークプロキシ設定）** （出典2）</li><li>**従業員の SSO リフレッシュトークン（ラボのデータベース）、 CI パイプラインのトークンとテスト用 ID、 攻撃者が作成したプラットフォームアクセストークン**（出典2）</li><li>**一部の顧客クラスタの業務データ（ScyllaDB の確認による）** （出典1・2）〈重要〉</li><li>**ログインプロバイダで使う鍵**（出典1）</li></ul><span class="b rsn">stated</span></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認済み　<b>時点:</b> 2026年12月21日14時15分 UTC（NebuSec の調査反映時点）　<b>詳細:</b> **窃取された資格情報は実際に使われている**〈重要〉—— **①本番アクセスキーでコントロールプレーンへ到達（12月16日20時47分 UTC）、 ②データベースパスワードとファイアウォール変更の組み合わせで 顧客クラスタへ到達し、一部でデータを読み出し、 ③12月18日の封じ込め後、12月19日に別の窃取資格情報で再侵入** （出典1・2）。 **一方で、CRM・サポート基盤・SSO プロバイダへのサインインは いずれも失敗し、12月16日夕刻には SSO プロバイダの リフレッシュトークン再利用検知が窃取トークンを失効させた**（出典2）。 **「攻撃者はホストの制御を得ていない」と ScyllaDB は述べている** （出典1）。</td></tr><tr><th>ログの有無</th><td>**ログは広範に残っていた**〈重要〉—— **NebuSec は「ScyllaDB のロギングこそが、この詳細な再構成を 可能にしたものである。ScyllaDB はクラウド・GitHub・Kubernetes の 監査記録、ID および SaaS の監査ログを数か月分、 サービスによっては数年分、顧客クラスタの接続スナップショット、 影響を受けたホストのフォレンジックコピーを、ためらいなく共有した」と 述べている**（出典2。原文英語。日本語訳は本記録）—— **BYOA の顧客については、顧客側の CloudTrail を取り寄せて 突き合わせている**（出典1・2）。</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **顧客は自分が作成したデータベースユーザーのパスワードをすべて変更し、 許可 IP 一覧から見覚えのないアドレスを削除し、 自分が作っていないデータベースユーザー・ロール・権限を削除する** （出典1）　<b>副作用:</b> **アプリケーション側の接続設定をすべて更新する必要があり、 更新の間は接続断が起きうる**（本記録の評価）—— **`scylla_*` のロールは ScyllaDB 側のもので交換済みだが、 `scylla_user` という名前のユーザーは 自分で作っていなければ削除せよ、という区別が要る**（出典1）。　<b>出典:</b> 1</div><div class=sub><b>数え方:</b> **BYOA の顧客は、全リージョンの CloudTrail で Scylla Cloud クロスアカウントロールの活動を 12月16日21時11分 UTC〜12月17日07時28分 UTC について確認する** （出典2。ScyllaDB は12月16日00時00分〜12月18日10時00分 UTC の 範囲を示している）　<b>副作用:</b> **確認範囲が2つの資料で異なり、顧客は広いほうに合わせる判断を 迫られる**（本記録の指摘）〈齟齬2〉—— **全リージョンの監査ログの取得・分析には作業コストがかかる。**　<b>出典:</b> 1、2</div><div class=sub><b>数え方:</b> **Scylla Cloud に設定したクラウド資格情報・委譲ロールを 予防的に交換し、12月16日以降の使われ方を自組織の監査ログで確認する** （出典2）　<b>副作用:</b> **委譲ロールの交換は、連携している自動化・バックアップ・監視の 設定変更を伴う**（本記録の評価）—— **NebuSec は External ID の変更は不要としている**（出典1）。　<b>出典:</b> 1、2</div><div class=sub><b>数え方:</b> **自組織のログを12月14日以降にさかのぼり、 報告書の IOC 表にある IP アドレスとの一致を探す**（出典2）　<b>副作用:</b> **「IP アドレスは再割り当てされるので、一致は文脈を見てから 遮断を判断せよ」と注意書きが添えられている**（出典2）—— **機械的な遮断は誤遮断を生みうる。**　<b>出典:</b> 2</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s13"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年12月16日</td><td class=nowrap><span class="b kind">発生</span></td><td>**攻撃者がインターネットから到達できる内部のビルド監視サービスの ゼロデイ（SSRF）を悪用し、Jenkins サービスアカウントの 管理者トークンを自分のサーバへ送信させる**（出典2）〈重要〉—— **そのトークンで Jenkins のスクリプトコンソールを使い、 保管されていた資格情報を一括で復号した**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月16日20時47分 UTC</td><td class=nowrap><span class="b kind">当局・上位機関への報告（組織 → 当局の向き）</span></td><td>**攻撃者が本番のアクセスキーを使って Scylla Cloud の 本番コントロールプレーンへ到達**し、 顧客クラスタのデータベースパスワードを読み出す（出典2）〈重要〉—— **初期侵入からここまで約17時間**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月16日夕刻（UTC）</td><td class=nowrap><span class="b kind">検知</span></td><td>**SSO プロバイダのリフレッシュトークン再利用検知が、 窃取された従業員トークンを失効させる**（出典2）〈重要〉—— **CRM・カスタマーサポート基盤・SSO プロバイダへの サインイン試行はいずれも失敗した**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月17日〜18日</td><td class=nowrap><span class="b kind">露出の開始</span></td><td>**攻撃者が顧客クラスタに到達するためのファイアウォール規則 （自分のサーバだけを許可する規則）を追加**し、 顧客所有の AWS アカウントでもセッションを開く（出典2）—— **ScyllaDB の確認では、一部のクラスタで 持ち出しに相当する読み出しが見つかっている**（出典1・2）。</td></tr><tr><td class="sm nowrap tw">2026年12月18日約09時00分 UTC</td><td class=nowrap><span class="b kind">検知</span></td><td>**顧客のクラウドアカウントに現れた予期しないセキュリティグループの エントリをきっかけに、ScyllaDB が事案を宣言**（出典1）〈重要〉—— **全 Scylla Cloud 顧客にメールで通知し、 同日 NebuSec を起用した**（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年12月18日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**封じ込めの第1波。開始から21分以内に、攻撃者が本番 AWS アカウントに 追加したセキュリティグループ規則をすべて削除**し、 本番キーを無効化、Jenkins から窃取された資格情報を削除した （出典2）〈重要〉—— **Jenkins コントローラの隔離、攻撃者アドレスの遮断も実施**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月19日（土）</td><td class=nowrap><span class="b kind">発生</span></td><td>**攻撃者が別の窃取資格情報で再侵入**（出典2・3）〈重要〉—— **Jenkins からは削除済みだったが発行元では有効なままだったため** （出典2）。 **ScyllaDB は該当する AWS ロールの信頼ポリシーをロックし、 攻撃者が作成したキーを無効化、GitHub トークンを制限し、 組織全体で GitHub Actions を一時停止した。 攻撃者の最後の記録されたアクセスは18時52分 UTC**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月19日17時37分 UTC</td><td class=nowrap><span class="b kind">公表</span></td><td>**CEO Dor Laor 名義の書簡を公表**（出典1）〈重要〉—— **「状況は2026年12月19日17時37分 UTC 時点の事実であり、 日次で更新する」と明記している**（出典1。原文英語）。</td></tr><tr><td class="sm nowrap tw">2026年12月20日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**露出していた資源をインターネットから切り離し、 関連する資格情報を置き換える**（出典1・2）—— **ビルド監視のホストを隔離し、修正版を内部ネットワーク限定で再配置 （資格情報は managed secret storage から読む形に変更）。 攻撃者が改ざんしたテストブランチを元に戻した**（出典2）。 **同日の更新で「該当する11顧客すべてにデータ侵害を通知した」と 公表**（出典1）〈重要〉。</td></tr><tr><td class="sm nowrap tw">2026年12月21日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**NebuSec が、攻撃者の作ったバックドア IAM ユーザーの無害化 （唯一のアクセスキーが無効・全面拒否ポリシーの付与）を確認**（出典2）—— **ビルド監視ホストがインターネットから到達できないことも確認した** （出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月22日</td><td class=nowrap><span class="b kind">調査報告書の公表</span></td><td>**NebuSec が調査報告を公表し、ScyllaDB が自社ページから案内** （出典1・2）〈重要〉—— **報告は2026年12月21日14時15分 UTC 時点の調査状況を反映する**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月23日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**The Hacker News が「ScyllaDB がすでに Jenkins から削除していた 窃取資格情報で攻撃者が再侵入した」と報じる**（出典3）—— **「それらの資格情報を発行したサービスは、依然としてそれを 受け付けていた」**（出典3。原文英語。日本語訳は本記録）。</td></tr></tbody></table></div></div>
+<div id="s14"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>3</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>初期侵入がゼロデイか窃取資格情報か</span><div class=sm>**NebuSec は「攻撃者はインターネットから到達できる内部の ビルド監視サービスのゼロデイ脆弱性を悪用して最初の足場を得た」とし、 SSRF により Jenkins 管理者トークンが攻撃者のサーバへ送信されたと 説明している**（出典2。訳・原文英語）〈重要〉—— **ScyllaDB の FAQ は「How did the attacker get in?」に対し 「窃取された資格情報、すなわち使われていなかった古いアクセスキー1本と、 当社のビルドシステムに属するもので、内部の開発・テスト環境に入った」と 答えている**（出典1。訳・原文英語）。 **ScyllaDB 自身も書簡で「初期侵入点の確定を含め、 外部のセキュリティ会社との調査を完了させる」と述べており、 書簡の時点では確定していない**（出典1）。 **本記録は両者を併記し、どちらか一方を事実として採らない** （本記録の方針）〈未確定2〉。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>BYOA 顧客が確認すべき監査ログの時間帯が資料で異なる</span><div class=sm>**NebuSec は「2026年12月16日21時11分 UTC から12月17日07時28分 UTC」を クロスアカウントロールの活動確認の窓として示している**（出典2）—— **ScyllaDB の書簡および FAQ は「12月16日00時00分から 12月18日10時00分 UTC」を示している**（出典1）〈重要〉。 **また、IOC 突合の起点も「12月14日以降」（出典2）と 「12月16日以降」（出典2 の別箇所・顧客向け推奨）で食い違う。** **本記録は、顧客が確認するなら広いほう （12月14日以降・12月16日00時00分〜12月18日10時00分 UTC）に 合わせるのが安全だと評価する**（本記録の評価）。</div></li><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>攻撃者に結びつけられた SSO パスワードスプレーの扱い</span><div class=sm>**NebuSec は7つの IP アドレスからの834回の SSO パスワードスプレー （すべて失敗）について、「タイミングと標的から攻撃者と結びつけたが、 共有インフラは無い」と留保を付けている**（出典2。訳・原文英語） 〈重要〉—— **別に 35.150.207[.]230 からの顧客認証サービスへの試行についても 「攻撃者と同じ要求パターン」という根拠にとどまる**（出典2）。 **本記録はこれらを攻撃者の活動として断定しない**（本記録の方針）。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s15"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>ビルド監視サービスの SSRF から顧客クラスタのデータ読み出しまで</div><div class=svgwrap><svg viewBox="0 0 2222 174" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,87.0 C193.0,87.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C397.0,87.0 397.0,87.0 424,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,87.0 C601.0,87.0 601.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C805.0,87.0 805.0,55.0 832,55.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C805.0,87.0 805.0,126.0 832,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,126.0 C1009.0,126.0 1009.0,87.0 1036,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,87.0 C1213.0,87.0 1213.0,87.0 1240,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,87.0 C1417.0,87.0 1417.0,87.0 1444,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1594,87.0 C1621.0,87.0 1621.0,48.0 1648,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,87.0 C1417.0,87.0 1417.0,126.0 1648,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1594,87.0 C1723.0,87.0 1723.0,48.0 1852,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M2002,48.0 C1927.0,48.0 1927.0,126.0 1852,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M2002,126.0 C2029.0,126.0 2029.0,55.0 2056,55.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M2002,126.0 C2029.0,126.0 2029.0,126.0 2056,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,87.0 C601.0,87.0 601.0,87.0 1036,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="62.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（正体・動機は公表</text><text x="91.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">されていない）</text><rect x="220" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ビルド監視サービス（イン</text><text x="295.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ターネット到達可・SSR</text><text x="295.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">F のゼロデイ）</text><rect x="424" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="499.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Jenkins（サービス</text><text x="499.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">アカウントの管理者トーク</text><text x="499.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ンを保持）</text><rect x="628" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Jenkins の資格情</text><text x="703.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">報ストア（スクリプトコン</text><text x="703.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ソールで一括復号）</text><rect x="832" y="23.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="907.0" y="45.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">プライベート GitHu</text><text x="907.0" y="59.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">b リポジトリ（ソースコ</text><text x="907.0" y="73.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ードを複製）</text><rect x="832" y="101.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="907.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ラボ・サンドボックス・デ</text><text x="907.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ータ用アカウント</text><rect x="1036" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1111.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Scylla Cloud</text><text x="1111.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> 本番コントロールプレー</text><text x="1111.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ン（12/16 20:…</text><rect x="1240" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">顧客クラスタのDBパスワ</text><text x="1315.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ード・本番設定・ログイン</text><text x="1315.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">基盤の鍵</text><rect x="1444" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1519.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">顧客クラスタのファイアウ</text><text x="1519.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ォール規則（攻撃者のサー</text><text x="1519.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">バだけを許可）</text><rect x="1648" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1723.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">顧客クラスタ（一部でテー</text><text x="1723.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ブルのダンプ・検索に相当</text><text x="1723.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">する読み出し）</text><rect x="1648" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1723.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">顧客所有の AWS アカ</text><text x="1723.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ウント（クロスアカウント</text><text x="1723.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ロールでセッション）</text><rect x="1852" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1927.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">顧客（予期しないセキュリ</text><text x="1927.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ティグループのエントリに</text><text x="1927.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">気づく）</text><rect x="1852" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1927.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ScyllaDB（12/</text><text x="1927.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">18 09:00 UTC</text><text x="1927.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> 事案宣言・21分で経…</text><rect x="2056" y="23.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="2131.0" y="45.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">NebuSec（12/1</text><text x="2131.0" y="59.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">8 起用・12/22 調</text><text x="2131.0" y="73.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">査報告を公表）</text><rect x="2056" y="101.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="2131.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">FBI・イスラエル国家サ</text><text x="2131.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">イバー総局（通報先）</text></svg></div><div class=fn>ScyllaDB の書簡と更新（出典1）および NebuSec の調査報告（出典2）の 記述から構成した経路。実線は両資料に記述のある経路、 破線は説明が食い違う部分（初期侵入の性格）と、 検知・通報の流れを示す。 顧客クラスタへの到達には「データベースパスワード」と 「ファイアウォール規則の追加」の2つが必要で、 後者がクラウド事業者の記録に残ったことが発覚の端緒になった。</div></div></div>
+<div class="blk " id="s16"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**インターネットから到達できる内部ツールへの探索と、 当該サービスから攻撃者サーバへの外向き通信はいずれも 記録に残りうる事象だが、検知には至っていない** （本記録の評価。出典2 の時系列から読み取れる）—— **実際、12月16日から20日にかけて Jenkins への探索が 記録されている（724回の SSO 失敗と併記）**（出典2）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**すべてのエンドポイントで認証を要求する（出典2 の提言）**</div><div class=ctl><span class="b eff">侵入を防げた</span>**外向きリクエストの宛先を許可一覧に限る。 呼び出し側から渡された URL に資格情報を付けない （出典2 の提言）**</div><div class=ctl><span class="b eff">侵入を防げた</span>**管理用ポートをインターネットに出さない（出典2 の提言）**</div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">公表されていない</span><div class=sm>**スクリプトコンソールの実行は Jenkins 側に記録が残る操作だが、 検知の可否は公表されていない**（本記録の確認）—— **管理者トークンによる正当な操作と区別しにくい** （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**連携用アカウントを管理者ロールに置かない（出典2 の提言）**</div><div class=ctl><span class="b eff">影響を限定できた</span>**資格情報を中央の秘密情報管理に移し、用途ごとに分ける （出典2 の提言）**</div></td></tr><tr><td class=nowrap><span class="b stage">横展開</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**環境をまたぐアクセスは監査ログに残っており、 事後の再構成はできている**（出典2）〈重要〉—— **しかし進行中に検知する仕組みは働かなかった** （本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**チーム・プロジェクト・環境の境界を厳格に分ける （ScyllaDB が事後に挙げた施策。出典2）**</div><div class=ctl><span class="b eff">影響を限定できた</span>**クラウドアカウントを定期的に入れ替える（Account TTL。 ScyllaDB が事後に挙げた施策。出典2）**</div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">検知した</span><div class=sm>**まさにこの変更が検知の端緒になった**〈重要〉—— **「12月18日、顧客のクラウドアカウントに予期しない セキュリティグループのエントリが現れ始め、事案を宣言した」 （出典1。訳・原文英語）。検知したのは提供者ではなく顧客側である** （本記録の指摘）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>**顧客側でファイアウォール規則・セキュリティグループ・ 許可一覧の変更を監視する（出典1・2 の推奨事項に対応）**</div><div class=ctl><span class="b eff">検知できた</span>**データベースの利用アカウントに対する監査を有効にする （出典2 の提言）**</div></td></tr><tr><td class=nowrap><span class="b stage">永続化</span></td><td><span class="b do">検知した</span><div class=sm>**再侵入そのものは記録され、同日中に2回目の封じ込めが行われた** （出典2）—— **ただし「資格情報を発行元で失効させる」工程が 1回目の封じ込めに含まれていれば、再侵入は成立しなかった** （本記録の評価）〈重要〉。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**資格情報は発行元で失効させる。ローカルの保管庫から 消すだけにしない（出典2 の提言）**</div><div class=ctl><span class="b eff">侵入を防げた</span>**復旧したシステムを戻す前にローカルのトークンを失効させる。 証拠ディスクは読み取り専用でマウントする（出典2 の提言）**</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s17"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**事案宣言と同じ12月18日に、独立したインシデント対応会社 NebuSec を 起用した**（出典1・2）〈重要〉—— **12月22日にはその報告書を自社ページから公開した**（出典1）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**調査会社の報告を要約でなく原文で公開した点を、 本記録は高く評価する**（本記録の評価）〈重要〉—— **顧客は確認すべき時間帯・IP・手順を一次資料として参照できる。 日本の事案公表でここまで出す例は多くない。**</td></tr><tr><td>**ScyllaDB は影響の有無にかかわらず、 データベース管理者・利用者の資格情報、データベースホストの SSH 鍵、 監視ホストの鍵をすべて交換し、 ファイアウォール設定を変更されたクラスタでは データベースノードの仮想マシンそのものを入れ替えた** （出典1・2）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**「消したつもり」を避ける方向に振った判断であり、 再侵入の教訓と整合する**（本記録の評価）—— **ただしこの徹底は12月19日の再侵入のあとに強まっており、 1回目の封じ込めの時点では Jenkins からの削除にとどまっていた** （出典2。本記録の指摘）〈重要〉。</td></tr><tr><td>**Scylla Cloud のコンソールと公開 API を予防的に停止した （データベースクラスタは稼働を継続）**（出典1）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録は、停止範囲をコントロールプレーンに絞った判断を 妥当と評価する**（本記録の評価）—— **ただし停止期間・再開予定は書簡の時点で示されておらず、 顧客側の計画は立てにくい**（本記録の指摘）。</td></tr></tbody></table></div></div>
+<div id="s18"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**封じ込め手順に「発行元での失効」を明記する。 保管庫から消すのは失効ではない**</div><div class=lw>**12月18日の封じ込めで Jenkins から資格情報を削除したのに、 翌19日に同じ資格情報で再侵入された。 「発行元では依然として有効だった」ためである** （出典2・3）〈重要〉—— **速さ（21分）ではなく、手順の網羅性で負けた事例である。**</div><div class=la><b>取るべき行動</b> **資格情報の種別ごとに「発行元」と「失効の手順」「実施責任者」を 一覧にし、インシデント対応手順書に綴じる。 机上演習で「AWS キー・GitHub トークン・SSO リフレッシュトークン・ SaaS の API キー」を実際に失効させる手順まで通す。**</div></li><li><div class=lp>**「検知したのは顧客だった」を自組織でも想定する**</div><div class=lw>**事案の端緒は、顧客のクラウドアカウントに現れた 予期しないセキュリティグループのエントリだった** （出典1）〈重要〉—— **提供者側の監視では気づけず、 顧客の環境に残った痕跡が最初の兆候になった。**</div><div class=la><b>取るべき行動</b> **自社が提供者側なら、顧客環境での自社ロールの活動を 自社でも監視できるかを確認する。 利用者側なら、SaaS・クラウド事業者のロールによる 自社アカウント内の変更（セキュリティグループ・IAM）を 監視対象に入れる。**</div></li><li><div class=lp>**「どこまでやられたか」を言えるかは平時のログ設計で決まる**</div><div class=lw>**ScyllaDB が「11顧客」と範囲を言い切れ、 「多数派のクラスタでは経路は開かれていない」と言えたのは、 クラウド・GitHub・Kubernetes・ID・SaaS の監査ログを 数か月〜数年分残していたからである**（出典2）〈重要〉—— **ログが無ければ「否定できない」としか言えず、 通知の範囲は最大に膨らむ。**</div><div class=la><b>取るべき行動</b> **クラウド・ID・Kubernetes の監査ログの保存期間を見直し、 データベースの利用アカウントに対する監査、 ネットワークフローログ、オブジェクトストレージのデータイベントを 有効にする。ベンダーのログは対応の初日に書き出す。**</div></li><li><div class=lp>**公表の仕方は「日次更新＋調査報告書の原文公開」という形が取れる**</div><div class=lw>**ScyllaDB は検知の翌日に CEO 名義の書簡を出し、 「日次で更新する」と宣言して実際に更新を重ね、 12月22日には調査会社の報告書を自社ページから公開した** （出典1・2）—— **顧客は確認すべき時間帯・IP・手順を一次資料として得られた。**</div><div class=la><b>取るべき行動</b> **自組織の公表方針に「更新の頻度を明示する」「調査報告を 要約でなく出せるか検討する」を入れる。 FAQ 形式は、顧客からの問い合わせを減らす実務的な効果がある。**</div></li></ul></div></div>
+<div id="s19"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**CI の周辺にぶら下がる自作の小道具を棚卸しする**</div><div class=lw>**侵入口は「Jenkins のビルド状況を見るための小さな内部サービス」で、 インターネットから到達でき、Jenkins 管理者トークンを持っていた** （出典2）〈重要〉—— **本体（Jenkins）ではなく、その周りの補助ツールが入口になった。**</div><div class=la><b>取るべき行動</b> **ビルド・デプロイ・監視まわりの自作ツールを一覧にし、 ①インターネットから到達できるか、②どの資格情報を持つか、 ③認証があるかの3点を確認する。 到達できるものは内部ネットワーク限定に戻す。**</div></li><li><div class=lp>**SSRF 対策は「外向きの宛先を許可一覧に限る」まで含める**</div><div class=lw>**1エンドポイントの SSRF により、サービス自身が Jenkins 管理者トークンを攻撃者のサーバへ送信した**（出典2）—— **入力検証だけでなく、外向き通信の制御が効く類の脆弱性である。**</div><div class=la><b>取るべき行動</b> **内部サービスの外向きリクエスト先を許可一覧に限る。 呼び出し側から渡された URL に資格情報を付けない。 すべてのエンドポイントに認証を要求する（出典2 の提言）。**</div></li><li><div class=lp>**CI が抱える資格情報の範囲を「1本で何が開くか」で点検する**</div><div class=lw>**「1本の Jenkins 管理者トークンが、クラウドアカウント・ ソースコード・サーバ・署名鍵にまたがる資格情報を露出させた」** （出典2。訳・原文英語）〈重要〉—— **スクリプトコンソールからの一括復号が可能な作りだった。**</div><div class=la><b>取るべき行動</b> **CI の資格情報を中央の秘密情報管理へ移し、用途ごとに分ける。 連携用アカウントを管理者ロールから外す。 スクリプトコンソール等の特権機能の利用を制限・記録する。**</div></li><li><div class=lp>**データベースへの到達が「ネットワーク許可＋パスワード」の 2条件になっていると、攻撃者の足跡が残る**</div><div class=lw>**クラスタは承認済みアドレスからしか接続を受け付けないため、 攻撃者はクラスタごとにファイアウォール規則を追加する必要があり、 その変更がクラウド事業者の記録に残って発覚につながった** （出典1・2）〈重要〉。</div><div class=la><b>取るべき行動</b> **データベースの接続元制限を維持し、 セキュリティグループ・許可 IP 一覧の変更を監視・警報する。 「パスワードさえあれば繋がる」構成にしない。**</div></li><li><div class=lp>**復旧時は「証拠の保全」と「トークンの失効」を同時に設計する**</div><div class=lw>**NebuSec は「復旧したシステムを戻す前にローカルのトークンを 失効させよ、証拠ディスクは読み取り専用でマウントせよ」と 提言している**（出典2。訳・原文英語）—— **ビルド監視ホストは隔離され、修正版は内部ネットワーク限定で 再配置され、資格情報は managed secret storage から読む形に 変わった**（出典2）。</div><div class=la><b>取るべき行動</b> **侵害ホストを戻す手順に「保持しているトークンの失効」と 「証拠ディスクの読み取り専用マウント」を加える。 再配置時に資格情報の持ち方（環境変数 → 秘密情報管理）も見直す。**</div></li></ul></div></div>
+<div class="blk " id="s20"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **CI／ビルド基盤の周辺に、自作の内部ツール （ダッシュボード・状況表示・通知連携など）がインターネットから 到達できる形で置かれていないか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **CI の管理者トークン1本で、クラウド・ソースコード・サーバ・ 署名鍵にまたがる資格情報が開く作りになっていないか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **インシデント対応手順書に「資格情報を発行元で失効させる」工程と、 その宛先一覧があるか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> **クラウドの監査ログ・ID の監査ログ・データベースの利用監査を 十分な期間保存しているか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **マネージドデータベース・SaaS に対して、 自組織のクラウドアカウントへのクロスアカウントロールや 委譲資格情報を渡していないか**</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> **事案時の公表の頻度・範囲（調査報告書を出すか）を あらかじめ決めてあるか**</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s21"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月19日17時37分 UTC（書簡）／12月20日・21日・22日に更新 ScyllaDB（共同創業者兼 CEO Dor Laor）</span> <a href="https://www.scylladb.com/2026/12/19/scylla-cloud-security-incident/" target="_blank" rel="noreferrer noopener nofollow">Scylla Cloud Security Incident（書簡・FAQ・日次更新）</a> <span class="b kind">書簡</span><span class=sm>（**本件の一次公表。本記録が全文を取得して確認・保存した** （output/incidents_work/primary/20261223/INC-2026-1850__1.txt） 〈重要〉—— **構成は「12月22日・21日・20日の更新 → 12月19日の CEO 書簡 → ScyllaDB Public FAQ」の順。原文英語。日本語訳はすべて本記録による。** **確認できた主な記載**—— ①「2026年12月16日に始まり12月17日も続いて、権限のない行為者が Scylla Cloud のコントロールプレーンの一部へアクセスした」。 ②「12月18日、顧客のクラウドアカウントに予期しないセキュリティグループの エントリが現れ始め、12月18日の約09時00分 UTC に事案を宣言した」。 ③「この事案は当社の環境内で起きたものであり、全面的に責任を負う」。 ④「アクセスは ScyllaDB データベースソフトウェアの脆弱性によるものではない。 影響を受けたのは Scylla Cloud だけである」。 ⑤12月20日の更新「2026年12月16日から18日にかけて…該当する11顧客すべてに データ侵害を通知した」。 ⑥「少数のクラスタでは、ネットワークの指標からデータがクラスタの外へ 出たことが分かる」。 ⑦「本件は FBI、イスラエル国家サイバー総局、および攻撃の発信元となった ホスティング事業者に報告した」。 ⑧FAQ「Who is responsible? — We don&#x27;t know.」。 ⑨FAQ「攻撃者は窃取された資格情報（使われていなかった古いアクセスキー1本と、 当社のビルドシステムに属するもの）で内部の開発・テスト環境に入った」 〈齟齬1〉。 ⑩顧客向け手順（自分が作ったDBユーザーのパスワード変更、許可 IP 一覧の 見直し、自分が作っていないユーザー・ロール・権限の削除、 BYOA は12月16日00時00分〜12月18日10時00分 UTC の ScyllaCloud ロールの活動確認）。 ⑪「Scylla Cloud のコンソールと公開 API をオフラインにした。 データベースクラスタは稼働を続けている」。 ⑫「構造化したポストモーテムを公表する。日付は約束できる段階で定める」。 **持ち出されたデータの量・中身、攻撃者の帰属、 補償の方針についての記載は無い**（本記録の確認） 〈未確定1・3・5〉。）</span></li></ol></div><div class=rg><div class=rgt>捜査機関</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月22日（記載は2026年12月21日14時15分 UTC 時点の調査状況） NebuSec</span> <a href="https://nebusec.ai/research/scylladb-security-incident/" target="_blank" rel="noreferrer noopener nofollow">Investigating the ScyllaDB Cloud Security Incident: CI Credential Theft and Control-Plane Access</a> <span class="b kind">調査報告書</span><span class=sm>（**ScyllaDB が起用した独立したインシデント対応会社による調査報告。 本記録が全文を取得して確認・保存した** （output/incidents_work/primary/20261223/INC-2026-1850__2.txt） 〈重要〉—— **原文英語。日本語訳はすべて本記録による。確認できた主な記載**—— ①「攻撃者はインターネットから到達できる内部のビルド監視サービスの ゼロデイ脆弱性を悪用して最初の足場を得た」。 ②「ビルド監視の1つのエンドポイントに SSRF があり、 攻撃者はサービス自身に Jenkins 管理者トークンを 攻撃者が制御するサーバへ送信させた。そのトークンで スクリプトコンソールを使い保管資格情報を一括で復号した」。 ③「本番環境に到達するまで約17時間」「12月16日20時47分 UTC に 本番アクセスキーで本番コントロールプレーンへ到達」。 ④「封じ込め開始から21分以内に、攻撃者が追加したセキュリティグループ規則を すべて削除した」。 ⑤「12月19日、攻撃者は別の窃取資格情報で戻ってきた。 最後の記録されたアクセスは18時52分 UTC」。 ⑥露出した資格情報・データの一覧（Table 1）——Jenkins の資格情報ストア、 プライベートリポジトリのソースコード、顧客クラスタのDBパスワードと 基盤の秘密情報、本番パラメータと監視用 CA 鍵、ラボの秘密情報、 S3 の Terraform 状態ファイル、コントロールプレーンDBの内容、 従業員の SSO リフレッシュトークン、CI パイプラインのトークン、 攻撃者が作成したアクセストークン、一部顧客クラスタの業務データ。 ⑦「12月16日夕刻、SSO プロバイダのリフレッシュトークン再利用検知が 窃取された従業員トークンを失効させた」。 ⑧防御側への4つの提言（内部ツールの保護／CI の到達範囲の制限／ 発行元での失効と信頼できる基準からの再構築／影響を答えられるログ）。 ⑨IOC 表（43.250.54[.]169 ほか）と ATT&amp;CK の対応表。 ⑩ScyllaDB が報告した事後施策4点（アカウント TTL・イミュータブルな インフラ・2階層コントロールプレーン・厳格な分離）。 **当局への通報に関する記載は無い**（本記録の確認）。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月23日10時00分 UTC The Hacker News</span> <a href="https://thehackernews.com/2026/12/scylla-attacker-got-back-in-using.html" target="_blank" rel="noreferrer noopener nofollow">Scylla Attacker Got Back In Using Stolen Credentials ScyllaDB Had Already Deleted From Jenkins</a> <span class="b kind">記事</span><span class=sm>（**本記録の起点となった報道（output/articles/20261223/ 0331_the-hacker-news_scylla-attacker-got-back-in-using-stolen-credentia.md）** 〈重要〉—— **本文は「先週 Scylla Cloud に侵入した攻撃者が土曜に戻ってきた。 ScyllaDB がすでに Jenkins から削除していた窃取資格情報を使って。 それらの資格情報を発行したサービスは、依然としてそれを受け付けていた」 とする**（訳・原文英語）。 **取得した本文は冒頭部分のみ（本記録の確認）で、 事実関係は出典1・2 の原文で裏を取った。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s22"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月24日</span> <span class="b rev">新規作成</span> The Hacker News の報道（2026年12月23日・出典3）を起点に作成した。 一次公表である ScyllaDB の書簡・FAQ・日次更新（出典1）と、 調査会社 NebuSec の報告（出典2）の双方を全文取得し、 原文を保存した（output/incidents_work/primary/20261223/ INC-2026-1850__1.txt および __2.txt）。 **初期侵入の説明が ScyllaDB の FAQ（窃取資格情報）と NebuSec の報告（ビルド監視サービスのゼロデイ・SSRF）で異なるため、 どちらも事実として採らず齟齬として記録した。** **BYOA 顧客が確認すべき監査ログの時間帯が2資料で異なる点も 齟齬として残した。** 11顧客への通知、約17時間での本番到達、21分でのセキュリティグループ規則の 削除、12月19日18時52分 UTC の最後のアクセスはいずれも原文で確認した。 日本の利用者の有無は公表されていないため未確定として残した。</li></ul></div></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-24 09:13 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
