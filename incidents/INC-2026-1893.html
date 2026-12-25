@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Debian の anacron にバックドア混入 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1893</span>Debian の anacron にバックドア混入</h1>
+<header class="site-header">
+  <p class="subtitle">**Google Security は2026年12月23日（現地時間23:59 PST）、Debian パッケージの監査の過程で anacron にバックドアを発見したと oss-security メーリングリストで公表した**（出典1）〈重要〉。 **対象は Debian の anacron 2.3-46 から 2.3-53、および Ubuntu 26.10 に入っていた 2.3-50ubuntu1**（出典1・2）。 **バックドアは2025年12月に、Debian バグ 1120956 を修正するコミット 2ae4c00 で持ち込まれた——そしてそのバグを報告したのは、 同じコミットの作者だった**（出典1）。 **コミットが足したのは「anacron のファイルのハッシュを検査する機能」で、 その新しいコードの中にバックドアが隠されていた**（出典1）。 **/tmp/anacron-XXXXXXX という名前でちょうど4KB のファイルが置かれていると、 エラーメッセージ文字列に埋め込まれたハッシュが読み出され、 ファイルの内容が特定の SHA-256 に一致する場合に root でそのまま実行される。 実行されるジョブはログ出力から隠される**（出典1）。 **Debian の安定版（bookworm・trixie）は影響を受けず、修正は 2.3-53.1 で入った**（出典2）。</p>
+  <div><span class="b type">脆弱性</span><span class="b type2">委託先・再委託先起因で委託元多数に波及</span><span class="b st">続報が続いている</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">内部者による意図的行為</span><span class="b cause">ガバナンス・組織文化（ガイドライン理解不足・丸投げ等）</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月23日（米太平洋時間23:59／日本時間12月24日16:59）</span>
+  <span>最終更新: 2026年12月25日</span>
+</div>
+
+<div class="lead"><p><strong>Google Security は2026年12月23日、Debian パッケージの監査の過程で発見した anacron のバックドアを oss-security メーリングリストで公表した。</strong> <strong>対象は Debian の anacron 2.3-46 から 2.3-53 と、Ubuntu 26.10 に入っていた 2.3-50ubuntu1。混入は2025年12月で、発見まで約1年が経過している。</strong> <strong>注目すべきは混入の経路である——バックドアは「anacron のファイルのハッシュを 検査する機能」を足すコミットの中に隠されており、そのコミットは Debian のバグ 1120956 を修正するものだった。そしてそのバグを報告したのは、 同じコミットの作者である。「セキュリティを強化する修正」という体裁が、 監査の目を素通りする最良の隠れ場所になっていた。</strong> <strong>本記録は、本件を「検証の仕掛けそのものが攻撃面になる」事例として整理する。</strong></p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（6件）">公表・報道からわかったこと（6件）</a></li><li><a href="#s12" title="事案の詳細">事案の詳細</a></li><li><a href="#s13" title="経過">経過</a></li><li><a href="#s14" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s15" title="波及の構造">波及の構造</a></li><li><a href="#s16" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s17" title="対応の評価">対応の評価</a></li><li><a href="#s18" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s19" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s20" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s21" title="出典">出典</a></li><li><a href="#s22" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s23" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>バックドアが実際に悪用されたかどうか</span><span class="b rsn">公表されていない</span><div class=sm>**Google Security の投稿にも、Debian のトラッカーにも、 悪用の有無に関する記述はない**（出典1・2。本記録の確認）〈重要〉—— **バックドアが起動したジョブは、ログ出力の際に意図的に隠される作りになっている （main.c の fake_jobs と explain_intentions のループ条件が そのジョブで止まるよう書き換えられている）**（出典1）。 **したがって「ログに無い」ことは「使われていない」ことを意味しない** （本記録の評価）。</div></li><li><span class=ui>ペイロードそのものの中身</span><span class="b rsn">調査したが確定せず</span><div class=sm>**Google Security は「特定のペイロードは不明だが、 おそらく追加のコードを実行するステージャである」と述べている**（出典1。原文英語）〈重要〉—— **バックドアが実行するのは SHA-256 が d7f2db3b224f3a5fe4365534d3c64bbf893f5329beabd698d3c65fb93964d01d に 一致する4KB のファイルだけであり、その内容を知るのは バックドアの作者だけである可能性が高い**（出典1・2）。</div></li><li><span class=ui>コミットを行った人物・組織の帰属</span><span class="b rsn">公表されていない</span><div class=sm>**Google Security の投稿はコミットのハッシュと「バグの報告者が コミットの作者と同一である」ことまでを示し、氏名や帰属には触れていない** （出典1。本記録の確認）。 **oss-security のスレッドには個人名への言及があるが、 Debian 側の確認を伴わない推測の段階である**（出典3）〈重要〉—— **本記録は氏名を記載しない**（本記録の判断）。</div></li><li><span class=ui>Canonical（Ubuntu）の見解と修正の有無</span><span class="b rsn">探索したが未発見</span><div class=sm>**本記録の作成者は ubuntu.com/security/CVE-2026-159651 を確認したが 404 を返した**（2026年12月25日時点）〈重要〉—— **CVE には Ubuntu 26.10 の 2.3-50ubuntu1 が影響を受けると明記されているが、 Canonical 側の公表・USN の発行は確認できていない**（本記録の確認）。</div></li><li><span class=ui>2ae4c00 以外に同じ作者が持ち込んだ変更の有無</span><span class="b rsn">公表されていない</span><div class=sm>**公表されているのは anacron の1コミットのみで、 同一の作者が他のパッケージや他のコミットで何を行ったかに関する 調査結果は示されていない**（出典1・2・3。本記録の確認）〈重要〉—— **「1つ見つかった」ことは「1つしかない」ことを意味しない**（本記録の評価）。</div></li><li><span class=ui>Debian バグ 1120956 の内容（報告の原文）</span><span class="b rsn">検証できない</span><div class=sm>**本記録の作成者は bugs.debian.org の当該ページへ到達を試みたが、 自動アクセス防止の検査により本文を取得できなかった**（2026年12月25日時点。 本記録の確認）—— **Google Security の投稿が述べる「コミットの作者が報告したバグ」という 関係は、投稿の記述に依拠している**（出典1）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Google Security（Charlie Schaezlein 氏ほか）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Debian プロジェクト（anacron パッケージ／security@debian.org）</span><span class="b role">悪用された資産の保有者</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Canonical（Ubuntu 26.10 &quot;Stonking&quot;）</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>コミット 2ae4c00 の作者</span><span class="b role">推定加害者</span><span class="b lc">関係未公表</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>影響を受ける Debian パッケージのバージョン数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>8<span class=fu>バージョン</span></div><div class=fa>2026年12月23日（公表時点） 時点</div><div class=fn>**2.3-46 から 2.3-53 までの連番8バージョン**（本記録の算出。出典1・2の記載から）。 **このうち Ubuntu 26.10 に入っていたのは 2.3-50ubuntu1 である**（出典2）。</div></div><div class=fig><div class=fh><span class=fl>混入から発見・公表までの期間</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>12<span class=fu>か月</span></div><div class=fa>2026年12月23日 時点</div><div class=fn>**2025年12月の混入から2026年12月23日の公表まで約1年** （本記録の算出。投稿の件名が &quot;since Dec 2025&quot; と明記している・出典1）〈重要〉—— **その間、8バージョンにわたって配布され続け、 Ubuntu 26.10 の正規のパッケージにも入った**（出典2）。</div></div><div class=fig><div class=fh><span class=fl>バックドアが実行するペイロードのサイズ</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>4,096<span class=fu>バイト</span></div><div class=fa>2026年12月23日 時点</div><div class=fn>**ちょうど4KB でなければ起動しない**（出典1）〈重要〉—— **/tmp に置かれたファイルのサイズが4KB ちょうどであることが トリガーの条件の1つになっている。内容は特定の SHA-256 に 一致しなければならないため、鍵を持たない者には使えない**（出典1・2）。</div></div><div class=fig><div class=fh><span class=fl>影響を受ける Debian の安定版リリース</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>0<span class=fu>リリース</span></div><div class=fa>2026年12月24日ごろ（トラッカー登録時点） 時点</div><div class=fn>**bookworm（2.3-36）・trixie（2.3-43）はいずれも「影響を受けない」と 記録されている**（出典2）〈重要〉—— **報道の見出しは「Ubuntu と Debian に同梱」とするが、 Debian の安定版は対象外である**（出典4。本記録の注記）〈齟齬1〉。 **対象は unstable／forky と Ubuntu 26.10 である**（出典2）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**「ハッシュを検査する機能」を足すコミットの中に、 「ハッシュが一致したら root で実行する」仕掛けが隠されていた**（出典1）〈重要〉。 **読み取り処理（readtab.c）に足されたエラーメッセージの配列の中に、 base64 で符号化された SHA-256 が埋め込まれている。 /tmp/anacron-XXXXXXX という名前でちょうど4KB のファイルが存在すると、 そのハッシュが読み出され、ファイルの内容と照合される。 一致すると、ファイルの内容が「メール送信コマンド」として組み立てられ、 run_job が fork して execl で root として実行する**（出典1）。 **実行されるジョブは、ログ出力の際に意図的に隠される**（出典1）。 **Google Security は攻撃者のハッシュを自前の文字列 （&quot;id &gt; /tmp/backdoor&quot; を実行するもの）に差し替えて手元で動かし、 uid=0 での実行を確認している**（出典1）。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**パッケージ管理リポジトリへの正規のコミット**——2025年12月、 Debian バグ 1120956 を修正するコミット 2ae4c00 として持ち込まれた（出典1・2）。 **そのバグを報告したのは同じコミットの作者である**（出典1）。 コミットは「anacron のファイルのハッシュを検査する機能」を足すもので、 利用者向けのエラーメッセージには 「-H を使ってハッシュを生成してください」という案内まで含まれている（出典1）。</div><div class=fn>根拠: salsa のコミット 2ae4c0027845700e4ac8a9031c1804a0b318c8eb（出典1・2）。</div></li><li><div class=stg><span class="b stage">2. 永続化</span><span class="b conf">確認済</span><span class=srcs>[2]</span></div><div>**配布経路に乗る**——この版が debian/2.3-46 として公開され、 以後 2.3-53 までの8バージョンにわたって配布され続けた（出典2）。 **Ubuntu 26.10 にも 2.3-50ubuntu1 として入った**（出典2）。</div><div class=fn>根拠: Debian セキュリティトラッカーのバージョン表（出典2）。</div></li><li><div class=stg><span class="b stage">3. 実行</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**/tmp のファイルを起点に root で実行する**—— read_tab に足されたコードが、/tmp/anacron-XXXXXXX という名前で ちょうど4KB のファイルが存在するかを確認する。 条件が満たされると、エラーメッセージ配列に埋め込まれた文字列から 隠されたハッシュを読み出し、parse_line が base64 を復号して SHA-256 を得る（出典1）。 **env_hash_line がバックドアのジョブを sen_job_rec に格納し、 check_hash_env で first_job_rec に写す。 launch_job の中で setup_mail → message_id_header がハッシュの照合を行い、 一致すれば /tmp のファイルの内容を「メール送信コマンド」として組み立て、 run_job が fork して execl で実行する**（出典1）。 **実行は root 権限である**（出典1）。</div><div class=fn>根拠: Google Security による実機での再現（攻撃者のハッシュを自前の文字列に 差し替えて &quot;id &gt; /tmp/backdoor&quot; を実行し、uid=0(root) を確認）（出典1）。</div></li><li><div class=stg><span class="b stage">4. 検知回避</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**ログからの隠蔽**——同じコミットが main.c の2か所 （fake_jobs と explain_intentions）のループ条件を書き換え、 ジョブ一覧を回る処理がバックドアのジョブに当たったところで止まるようにしている （出典1）。</div><div class=fn>根拠: Google Security が示した差分（`while (j &lt; njobs)` → `while (job_array[j] != &amp;sen_job_rec)`）（出典1）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**Google Security は Debian への報告と同じ日に、 仕組み・影響バージョン・再現手順を oss-security で全面公開した**（出典1）。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **即日公開すれば、利用者は自分の環境が対象かをすぐ確認できる。 一方、修正版が出回る前に手口が公開されると、 未更新の環境が狙われうる**（本記録の整理）。</div></li><li><div class=ui>**Google Security は、コミットの作者について 「バグの報告者と同一である」という事実関係のみを記し、 氏名・帰属・意図の判断には踏み込まなかった**（出典1）。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **踏み込まなければ、他のパッケージへの波及調査の手掛かりが読者に渡らない。 踏み込めば、確認の取れていない個人への嫌疑を公開することになる** （本記録の整理）。</div></li></ul></div>
+<section id="s6"><h2>「ハッシュを検査する機能」を足すコミットの中に、ハッシュが一致したら root で実行する仕掛けが入っていた<span class="b slot">概観</span></h2><p><strong>Google Security は2026年12月23日（米太平洋時間23:59）、 Debian パッケージの監査の過程で anacron にバックドアを発見したと oss-security メーリングリストで公表した</strong>（出典1）。 <strong>対象は Debian の anacron 2.3-46 から 2.3-53、 および Ubuntu 26.10 "Stonking" に入っていた 2.3-50ubuntu1 である</strong>（出典1・2）。</p>
+<p><strong>混入は2025年12月、Debian バグ 1120956 を修正するコミット 2ae4c00 として行われた</strong> （出典1・2）。 <strong>そして、そのバグを報告したのは同じコミットの作者だった</strong>（出典1）〈重要〉。 <strong>コミットが足したのは「anacron のファイルのハッシュを検査する機能」であり、 その新しいコードの中にバックドアが隠されていた</strong>（出典1）。</p>
+<p><strong>隠れ場所の選び方が、本件の要点である</strong>（本記録の評価）〈重要〉—— <strong>セキュリティを強化する変更はレビューで歓迎される。 しかも「ハッシュを計算し、比較し、一致したら何かをする」という処理は、 バックドアの動作とほぼ同じ形をしている。 検証の仕掛けを足すコードは、検証の仕掛けに偽装した攻撃コードと 見分けがつきにくい。</strong></p></section>
+<section id="s7"><h2>/tmp に4KB のファイルを置くと、ログに出ないジョブとして root で実行される<span class="b slot">原因・手口</span></h2><p><strong>仕組みは次のとおりである</strong>（出典1）。 <strong>①読み取り処理 readtab.c に足されたエラーメッセージの配列の中に、 base64 で符号化された SHA-256 が埋め込まれている</strong> （利用者には「-H を使ってハッシュを生成してください」という案内に見える）。 <strong>②read_tab に足されたコードが、/tmp/anacron-XXXXXXX という名前で ちょうど4KB のファイルが存在するかを確認する。</strong> <strong>③条件が満たされると、エラーメッセージから隠されたハッシュが読み出され、 parse_line が base64 を復号して SHA-256 を得る。</strong> <strong>④env_hash_line がバックドアのジョブを sen_job_rec に格納し、 check_hash_env で first_job_rec に写す。</strong> <strong>⑤launch_job の中で setup_mail → message_id_header がハッシュの照合を行い、 一致すれば /tmp のファイルの内容を「メール送信コマンド」として組み立て、 run_job が fork して execl で root として実行する。</strong></p>
+<p><strong>一致を要求されるハッシュは d7f2db3b224f3a5fe4365534d3c64bbf893f5329beabd698d3c65fb93964d01d である</strong>（出典1）。 <strong>Google Security は「特定のペイロードは不明だが、おそらく追加のコードを 実行するステージャである」としている</strong>（出典1。原文英語）。 <strong>同社は攻撃者のハッシュを自前の文字列（"id &gt; /tmp/backdoor" を実行するもの）に 差し替えて手元で動かし、uid=0(root) での実行を確認している</strong>（出典1）。</p>
+<p><strong>同じコミットは main.c の2か所も書き換えている</strong>（出典1）〈重要〉—— <strong>fake_jobs と explain_intentions で、ジョブ一覧を回るループの条件が <code>while (j &lt; njobs)</code> から <code>while (job_array[j] != &amp;sen_job_rec)</code> に変えられ、 バックドアのジョブに当たったところで出力が止まる。 ジョブ数で回っていたループを特定のジョブ構造体のアドレスとの比較に変える理由は、 機能上まったく存在しない</strong>（本記録の評価）。</p></section>
+<section id="s8"><h2>Debian の安定版は影響を受けない——対象は unstable／forky と Ubuntu 26.10<span class="b slot">被害規模・影響範囲</span></h2><p><strong>Debian のセキュリティトラッカーは CVE-2026-159651 として本件を登録し、 リリースごとの状態を次のように記録している</strong>（出典2）—— <strong>bookworm（2.3-36）は影響を受けない、trixie（2.3-43）も影響を受けない （いずれも「バックドア入りのコードはその後に入った」との注記付き）、 forky と sid は 2.3-53.1 で修正済み。</strong> <strong>修正は salsa のコミット 1a02eb9 で入った</strong>（出典2）。</p>
+<p><strong>CVE の記述はこうである</strong>（出典2。原文英語）—— <strong>「anacron 2.3-46 から 2.3-53（Ubuntu 26.10 "Stonking" の 2.3-50ubuntu1 を含む）には ローカルのコード実行バックドアがあり、特定の SHA-256 に一致する内容を /tmp に 作成できる利用者が悪用できる。このバックドア入りのソフトウェアは、 現行の非 LTS Linux デスクトップ配布物において既定で root として実行される。 緩和要因として、悪用には一般にローカルアクセスが必要であり、 特定のハッシュに一致する内容は現実的にはバックドアの作者しか 知り得ない可能性がある。2.3-53.1 が修正版である。」</strong></p>
+<p><strong>報道の見出しは「Ubuntu と Debian に同梱された Linux のバックドア」とするが、 Debian の安定版は対象外である</strong>（出典4。本記録の注記）〈重要〉—— <strong>サーバー用途で bookworm や trixie を使っている環境は含まれない。 対象は unstable／forky と Ubuntu 26.10（非 LTS）であり、 開発者の端末や検証環境に偏る</strong>（出典2。本記録の整理）。</p></section>
+<section id="s9"><h2>悪用されたかは分からない——ジョブはログから隠され、ペイロードは作者しか持っていない<span class="b slot">未確定事項</span></h2><p><strong>悪用の有無についての記述は、Google Security の投稿にも Debian のトラッカーにも無い</strong>（出典1・2。本記録の確認）〈重要〉。</p>
+<p><strong>確認が難しいのは、難しくなるよう作られているからである</strong>（本記録の評価）—— <strong>①実行されるジョブは anacron 自身のログ出力から隠される</strong>（出典1）。 <strong>②トリガーは /tmp のファイルであり、ネットワーク上の痕跡を残さない</strong>（出典1）。 <strong>③実行できるのは特定の SHA-256 に一致する4KB のペイロードだけで、 その内容を知るのはバックドアの作者だけである可能性が高い</strong>（出典1・2）。</p>
+<p><strong>③は被害の拡大を抑える方向にも働く</strong>（本記録の整理）〈重要〉—— <strong>CVE はこれを緩和要因として挙げている。手口が公開されても、 ペイロードを持たない第三者には使えない。 逆に言えば、このバックドアを使えるのは作者（と、作者からペイロードを 受け取った者）だけである。</strong></p>
+<p><strong>一方で、本記録がもっとも重く見るのは別の空白である</strong>（本記録の評価）—— <strong>同一の作者が他のパッケージや他のコミットで何を行ったかについて、 調査結果が示されていない。</strong> 「1つ見つかった」ことは 「1つしかない」ことを意味しない。</p></section>
+<section id="s10"><h2>報告と公表が同日、修正は即日——ただし Ubuntu 側の対応は確認できない<span class="b slot">組織の対応</span></h2><p><strong>Google Security は2026年12月23日に security@debian.org へ情報を共有し、 同日 oss-security で公表した</strong>（出典1）。 <strong>Debian のトラッカーには修正コミット 1a02eb9 と修正版 2.3-53.1 が 記録されている</strong>（出典2）。</p>
+<p><strong>公表の仕方には2つの判断がある</strong>（本記録の整理）。 <strong>①仕組みと再現手順を即日・全面公開したこと。</strong> <strong>本記録はこれを妥当と評価する</strong>〈重要〉—— <strong>攻撃者のペイロードを持たない第三者には使えない以上、 手口の公開で新たに悪用できるようになる者は事実上いない。 その前提では、利用者が自分の版を確認できる利益が一方的に上回る</strong> （本記録の評価）。 <strong>②コミットの作者について、氏名・帰属・意図の判断に踏み込まなかったこと。</strong> <strong>これも妥当である</strong>——<strong>コミットのハッシュを示せば、 調べる者は salsa の履歴から辿れる。公表側が氏名を書けば、 確認前の嫌疑が独り歩きする</strong>（本記録の評価）。 <strong>実際、oss-security のスレッドでは個人名への言及が 「Debian 側が接触しているとみられる」という推測とともに現れている</strong>（出典3）。</p>
+<p><strong>残っているのは Ubuntu 側である</strong>（本記録の確認）〈重要〉—— <strong>CVE は Ubuntu 26.10 の 2.3-50ubuntu1 が影響を受けると明記しているが、 本記録の作成者が2026年12月25日に ubuntu.com のセキュリティ情報ページを 確認した時点で、当該 CVE のエントリは存在しなかった（404）。 Canonical の見解も修正の有無も確認できていない。</strong></p></section>
+<section id="s11"><h2>検証の仕掛けを足すコードは、検証の仕掛けに偽装した攻撃コードと見分けがつかない<span class="b slot">評価・解釈</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>本件を「OSS のサプライチェーンは危ない」で終わらせると、 学べるものが無くなる</strong>（本記録の評価）〈重要〉。 <strong>具体的に効いた経路は3つあり、そのうち2つは塞がれていた。</strong></p>
+<p><strong>①コミットのレビュー——すり抜けた。</strong> <strong>「自分で報告したバグを自分で修正する」という流れ、 バグ修正に新機能（ハッシュ検査）がまるごと同梱されていること、 既存のログ出力処理のループ条件が同じコミットで書き換えられていること。 いずれも単独で不自然だが、1年間通った</strong>（出典1）。</p>
+<p><strong>②実行時のログ——塞がれていた。</strong> <strong>同じコミットがログ出力を書き換えており、 anacron 自身のログでは起動した事実を確認できない</strong>（出典1）。 <strong>実行時の検知は anacron の外側（カーネルの実行監査・プロセスの親子関係）に しか成り立たない</strong>（本記録の評価）。</p>
+<p><strong>③パッケージの監査——効いた。</strong> <strong>発見したのは、運用者でも利用者でもなく、 Debian パッケージを横断して監査していた第三者（Google Security）である</strong>（出典1）〈重要〉—— <strong>これは「自分の環境を守る」では到達できない防御である。 1年間、8バージョンにわたって配布された後に、外部の監査だけが見つけた。</strong></p>
+<p><strong>自組織に引き取れる教訓は、「気づけない依存関係がある」ことを 前提に設計することである</strong>（本記録の評価）—— <strong>どのパッケージがどのバージョンで入っているかを即座に答えられる状態 （SBOM・パッケージ台帳）を作っておけば、 外部の監査が何かを見つけた日に、自分が対象かを数分で判断できる。</strong></p></section>
+<div class="blk " id="s12"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>侵入経路</th><td>**正規のパッケージ更新である**（出典1・2）〈重要〉—— **利用者は Debian／Ubuntu の公式リポジトリから anacron を 通常どおり導入・更新しただけであり、不審な操作は一切していない。** **混入はパッケージ管理リポジトリ（salsa）へのコミットの段階で起きている**（出典1）。<span class="b rsn">stated</span><div class=fn>**隠れ場所として選ばれたのは「ハッシュ検査機能の追加」である**（出典1）〈重要〉—— **セキュリティを強化する変更という体裁は、レビューで歓迎されこそすれ 疑われにくい。しかも「ハッシュを計算し、比較し、一致したら何かをする」という 処理は、バックドアの動作とほぼ同形である**（本記録の評価）—— **検証の仕掛けを足すコードは、検証の仕掛けに偽装した攻撃コードと 見分けがつきにくい。**</div></td></tr><tr><th>影響を受けたサービス</th><td>**anacron**——時刻ベースのジョブ実行プログラムで、 **現行の非 LTS Linux デスクトップ配布物では既定で root として動く**（出典2）。 **対象は Debian の unstable／forky（2.3-46〜2.3-53）と Ubuntu 26.10 &quot;Stonking&quot;（2.3-50ubuntu1）**（出典1・2）。<span class="b rsn">stated</span></td></tr><tr><th>leaked_items</th><td>**情報の流出は本件の性質ではない**（本記録の整理）—— **得られるのは root としての任意コード実行である**（出典1・2）。<span class="b rsn">該当なし</span></td></tr><tr><th>含まれていない情報</th><td>**Debian の安定版（bookworm 2.3-36・trixie 2.3-43）は影響を受けない**（出典2）。 **unstable では 2.3-53.1 が修正版である**（出典2）。<span class="b rsn">stated</span><div class=fn>**報道の見出しが「Ubuntu と Debian に同梱」とするため、 安定版の利用者まで対象と読まれやすい**（出典4。本記録の注記）〈重要〉—— **実際に対象となるのは unstable／forky と Ubuntu 26.10（非 LTS）であり、 サーバー用途で安定版を使っている環境は含まれない**（出典2）。</div></td></tr><tr><th>ログの有無</th><td>**バックドアが起動したジョブはログ出力から隠される**（出典1）〈重要〉—— **main.c の2か所（fake_jobs と explain_intentions）で、ジョブ一覧を回るループの 条件が「バックドアのジョブに当たったら止まる」形に書き換えられている**（出典1）。 **anacron 自身のログだけでは、起動した事実を確認できない**（本記録の整理）。</td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認されていない　<b>時点:</b> 2026年12月25日　<b>ログの有無:</b> **悪用の有無に関する記述は公表されていない**（出典1・2。本記録の確認）。　<b>補足:</b> **確認の難しさが設計に組み込まれている**（本記録の評価）〈重要〉—— **①実行されるジョブはログから隠される、 ②トリガーは /tmp のファイル（ローカルアクセスが前提）であり ネットワーク上の痕跡を残さない、 ③ペイロードは SHA-256 で固定されており、内容を知るのは作者だけである可能性が高い** （出典1・2）。 **CVE はこの③を「緩和要因」として挙げている**（出典2）—— **バックドアの作者以外には使えない可能性がある、という意味である。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s13"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2025年12月</td><td class=nowrap><span class="b kind">発生</span></td><td>**バックドアが Debian の anacron リポジトリにコミット 2ae4c00 として 持ち込まれる**（出典1・2）—— **Debian バグ 1120956 の修正としてであり、そのバグの報告者は 同じコミットの作者である**（出典1）。 **コミットは「anacron のファイルのハッシュを検査する機能」を足すもので、 その新しいコードの中にバックドアが隠されていた**（出典1）。 **この版が debian/2.3-46 として公開される**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月23日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Google Security が Debian パッケージの監査の過程でバックドアを発見し、 security@debian.org へ情報を共有する**（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年12月23日 23:59 PST（日本時間12月24日16:59）</td><td class=nowrap><span class="b kind">公表</span></td><td>**Charlie Schaezlein 氏が Google Security を代表して 「backdoor in upstream anacron since Dec 2025」を oss-security へ投稿する**（出典1）。 **仕組み・影響バージョン・検証手順・ペイロードのハッシュを公開した**（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年12月24日以降</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**oss-security 上でスレッドが続き、複数の返信が投稿される**（出典3）。 **コミットの作者とみられる人物について、Debian のメンテナであるが まだ Debian Developer ではないこと、Debian 側が接触しているとみられることが 言及されている**（出典3）〈重要〉—— **これは一参加者の推測であり、Debian の公式見解ではない**（本記録の注記）。</td></tr><tr><td class="sm nowrap tw">2026年12月24日ごろ</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**CVE-2026-159651 が採番され、Debian のセキュリティトラッカーに 「ローカルのコード実行バックドア」として登録される**（出典2）。 **修正は salsa のコミット 1a02eb9 で入り、unstable では 2.3-53.1 が修正版と 記録された。安定版（bookworm・trixie）は「影響を受けない （バックドア入りのコードはその後に入った）」と注記された**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月25日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**The Hacker News が報道し、「Ubuntu と Debian に同梱された Linux の バックドア」として広く伝わる**（出典4）。</td></tr><tr><td class="sm nowrap tw">2026年12月25日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の作成者が確認した時点で、Ubuntu のセキュリティ情報ページには CVE-2026-159651 のエントリが存在しない（404）**（本記録の確認）〈重要〉—— **Ubuntu 26.10 が影響を受けると CVE に明記されているにもかかわらず、 Canonical 側の見解と修正状況は確認できない**（本記録の確認）。</td></tr></tbody></table></div></div>
+<div id="s14"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>影響範囲を「Debian と Ubuntu に同梱」と表現すること</span><div class=sm>**The Hacker News の見出しは「Ubuntu と Debian に同梱された anacron パッケージに 隠された Linux のバックドア」とする**（出典4。原文英語）。 **一方 Debian のセキュリティトラッカーは、安定版である bookworm（2.3-36）と trixie（2.3-43）をいずれも「影響を受けない」と記録している**（出典2）〈重要〉—— **「バックドア入りのコードはその後に入った」との注記付きである。** **本記録はトラッカーの記載を採り、対象を unstable／forky と Ubuntu 26.10（非 LTS）とする**（本記録の判断）—— **サーバー用途で安定版を使っている環境は含まれない。**</div></li><li><span class="b dk">当事者の公表なし</span><span class=ui>Ubuntu（Canonical）側の対応状況</span><div class=sm>**CVE-2026-159651 は Ubuntu 26.10 の 2.3-50ubuntu1 が影響を受けると 明記している**（出典2）。 **しかし本記録の作成者が2026年12月25日に ubuntu.com/security/CVE-2026-159651 を 確認した時点で、ページは 404 を返した**（本記録の確認）〈重要〉—— **Canonical の見解・USN の発行・修正版の有無はいずれも確認できていない。** **採番から1〜2日という時間差による未反映の可能性が高いが、 本記録の作成時点では「対応は確認できていない」としか書けない。**</div></li><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>コミットの作者の氏名</span><div class=sm>**oss-security のスレッドには、コミットの作者とみられる人物について 「Debian の作業をしており、Debian のメンテナであるがまだ Debian Developer では ない」「Debian 側が接触しているとみられる」という言及がある**（出典3）〈重要〉—— **これは一参加者の推測であり、Debian の公式見解でも Google Security の記述でもない。** **Google Security の投稿自体は、コミットのハッシュと 「バグの報告者がコミットの作者と同一である」という事実関係までしか 述べていない**（出典1）。 **本記録は氏名を記載しない**（本記録の判断）—— **調べる者は salsa の履歴から辿れるため、本記録が書き加える必要はなく、 書けば確認前の嫌疑が独り歩きする。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>Debian バグ 1120956 の内容</span><div class=sm>**本記録の作成者は bugs.debian.org の当該ページへ到達を試みたが、 自動アクセス防止の検査により本文を取得できなかった** （2026年12月25日時点。ブラウザ相当の User-Agent を付けても JavaScript による検査が要求された）〈重要〉—— **「コミットの作者が報告したバグである」という関係は、 Google Security の投稿の記述に依拠しており、 本記録はバグ報告の原文を確認していない**（出典1）。</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>公表日と「発見」の日付の関係</span><div class=sm>**投稿の日時は2026年12月23日 23:59 PST である**（出典1）—— **日本時間では12月24日16:59 にあたる。** **一方、oss-security の月別索引では12月24日の投稿として並んでいる**（出典1）。 **Debian への報告も「2026年12月23日」と投稿に記されている**（出典1）。 **本記録は投稿の日時表記に従い、公表日を2026年12月23日とする**（本記録の判断）。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s15"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>自分で報告したバグを自分で直すコミットが、8バージョンにわたって配られた</div><div class=svgwrap><svg viewBox="0 0 1202 252" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,126.0 C193.0,126.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C295.0,87.0 295.0,165.0 220,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C193.0,126.0 193.0,165.0 220,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,165.0 C397.0,165.0 397.0,87.0 424,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,87.0 C499.0,87.0 499.0,165.0 424,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,165.0 C601.0,165.0 601.0,126.0 628,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,165.0 C601.0,165.0 601.0,204.0 628,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,165.0 C601.0,165.0 601.0,48.0 628,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,126.0 C805.0,126.0 805.0,87.0 832,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C499.0,126.0 499.0,165.0 832,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,165.0 C1009.0,165.0 1009.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,126.0 C1111.0,126.0 1111.0,204.0 1036,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,126.0 C805.0,126.0 805.0,165.0 424,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">コミット 2ae4c00</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> の作者（バグ 1120</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">956 の報告者でもあ…</text><rect x="220" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Debian バグ 11</text><text x="295.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">20956（作者自身が報</text><text x="295.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">告）</text><rect x="220" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">コミット 2ae4c00</text><text x="295.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">「ハッシュ検査機能の追加</text><text x="295.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">」＋ログ隠蔽の変更</text><rect x="424" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="499.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Debian パッケージ</text><text x="499.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">管理リポジトリ（sals</text><text x="499.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">a）</text><rect x="424" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">anacron 2.3-</text><text x="499.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">46 〜 2.3-53（</text><text x="499.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">8バージョン・2025…</text><rect x="628" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Debian 安定版 b</text><text x="703.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ookworm 2.3-</text><text x="703.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">36／trixie 2…</text><rect x="628" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Debian unsta</text><text x="703.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ble／forky（修正</text><text x="703.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">版 2.3-53.1）</text><rect x="628" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Ubuntu 26.10</text><text x="703.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> &quot;Stonking&quot; </text><text x="703.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2.3-50ubunt…</text><rect x="832" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="907.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">開発者端末・検証環境（既</text><text x="907.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">定で root として </text><text x="907.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">anacron が動く）</text><rect x="832" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">/tmp/anacron</text><text x="907.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">-XXXXXXX（ちょう</text><text x="907.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ど4KB・特定の SH…</text><rect x="1036" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">root としての任意コ</text><text x="1111.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ード実行（ジョブはログか</text><text x="1111.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ら隠される）</text><rect x="1036" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1111.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Google Secur</text><text x="1111.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ity（Debian パ</text><text x="1111.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ッケージの監査で発見）</text><rect x="1036" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="1111.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">security@deb</text><text x="1111.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ian.org（2026</text><text x="1111.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">年12月23日に共有を…</text></svg></div><div class=fn>混入はパッケージ管理リポジトリへの正規のコミットで起きており、 利用者側に不備は無い。検知の機会は3か所（コミットのレビュー・ 実行時のログ・パッケージの監査）にあったが、レビューは1年間すり抜け、 ログは同じコミットで塞がれていた。実際に効いたのは外部の監査だけである。</div></div></div>
+<div class="blk " id="s16"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**コミットのレビューが検知の機会だった**（本記録の評価）〈重要〉—— **「自分で報告したバグを自分で修正する」という経路、 およびバグ修正に伴って新しい機能（ハッシュ検査）がまるごと 持ち込まれている点は、いずれもレビューで引っかかりうる兆候である。 1年間すり抜けた。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>バグの報告者と修正コミットの作者が同一の場合に、別の目を入れる<span class=sm>　**本件の構図そのものである**（出典1。本記録の評価）〈重要〉—— **「報告 → 修正」という流れが1人で完結していると、 修正の必要性そのものを誰も検証していないことになる。**</span></div><div class=ctl><span class="b eff">検知できた</span>バグ修正に新機能の追加を同梱させない<span class=sm>　**持ち込まれたのは修正ではなく「ハッシュ検査機能」という新しいコードである** （出典1）——**変更の目的と規模が釣り合っていない**（本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">永続化</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**8バージョンにわたる更新のたびに差分は見られていたはずだが、 すでに入っているコードは差分として現れない**（本記録の評価）〈重要〉—— **「1度通れば、以後はレビューの対象から外れる」。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>下流（Ubuntu 等）が上流の unstable を取り込む際に独立した監査を行う<span class=sm>　**Debian の unstable から Ubuntu 26.10 へ、影響がそのまま流れている** （出典2。本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**anacron 自身のログには現れない**（出典1）〈重要〉—— **同じコミットが main.c を書き換えて、このジョブをログ出力から 隠すようにしている。実行時の検知は、anacron の外側 （プロセス実行の監査・/tmp の監視）でしか成り立たない**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>root プロセスからの予期しない子プロセス生成を監査する（auditd 等）<span class=sm>　**anacron のログは塞がれているが、カーネル側の実行監査は別経路である** （本記録の評価）。</span></div><div class=ctl><span class="b eff">効果は期待できない</span>/tmp を noexec でマウントする<span class=sm>　**実行されるのは /tmp のファイル自身ではなく、 その内容をコマンドとして組み立てたものである**（出典1。本記録の評価）〈重要〉—— **noexec は本件のトリガーを防がない。**</span></div><div class=ctl><span class="b eff">侵入を防げた</span>修正版（2.3-53.1 以降）へ更新する<span class=sm>　**unstable では 2.3-53.1 が修正版である**（出典2）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">検知回避</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**この差分こそ、レビューで最も不自然に見えるはずの箇所である** （本記録の評価）〈重要〉—— **ジョブ数で回っていたループを、特定のジョブ構造体のアドレスとの比較に 変える理由は、機能上存在しない。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>ループ条件やログ出力処理への変更を、機能追加の差分から切り離して見る<span class=sm>　**「新機能の追加」というコミットの中に、既存のログ出力処理の 変更が混ざっていることが兆候である**（本記録の評価）。</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s17"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**Google Security は Debian への報告と同じ日に、 仕組み・影響バージョン・再現手順を oss-security で全面公開した**（出典1）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録は妥当と評価する**〈重要〉—— **本件のバックドアは、作者が選んだ SHA-256 に一致する4KB のペイロードを 持つ者にしか使えない**（出典1・2。CVE もこれを緩和要因として挙げる）。 **つまり手口の公開によって新たに悪用できるようになる第三者は、 事実上いない。** その前提では、公開の利益 （利用者が自分の版を確認できる・他のパッケージの監査が始まる）が 一方的に上回る（本記録の評価）。 **なお投稿は、再現手順のうちハッシュの差し替え方は示しつつ、 攻撃者のペイロードそのものは持っていないため公開していない**（出典1）。</td></tr><tr><td>**Google Security は、コミットの作者について 「バグの報告者と同一である」という事実関係のみを記し、 氏名・帰属・意図の判断には踏み込まなかった**（出典1）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録は妥当と評価し、同じ方針を採る**〈重要〉—— **コミットのハッシュを示せば、調べる者は salsa の履歴から 作者を辿れる。公表側が氏名を書く必要はなく、 書けば確認前の嫌疑が独り歩きする**（本記録の評価）。 **実際、oss-security のスレッドでは個人名への言及が 「Debian 側が接触しているとみられる」という推測とともに現れている**（出典3）。</td></tr></tbody></table></div></div>
+<div id="s18"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>「安定版を使う」という保守的な選択が、本件では実際に効いた</div><div class=lw>**Debian の bookworm（2.3-36）と trixie（2.3-43）は影響を受けない**（出典2）〈重要〉—— **バックドアが入ったのは 2.3-46 以降であり、 安定版のパッケージはその前の版で凍結されていた。 対象は unstable／forky と Ubuntu 26.10（非 LTS）である。**</div><div class=la><b>取るべき行動</b> **本番環境のディストリビューション選定で「安定版・LTS を使う」方針を 明文化し、例外（開発者端末・検証環境・一部の新しい機能が要る系）を 台帳で管理する。** 本件の対象はその例外側に集中する。 **「どの環境が非 LTS か」を即答できる状態にしておく。**</div></li><li><div class=lp>自組織の防御では届かない層があることを、投資判断の前提にする</div><div class=lw>**本件を見つけたのは、運用者でも利用者でもなく、 Debian パッケージを横断して監査していた第三者である**（出典1）〈重要〉—— **1年間・8バージョンにわたって配布された後に、外部の監査だけが見つけた。 利用者側にできたことは何も無い。**</div><div class=la><b>取るべき行動</b> **「自分で見つける」ことを前提にした対策（監視・EDR）と、 「他人が見つけた日に素早く動く」ことを前提にした対策 （パッケージ台帳・SBOM・緊急更新の手順）を分けて予算を付ける。** 後者は本件のような混入に対する唯一の実効的な備えである。</div></li><li><div class=lp>OSS への貢献を受け入れる側になったとき、「報告者＝修正者」を審査項目にする</div><div class=lw>**本件のバックドアは、作者自身が報告したバグを 作者自身が修正するコミットとして入った**（出典1）〈重要〉—— **「報告 → 修正」が1人で完結していると、 修正の必要性そのものを誰も検証していないことになる。**</div><div class=la><b>取るべき行動</b> **自社が公開しているソフトウェア・内製のライブラリについて、 外部からの貢献を受け入れる手順に「報告者と修正者が同一の場合は 別の担当がレビューする」を加える。** **併せて、バグ修正のコミットに新機能の追加を同梱させないルールを置く** （変更の目的と規模が釣り合っているかを見る）。</div></li><li><div class=lp>報道の見出しで影響範囲を判断しない</div><div class=lw>**報道は「Ubuntu と Debian に同梱された Linux のバックドア」と伝えたが、 Debian の安定版は影響を受けない**（出典4・2）〈重要〉—— **見出しだけで判断すると、サーバー群の緊急点検という 不要な作業が発生する（あるいは逆に、非 LTS の開発端末が見落とされる）。**</div><div class=la><b>取るべき行動</b> **脆弱性の初動では、必ず配布元のトラッカー （Debian なら security-tracker.debian.org のバージョン表）で 自組織のリリースの状態を確認してから作業規模を決める。** **「影響を受けない」の根拠まで読む。**</div></li></ul></div></div>
+<div id="s19"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>自組織のパッケージ版数を即座に照会できる状態にしておく</div><div class=lw>**本件で必要な判断は「anacron のバージョンが 2.3-46〜2.3-53 か」という 1点だけである**（出典1・2）〈重要〉—— **答えられる組織は数分で終わり、答えられない組織は端末を1台ずつ見ることになる。**</div><div class=la><b>取るべき行動</b> **`dpkg-query -W -f=&#x27;${Package} ${Version}\n&#x27;` 相当の情報を 資産管理に定期収集させ、パッケージ名とバージョンで横断検索できるようにする。** **本件では `dpkg -l anacron` の出力が 2.3-46 以上 2.3-53 以下かを見る。 2.3-53.1 以降が修正版である**（出典2）。</div></li><li><div class=lp>anacron のログだけでバックドアの起動は確認できない</div><div class=lw>**同じコミットが main.c の2か所を書き換え、 バックドアのジョブをログ出力から隠している**（出典1）〈重要〉—— **`while (j &lt; njobs)` が `while (job_array[j] != &amp;sen_job_rec)` に 変えられており、ジョブ一覧の出力はそのジョブで止まる。**</div><div class=la><b>取るべき行動</b> **root で動くジョブ実行プログラムについて、 カーネル側の実行監査（auditd の execve 監査等）を有効にし、 anacron を親とする予期しない子プロセスを検知対象にする。** **アプリケーション自身のログを唯一の証跡にしない。**</div></li><li><div class=lp>/tmp の noexec は本件のトリガーを防がない</div><div class=lw>**実行されるのは /tmp のファイル自身ではなく、 その内容をコマンドとして組み立てたものである**（出典1。本記録の評価）〈重要〉—— **「/tmp を noexec にしてあるから安全」という推論は成り立たない。**</div><div class=la><b>取るべき行動</b> **緩和策を検討するときは、実行の形 （ファイルを execve するのか、内容をシェルやコマンド列として渡すのか）を 確認してから採否を決める。** **本件で確実な対処は、修正版（2.3-53.1 以降）への更新である**（出典2）。</div></li><li><div class=lp>「ハッシュ検査」「署名検証」を足す変更こそ、レビューの目を厚くする</div><div class=lw>**バックドアは「anacron のファイルのハッシュを検査する機能」の中に 隠されていた**（出典1）〈重要〉—— **ハッシュを計算し、比較し、一致したら何かをする処理は、 バックドアの動作とほぼ同形である。 さらにエラーメッセージの文字列定数の中に符号化された値を置くという 隠し方は、コードの流れを追うレビューでは目に入らない。**</div><div class=la><b>取るべき行動</b> **検証機構を追加・変更するコミットでは、 ①定数・文字列テーブルに埋め込まれた値の意味を全て説明させる、 ②比較が一致したときの分岐先を全て辿る、 ③既存のログ出力処理への変更が同梱されていないかを見る、 の3点をレビュー項目に加える。**</div></li><li><div class=lp>上流の unstable を取り込む下流は、独立した監査を持つ</div><div class=lw>**Debian の unstable に入ったバックドアが、 そのまま Ubuntu 26.10 の 2.3-50ubuntu1 に流れている**（出典2）〈重要〉。</div><div class=la><b>取るべき行動</b> **自社が上流のパッケージを再パッケージ・再配布している場合、 上流の変更差分を機械的に取り込むのではなく、 新機能の追加を伴う差分には人の確認を挟む。** **本件では「ハッシュ検査機能の追加」という差分がその対象に当たる。**</div></li></ul></div></div>
+<div class="blk " id="s20"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> Debian unstable／forky、または Ubuntu 26.10（非 LTS）を 開発者端末・検証環境・CI のイメージとして使っている</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 稼働中の端末・サーバーについて、特定のパッケージのバージョンを 横断的に照会する手段を持っていない</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> root で動くジョブ実行プログラム（cron／anacron／systemd timer）の挙動を、 そのプログラム自身のログだけで追跡している</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 自社が公開するソフトウェアや内製ライブラリで、 バグの報告者と修正コミットの作者が同一でもそのまま取り込む運用になっている</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> 上流ディストリビューションのパッケージを再パッケージ・再配布しており、 上流の差分を機械的に取り込んでいる</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s21"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月24日ごろ（採番・登録時点） Debian Security Tracker</span> <a href="https://security-tracker.debian.org/tracker/CVE-2026-159651" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-159651（anacron）</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**影響範囲の判断に用いた資料**。リリースごとの状態 （bookworm・trixie は影響を受けない／forky・sid は 2.3-53.1 で修正）、 混入コミット 2ae4c00 と修正コミット 1a02eb9 を記録している。 **「現行の非 LTS Linux デスクトップ配布物において既定で root として実行される」 という記述と、緩和要因（ローカルアクセスが必要・一致する内容は 作者しか知り得ない可能性）もここにある。** 本文は output/incidents_work/primary/20261225/INC-2026-1893__02_debian_tracker_CVE-2026-159651.txt に保存（原文英語）。）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月23日 23:59 PST Charlie Schaezlein（Google Security を代表して）／oss-security</span> <a href="https://www.openwall.com/lists/oss-security/2026/12/24/12" target="_blank" rel="noreferrer noopener nofollow">backdoor in upstream anacron since Dec 2025</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**本記録の一次資料**。バックドアの仕組み（readtab.c のエラーメッセージに 埋め込まれたハッシュ、read_tab のトリガー条件、main.c によるログ隠蔽、 launch_job 経由の root 実行）・影響バージョン・ペイロードの SHA-256・ 実機での再現手順を示す。本記録の作成者が本文を取得し、 output/incidents_work/primary/20261225/INC-2026-1893__01_oss-security_anacron_backdoor.txt に保存した（原文英語）。）</span></li></ol></div><div class=rg><div class=rgt>技術的背景・先行事例</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月25日 09:52 +0400 oss-security（Loganaden Velvindron 氏の返信）</span> <a href="https://www.openwall.com/lists/oss-security/2026/12/25/4" target="_blank" rel="noreferrer noopener nofollow">Re: backdoor in upstream anacron since Dec 2025</a> <span class="b kind">SNS投稿</span><span class=sm>（**スレッドの返信**。コミットの作者とみられる人物の立場 （Debian のメンテナだが Debian Developer ではない）と、 Debian 側が接触しているとみられることに言及している。 **一参加者の推測であり、公式見解ではない**〈齟齬3〉。 **本記録はここに現れる氏名を記載しない**（本記録の判断）。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月25日 05:46 UTC The Hacker News</span> <a href="https://thehackernews.com/2026/12/google-uncovers-linux-backdoor-hidden.html" target="_blank" rel="noreferrer noopener nofollow">Google Uncovers Linux Backdoor Hidden in Anacron Package Shipped with Ubuntu and Debian</a> <span class="b kind">記事</span><span class=sm>（**本記録の起点となった報道**（英語）。 **本記録の作成者は本文の取得を試みたが、ブラウザ相当の User-Agent を付けた curl でも自動アクセス防止の検査により取得できなかった。 保存済みの記事ファイルも本文が途中までしか無い**（本記録の確認）—— **そのため本記録は、この報道を見出しと冒頭の記述の範囲でのみ参照し、 内容は出典1・2から構成した。** **見出しの「Ubuntu と Debian に同梱」という表現が影響範囲を広く 読ませる点は〈齟齬1〉に記録した。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s22"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月25日</span> <span class="b rev">新規作成</span> The Hacker News の報道（出典4）を起点に、oss-security の一次投稿（出典1）と Debian セキュリティトラッカー（出典2）の本文を取得して作成。 **報道本文と Debian バグ 1120956 の原文は取得できなかった**〈齟齬4〉。 **Ubuntu 側の CVE ページは 404 であり、Canonical の対応は確認できていない**〈齟齬2〉。 **コミットの作者の氏名は、帰属が公表されていないため記載しない**〈齟齬3〉。</li></ul></div></div>
+<div class="blk " id="s23"><h3>タグ</h3><span class="b tag">supply_chain</span><span class="b tag">oss</span><span class="b tag">debian</span><span class="b tag">ubuntu</span><span class="b tag">backdoor</span><span class="b tag">privilege_escalation</span><span class="b tag">package_management</span><span class="b tag">code_review</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-25 18:22 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>

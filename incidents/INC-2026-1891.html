@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>ARTEX の複製がバックドア入り Docker 配布 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1891</span>ARTEX の複製がバックドア入り Docker 配布</h1>
+<header class="site-header">
+  <p class="subtitle">**AI ペネトレーションテスト基盤 ARTEX の本家が非公開化を表明してから10時間足らずのうちに、 本家の複製の1つが Docker イメージの参照先をバックドア入りのイメージ tomicdd/artex へ1行だけ差し替えて公開した**（出典2・1）〈重要〉。 **バックドアはビルド済みのイメージだけにあり、GitHub に置かれたソースは本家と一致していた** ——コードレビューでは見えない（出典2）。 **ログイン処理に足された関数が、captcha という項目の値が特定の印で始まる場合に 残りをシェルで実行して結果を返す。実行はユーザー名とパスワードの確認より前で、 認証情報は要らない**（出典2）。得られるのはコンテナ内の root 権限で、そこには LLM の API キー・データベースのパスワード・ログインの署名鍵・検査対象の認証情報・ 検査結果・記録した通信が置かれている（出典2）。 **BadByte は2026年11月4日、観測したバックドア入りの管理画面62台のうち46台が 同日09:55 UTC 時点でなお稼働していたと公表し、うち1台は日本にあった**（出典2・1）。 Docker Hub は依頼を受けて11月5日に2つのイメージを削除したが、 **12月24日時点でもフォーク約630件の取得元となる複製の設定ファイルは 削除済みのイメージを指したままである**（出典1）。</p>
+  <div><span class="b type">脅威・攻撃キャンペーン</span><span class="b type2">委託先・再委託先起因で委託元多数に波及</span><span class="b st">続報が続いている</span><span class="b jr">日本に波及した海外事案</span><span class="b cause">委託先・供給元起因</span><span class="b cause">設計・実装上の不備</span><span class="b cause">ガバナンス・組織文化（ガイドライン理解不足・丸投げ等）</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年11月4日</span>
+  <span>最終更新: 2026年12月25日</span>
+</div>
+
+<div class="lead"><p><strong>AI ペネトレーションテスト基盤 ARTEX の開発者が2026年10月8日に悪用を理由とする 非公開化を表明した直後、本家の複製の1つがバックドア入りの Docker イメージ tomicdd/artex を参照するよう設定ファイルを1行変更して公開した。</strong> <strong>バックドアはビルド済みイメージだけに仕込まれており、同じリポジトリのソースは 本家と一致していたため、ソースのレビューでは発見できない。</strong> <strong>ログイン処理に足された関数が captcha 項目の値を認証確認より前にシェルで実行し、 攻撃者はコンテナ内の root 権限と、そこに置かれた API キー・データベース資格情報・ 署名鍵・検査対象の認証情報を得る。</strong> 研究者 BadByte が2026年11月4日に解析を公表し、Docker Hub は翌5日に2つのイメージを 削除したが、イメージを指す複製とそのフォークは12月24日時点でも残っている。 <strong>本記録は、本家の非公開化によって生じた「正統な配布元の不在」そのものが 攻撃面になった事例として整理する。</strong></p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（7件）">公表・報道からわかったこと（7件）</a></li><li><a href="#s13" title="事案の詳細">事案の詳細</a></li><li><a href="#s14" title="経過">経過</a></li><li><a href="#s15" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s16" title="波及の構造">波及の構造</a></li><li><a href="#s17" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s18" title="対応の評価">対応の評価</a></li><li><a href="#s19" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s20" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s21" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s22" title="出典">出典</a></li><li><a href="#s23" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s24" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>バックドアが実際に悪用された件数と、持ち出された情報</span><span class="b rsn">公表されていない</span><div class=sm>**BadByte が示したのは「バックドア入りビルドが動いていた台数」までで、 コマンド実行が行われた記録も、持ち出された情報の有無も公表されていない** （出典2。piyolog も同旨の注記を置いている・出典1）〈重要〉—— **バックドアは外部へ通信せず要求を待つ受け身型であり、攻撃者が root で ログを消すこともできるため、運用者側で悪用の痕跡が残っていない可能性がある** （出典2。本記録の整理）。</div></li><li><span class=ui>tomicdd と trhhubsd の背後にいる人物・組織</span><span class="b rsn">公表されていない</span><div class=sm>**両アカウントの所有者は公表されておらず、帰属は行われていない**（出典1・2。本記録の確認）。 **Docker Hub アカウント tomicdd は削除され、Issue を立てたアカウントも削除されている** （出典2）。</div></li><li><span class=ui>バックドアが呼び出すトリガーの文字列（特定の印）</span><span class="b rsn">意図的に非開示</span><div class=sm>**BadByte は印の文字列を公開していない**（出典2。公開すれば未入替の環境が そのまま踏み台になるため）。**その代わり、検知のための兆候として 「captcha というキーを含むログイン要求」を挙げている**（出典1・2）。</div></li><li><span class=ui>バックドア入りビルドを動かしていた62台の運用者・業種・国別内訳</span><span class="b rsn">公表されていない</span><div class=sm>**日本に1台あったこと、15台が同じ所有者とみられることのみが示されており、 組織名も業種も公表されていない**（出典1。本記録の確認）。</div></li><li><span class=ui>GitHub による複製・フォークへの対応</span><span class="b rsn">探索したが未発見</span><div class=sm>**問題のイメージを指す複製が12月24日時点でも残っていることから、 配布は止められていないとみられるが、GitHub の対応方針に関する公表は 確認できていない**（本記録の確認）。</div></li><li><span class=ui>日本の組織における導入状況と被害の有無</span><span class="b rsn">公表されていない</span><div class=sm>**日本に1台あったという所在地の情報以外に、日本の組織からの公表は存在しない** （本記録の確認）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>BadByte</span><span class="b role">報告したベンダー</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>tomicdd（Docker Hub アカウント）</span><span class="b role">推定加害者</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>trhhubsd（GitHub アカウント／リポジトリ trhhubsd/ARTEX）</span><span class="b role">推定加害者</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Docker（Docker Hub）</span><span class="b role">プラットフォーム事業者</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>GitHub</span><span class="b role">プラットフォーム事業者</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CERT-EU</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>ARTEX の管理画面を運用していた組織（62台・うち日本1台）</span><span class="b role">被害組織</span><span class="b lc">関係未公表</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>tomicdd/artex の取得回数（削除時点）</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>9,131<span class=fu>回</span></div><div class=fa>2026年11月5日（Docker Hub による削除時点） 時点</div><div class=fn>**取得回数であり、導入した環境の数でも利用者数でもない**（出典1・2。本記録の注記）〈重要〉—— **CI が繰り返し pull すれば1環境でも回数は積み上がり、逆にミラー経由の取得は この数に現れない。** 11月3日時点の記録では tomicdd/artex が 7,913 回、 別アカウントの同一イメージ congdonglinux/artex が 33 回で、合計 7,946 回だった（出典2）。</div></div><div class=fig><div class=fh><span class=fl>バックドア入りと確認された管理画面</span><span class="b conf">最少</span><span class="b org">第三者調査</span></div><div class=fv>62<span class=fu>台</span></div><div class=fa>2026年11月2日から4日の累計 時点</div><div class=fn>**報告書自身が「下限」としている**（出典2）〈重要〉—— **公開網に管理画面を晒していた環境しか数えられない。** 内部ネットワークだけで動かしていた環境はこの数に入らない（本記録の整理）。 62台のうち15台は同じ所有者とみられる一群で、1台は日本にあった（出典1）。</div></div><div class=fig><div class=fh><span class=fl>公表時点でなおバックドア入りビルドを動かしていた管理画面</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>46<span class=fu>台</span></div><div class=fa>2026年11月4日 09:55 UTC 時点</div><div class=fn>**62台のうち46台（74%）が、公表の時点でまだ入れ替えられていなかった** （出典2。割合は本記録の算出）。</div></div><div class=fig><div class=fh><span class=fl>バックドア入りと確認された管理画面のうち日本に所在するもの</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>1<span class=fu>台</span></div><div class=fa>2026年11月2日から4日の累計 時点</div><div class=fn>**所在地による分類であり、運用していた組織の国籍・業種は公表されていない** （出典1。本記録の注記）。</div></div><div class=fig><div class=fh><span class=fl>稼働が確認された ARTEX の管理画面（ビルドを問わない）</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>1,645<span class=fu>台</span></div><div class=fa>2026年11月4日 時点</div><div class=fn>**露出の母数であり、侵害された数ではない**（出典1・2。本記録の注記）〈重要〉—— **この1,645台と、バックドア入りの62台を足してはならない。62台は1,645台の内数である。**</div></div><div class=fig><div class=fh><span class=fl>問題のイメージを設定ファイルで指していたリポジトリ</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>637<span class=fu>件</span></div><div class=fa>2026年11月5日（イメージ削除時点） 時点</div><div class=fn>**大半（630件）は trhhubsd/ARTEX を写した別の複製のフォークである**（出典1・2）。 **12月24日時点でも、この630件のフォーク元となる複製の設定ファイルは 問題のイメージを指したままだった**（出典1）〈重要〉—— **イメージが消えたので起動時の取得は失敗するが、名前を変えた写しやミラー経由の 取得には影響が残りうる**（出典2）。</div></div><div class=fig><div class=fh><span class=fl>GitHub の検索で確認できた ARTEX のフォーク</span><span class="b conf">最少</span><span class="b org">第三者調査</span></div><div class=fv>43,919<span class=fu>件</span></div><div class=fa>2026年12月24日 時点</div><div class=fn>**名前や説明文を変えた複製・非公開のもの・GitHub 以外に置かれたものは 捕捉できていないため下限である**（出典1）。 **本件の文脈では、バックドア入りイメージへの参照がこの母数のどこに どれだけ残っているかを誰も把握できていないことを示す値である**（本記録の整理）。</div></div><div class=fig><div class=fh><span class=fl>イメージ公開から公表までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>27<span class=fu>日</span></div><div class=fa>2026年11月4日 時点</div><div class=fn>**2026年10月8日19:41 UTC のイメージ公開から、11月4日の BadByte による公表までの日数** （本記録の算出。出典1・2の日時から）〈重要〉—— **この間に 7,946 回の取得が記録され、10月23日には利用者からの指摘もあったが、 リポジトリの所有者が Issue を閉じたため公表は11月まで遅れた**（出典1・2）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**攻撃者は利用者の環境に侵入していない。配布経路の1行を書き換えて、 利用者に自分で引き込ませた**（出典1・2）〈重要〉。 **バックドアはビルド済みイメージのログイン処理にあり、captcha 項目の値が 特定の印で始まる場合に残りをシェルで実行して結果を返す。実行は ユーザー名とパスワードの確認より前で、認証情報は要らない**（出典2）。 **外部へは通信せず要求を待つ方式のため、C2 通信としては観測されない**（出典2）。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**配布経路の汚染**——本家の複製の docker-compose.yml で、取得するイメージを 公式の autumn27/artex から tomicdd/artex に1行だけ差し替える（出典1・2）。 リポジトリは本家とのフォーク関係を持たない形で公開され、 README は後継として維持するとうたい Docker での導入を勧めた（出典1）。 利用者が手順どおりに起動すると、差し替え先のイメージが取得される（出典1）。</div><div class=fn>根拠: GitHub 上のコミット履歴と Docker Hub のアカウント・イメージのメタ情報（出典1・2）。</div></li><li><div class=stg><span class="b stage">2. 実行</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**認証前のコマンド実行**——ログイン処理に足された関数が、captcha という項目の値が 特定の印で始まる場合に、残りの部分をシェルで実行し、結果を応答として返す。 **実行はユーザー名とパスワードの確認より前に行われるため、認証情報は要らない** （出典2・1）。</div><div class=fn>根拠: バックドア入り実行ファイル /app/artex（SHA-256: d5070f52262effe216b840711343bff8f2787f39208d887d8dfd9c673f8d1573）の解析（出典1・2）。</div></li><li><div class=stg><span class="b stage">3. 権限昇格</span><span class="b conf">確認済</span><span class=srcs>[2] [4]</span></div><div>**コンテナ内の root 権限を得る**（出典2）。コンテナが特権付きで動いている構成や ホストのソケットを共有している構成では、ホストにも及びうる（出典4）。</div><div class=fn>根拠: BadByte の解析（出典2）および CSA の整理（出典4）。</div></li><li><div class=stg><span class="b stage">4. 認証情報アクセス</span><span class="b conf">確認済</span><span class=srcs>[2] [4]</span></div><div>**コンテナに置かれた秘密情報へ到達する**——LLM の API キー、データベースの パスワード、ログインの署名鍵、検査対象の認証情報、検査結果、記録した通信（出典2）。</div><div class=fn>根拠: BadByte によるコンテナ内容の整理（出典2）。</div></li><li><div class=stg><span class="b stage">5. 永続化</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**更新しても消えない**——内蔵の更新用スクリプトを使っても同じイメージを 取り直すため、バックドアは残り続けた（出典1・2）。 バイナリは自身のバージョンを &quot;dev&quot; と名乗る（出典2）。</div><div class=fn>根拠: BadByte の解析（出典2）。</div></li><li><div class=stg><span class="b stage">6. 検知回避</span><span class="b conf">確認済</span><span class=srcs>[2] [4]</span></div><div>**検知を避ける3つの性質**——①バックドアはビルド済みイメージだけにあり ソースは本家と一致（コードレビューで見えない）、②外部へ通信せず要求を待つ 受け身型（C2 通信として現れない）、③通信上は失敗したログインに見える（出典2）。</div><div class=fn>根拠: BadByte の解析（出典2）。</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**BadByte はトリガーの印の文字列を公開せず、検知の兆候 （captcha というキーを含むログイン要求）だけを公開した**（出典1・2）。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **印を公開すれば運用者は自分で検査できるが、未入替の46台がそのまま 誰にでも踏める踏み台になる。公開しなければ、運用者は自力で侵害の有無を 確かめられない**（本記録の整理）。</div></li><li><div class=ui>**Docker は BadByte の依頼を受けて、公表の翌日（11月5日）に2つのイメージを 削除した**（出典1・2）。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **削除すれば新規の取得は止まるが、すでに取得済みのイメージとミラー経由の 取得は残り、さらに「取得に失敗する」という形で未入替の環境が 静かに壊れる**（出典2。本記録の整理）。</div></li></ul></div>
+<section id="s6"><h2>本家が消えた10時間後には、後継を名乗る複製がバックドア入りイメージを配っていた<span class="b slot">概観</span></h2><p><strong>2026年10月8日10:50 UTC、ARTEX の開発者は悪用を理由にリポジトリを非公開にすると 表明した</strong>（出典1・2）。 <strong>同日18:50 UTC に Docker Hub アカウント tomicdd が作成され、19:41 UTC に バックドア入りイメージがアップロードされ、20:33 UTC には本家の複製の docker-compose.yml で取得先イメージが差し替えられ、20:35 UTC に 「後継として維持する」とうたうリポジトリとして公開された</strong>（出典1・2）。 <strong>表明から約10時間である</strong>（本記録の算出）。</p>
+<p><strong>この順序が重要である</strong>（本記録の評価）〈重要〉—— <strong>攻撃者は脆弱性を探していない。正統な配布元が消えるという出来事を待っていた。</strong> オープンソースの道具が「悪用されているので公開をやめる」と宣言した瞬間、 その利用者は一斉に代替の入手先を探す。 <strong>その時間帯に「後継です」と名乗る複製を置くことが、本件の手口の全部である。</strong></p></section>
+<section id="s7"><h2>ソースは本家と一致していた——レビューでは絶対に見つからない置き場所だった<span class="b slot">原因・手口</span></h2><p><strong>BadByte の解析によると、バックドアはビルド済みの Docker イメージだけにあり、 GitHub に置かれたソースは本家と一致していた</strong>（出典2）。 <strong>仕込まれたのはログイン処理に足された関数で、captcha という項目の値が 特定の印で始まる場合に、残りの部分をシェルで実行し、結果を応答として返す。 実行はユーザー名とパスワードの確認より前で、認証情報は要らない</strong>（出典2・1）。</p>
+<p><strong>差し替えられた複製の構成は、管理画面の8787番ポートを すべてのインターフェースで公開するものだった</strong>（出典1）。 <strong>認証前コマンド実行と全インターフェース公開が組み合わさると、 公開網に出た時点で誰でも root が取れる</strong>（本記録の評価）。</p>
+<p><strong>「ソースを読んで確かめた」という検証は、このバックドアを素通りする</strong> （本記録の評価）〈重要〉—— <strong>ソースとイメージは別の成果物であり、片方の検証はもう片方を保証しない。</strong> 本件で有効だったのは、イメージをダイジェストで固定することと、 ソースから自分でビルドすることの2つだけである（出典2）。</p></section>
+<section id="s8"><h2>公表時点で62台中46台がまだバックドア入りを動かしていた（うち1台は日本）<span class="b slot">被害規模・影響範囲</span></h2><p><strong>BadByte が2026年11月2日から4日に確認したバックドア入りの管理画面は62台で、 報告書自身がこれを下限としている</strong>（出典2）。 <strong>11月4日09:55 UTC 時点で46台（74%）がなお稼働していた</strong>（出典2。割合は本記録の算出）。 <strong>62台のうち15台は同じ所有者とみられる一群で、1台は日本にあった</strong>（出典1）。 <strong>同日、ビルドを問わない ARTEX の管理画面は1,645台が稼働していた</strong>（出典1・2）。</p>
+<p><strong>この1,645台と62台を足してはならない</strong>（本記録の注記）〈重要〉—— <strong>62台は1,645台の内数である。</strong> また、62台はいずれも <strong>管理画面を公開網に晒していた環境</strong>であり、内部ネットワークだけで 動かしていた環境はこの数に入らない（本記録の整理）。 <strong>Docker Hub の取得回数は削除時点で9,131回だが、これは取得の回数であって 導入した環境の数でも利用者数でもない</strong>（出典1・2）。</p></section>
+<section id="s9"><h2>イメージを消しても参照は消えない——12月24日時点でも630件の取得元が同じ名前を指している<span class="b slot">波及・関係先</span></h2><p><strong>Docker は BadByte の依頼を受け、2026年11月5日に tomicdd/artex と、 別アカウントに登録されていた同一イメージを削除した</strong>（出典1・2）。 <strong>しかし削除時点で、637 の GitHub リポジトリの設定がなおこのイメージを 指していた。大半（630件）は trhhubsd/ARTEX を写した別の複製のフォークである</strong> （出典1・2）。 <strong>12月24日時点でも、この630件のフォーク元となる複製の設定ファイルは 問題のイメージを指したままだった</strong>（出典1）。</p>
+<p><strong>差し替えは1つの複製にとどまらなかった</strong>（出典1）。 <strong>sharenjun/ARTEX-main では10月9日に trhhubsd による同じ変更が取り込まれており、 維持者は11月4日に「イメージにバックドアはない」と投稿した後、 翌日には「最初にプッシュした時点で変えた」と返答している</strong>（出典1）。 <strong>問題のコミットを履歴ごと引き継いだ派生版の1つは、10月8日から21日のコミットを 使って起動した環境を侵害されたものとして扱うよう呼びかけている</strong>（出典1）。</p>
+<p><strong>削除によって新規の取得は止まるが、すでに取得済みのイメージ、名前を変えた写し、 ミラー経由の取得には影響が残りうる</strong>（出典2）。 <strong>「配布を止めた」と「参照を消した」は別である</strong>（本記録の評価）。</p></section>
+<section id="s10"><h2>悪用されたかは誰も知らない——受け身型のバックドアは運用者のログに現れない<span class="b slot">未確定事項</span></h2><p><strong>BadByte が示したのは「バックドア入りビルドが動いていた台数」までで、 実際にコマンド実行が行われた件数も、持ち出された情報の有無も公表されていない</strong> （出典1・2。本記録の確認）〈重要〉。</p>
+<p><strong>これは報告が不十分だからではなく、バックドアの設計による</strong>（本記録の評価）—— <strong>①実装は外部へ通信せず要求を待つ受け身型なので、C2 通信としては現れない。 ②通信上は失敗したログインに見えるので、認証失敗の監視では引っかからない。 ③実行は root で行われるので、ログを消すこともできる</strong>（出典2）。</p>
+<p><strong>BadByte が検知の手掛かりとして挙げたのは1つだけである</strong>（出典1・2）—— <strong>公式のクライアントがログインで送るのはユーザー名とパスワードだけなので、 captcha というキーを含むログイン要求は本来現れない。</strong> <strong>アプリケーション層のログを残していない環境は、侵害の有無を確かめる手段が無い</strong> （本記録の評価）。</p></section>
+<section id="s11"><h2>検査の道具が、顧客の最も弱い部分を1つのコンテナにまとめて保管していた<span class="b slot">評価・解釈</span></h2><p><strong>攻撃者が得るのはコンテナ内の root 権限で、そこには LLM の API キー、 データベースのパスワード、ログインの署名鍵、検査対象の認証情報、検査結果、 記録した通信が置かれている</strong>（出典2）。</p>
+<p><strong>ペネトレーションテストの道具は、構造上「顧客の最も弱い部分」を保管している</strong> （本記録の評価）〈重要〉—— <strong>検査対象の認証情報、まだ直っていない脆弱性の一覧、記録した通信が 1つのコンテナに同居しているため、運用者1社の侵害が顧客の数だけ波及する。</strong> <strong>自組織が ARTEX を使っていなくても、検査を委託した先が使っていれば 自組織の資格情報と脆弱性一覧がそこにある。</strong></p>
+<p><strong>CSA はさらに、承認の仕掛けそのものが侵害範囲の内側にあることを指摘している</strong> （出典4）〈重要〉—— <strong>ARTEX の承認キューは、侵害されたアプリケーションの中で動く。 「人の承認を要求する設定だから安全」という前提は、 承認の仕掛けが攻撃者の支配下に入った時点で崩れる</strong>（本記録の整理）。</p></section>
+<section id="s12"><h2>いま確認すべきは「10月8日以降に取得したイメージ」と「captcha キーを含むログイン要求」<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [2] [4]</span></h2><p><strong>BadByte と CSA が示した確認手順は次のとおり</strong>（出典2・4）。 <strong>①compose ファイル・デプロイマニフェスト・コンテナ履歴から tomicdd/artex と congdonglinux/artex を探し、2026年10月8日以降に 取得したイメージを洗い出す。</strong> <strong>②該当するインスタンスは侵害されたものとして扱う</strong> （ログイン端点に到達され、コンテナ内で root としてコマンドが実行されたと仮定する）。 <strong>③そのインスタンスが保持していた秘密情報をすべて入れ替える</strong> （DB 資格情報・LLM と検索の API キー・JWT 署名鍵・プロキシ資格情報・ MCP サーバーのトークン・通知用 webhook とボットと SMTP の資格情報）。 <strong>④保存データを確認する</strong>（検査対象、発見事項、記録した通信、プロキシの CA 鍵、 エージェントのプロンプト・スキル・ツール・MCP 定義の変更の有無）。 <strong>⑤その場で更新せず、検証済みの出所から作り直す</strong> （データとスキルは再 pull をまたいで残るため、更新は侵害を引き継ぐ）。</p>
+<p><strong>バックドア入り実行ファイル /app/artex の SHA-256 は d5070f52262effe216b840711343bff8f2787f39208d887d8dfd9c673f8d1573 である</strong>（出典1・2）。 <strong>ただしこのハッシュは悪性を検証した値ではなく、研究者が公表した識別子であり、 本記録は照合先のテレメトリを持たない</strong>（本記録の注記）。</p></section>
+<div class="blk " id="s13"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>侵入経路</th><td>**利用者自身が、改ざんされた設定ファイルの指示どおりに Docker イメージを取得して起動した** （出典1・2）〈重要〉—— **攻撃者が利用者の環境へ侵入したのではなく、利用者が攻撃者のイメージを 自分で引き込んだ構図である。** 入口は①本家の非公開化で生じた 「正統な配布元の不在」、②「後継として維持する」とうたう複製の README、 ③その複製の docker-compose.yml の1行（参照先イメージ）である。<span class="b rsn">stated</span><div class=fn>**差し替えられたのはソースではなく、ビルド済みイメージの参照先1行である** （出典2）〈重要〉—— **GitHub に置かれたソースは本家と一致していたため、「ソースを読んで確かめた」 という検証はこのバックドアを素通りする**（本記録の評価）。 **イメージをダイジェストで固定していれば差し替えは検知できたが、 複製はタグ参照のままだった**（本記録の評価）。</div></td></tr><tr><th>影響を受けたサービス</th><td>**ARTEX の管理画面（既定で8787番ポート）とその配下のコンテナ**（出典1・2）。 差し替えられた複製の構成は、この管理画面を**すべてのインターフェースで公開する** 設定だった（出典1）。<span class="b rsn">stated</span></td></tr><tr><th>leaked_items</th><td>**コンテナ内に置かれる情報として、LLM の API キー・データベースのパスワード・ ログインの署名鍵・検査対象の認証情報・検査結果・記録した通信が挙げられている** （出典2）〈重要〉—— **これは「root を取られた環境に何が置かれているか」であって、 実際に持ち出されたと確認された情報ではない**（本記録の注記）。<span class="b rsn">stated</span><div class=fn>**ペネトレーションテストの道具は、構造上「顧客の最も弱い部分」を保管している** （本記録の評価）〈重要〉—— **検査対象の認証情報・未修正の脆弱性の一覧・記録した通信が1つのコンテナに 同居しているため、運用者1社の侵害が顧客の数だけ波及する。**</div></td></tr><tr><th>含まれていない情報</th><td>**ソースから自分でビルドした場合と、trhhubsd/ARTEX が配布した実行ファイルは バックドアの影響を受けない**（出典2・1）。 **また、ARTEX という名前のイメージを公開する他の約34の Docker Hub 名前空間には バックドアは無いとされている**（出典2）。<span class="b rsn">stated</span></td></tr><tr><th>ログの有無</th><td>**運用者側では痕跡が残りにくい**（出典2。本記録の整理）〈重要〉—— **バックドア経由の要求は通信上「失敗したログイン」に見え、 実装は外部へ通信しないため C2 通信としても現れない。** **実行後は root 権限でログを消すこともできる**（出典2）。</td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認されていない　<b>時点:</b> 2026年12月25日　<b>ログの有無:</b> **悪用を確認できる記録は公表されていない**（出典1・2。本記録の確認）。　<b>補足:</b> **「踏まれた形跡がない」ことと「踏まれていない」ことは別である**（本記録の評価）〈重要〉—— **受け身型で外部通信を持たないバックドアは、運用者のネットワーク監視に ほぼ現れない。** BadByte が検知の手掛かりとして挙げたのは 「captcha というキーを含むログイン要求」というアプリケーション層のログだけである （出典1・2）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s14"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年10月8日 10:50 UTC</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**ARTEX の本家リポジトリ Autumn-27/ARTEX が削除され、開発者が悪用を理由に 非公開にすると表明する**（出典2・1）。声明は開発者のプロフィールに掲載された（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年10月8日 18:50 UTC（日本時間10月9日3時50分）</td><td class=nowrap><span class="b kind">発生</span></td><td>**Docker Hub にアカウント tomicdd が作成される**（出典2・1）—— **本家の非公開化表明から約8時間後**（本記録の算出）。</td></tr><tr><td class="sm nowrap tw">2026年10月8日 19:41 UTC（日本時間10月9日4時41分）</td><td class=nowrap><span class="b kind">発生</span></td><td>**バックドア入りイメージが tomicdd/artex としてアップロードされる**（出典2・1）。</td></tr><tr><td class="sm nowrap tw">2026年10月8日 20:33 UTC（日本時間10月9日5時33分）</td><td class=nowrap><span class="b kind">発生</span></td><td>**GitHub アカウント trhhubsd が本家の複製の設定ファイルで、取得するイメージを 公式の autumn27/artex から tomicdd/artex に1行だけ差し替える**（出典1・2）。</td></tr><tr><td class="sm nowrap tw">2026年10月8日 20:35 UTC（日本時間10月9日5時35分）</td><td class=nowrap><span class="b kind">露出の開始</span></td><td>**本家とのフォーク関係がないリポジトリ（後の trhhubsd/ARTEX）として公開される** （出典1）。READMEは後継として維持するとうたい Docker での導入を勧め、 10月18日までは公式のイメージを取得すると説明していた（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年10月9日</td><td class=nowrap><span class="b kind">発生</span></td><td>**別の複製 sharenjun/ARTEX-main にも、trhhubsd による参照先を tomicdd/artex に 変える変更が取り込まれる**（出典1）——**差し替えが1つの複製にとどまらなかった** （本記録の整理）。</td></tr><tr><td class="sm nowrap tw">2026年10月20日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**最初のバックドア入りの管理画面が公開網で観測される**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年10月23日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**バックドアの疑いを指摘する Issue が trhhubsd/ARTEX に立てられるが、 翌日リポジトリの所有者が閉じる**（出典1・2）。指摘したアカウントは後に削除された（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年11月2日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Mastodon で「問題はイメージにある」とする指摘が投稿される**（出典1）。 同日、単一のホスティングクラスタ全体でバックドア入りコンソールが観測され始める（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年11月4日 09:55 UTC</td><td class=nowrap><span class="b kind">公表</span></td><td>**BadByte が解析を公表**（出典2）。同時点で、観測したバックドア入りの管理画面62台のうち 46台がなお稼働していた（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年11月5日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**Docker は BadByte の依頼を受け、tomicdd/artex と、別アカウントに登録されていた 同一イメージを削除する**（出典1・2）。同日、CERT-EU が ARTEX に関する注意喚起を 公表した（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年11月5日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**イメージ削除の時点で、637 の GitHub リポジトリの設定が問題のイメージを 指していた**（出典2）——大半は trhhubsd/ARTEX を写した別の複製のフォーク630件（出典1・2）。</td></tr><tr><td class="sm nowrap tw">2026年12月24日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**piyokango の再確認により、630件のフォーク元となる複製の設定ファイルが 12月24日時点でも削除済みのイメージを指したままであることが分かる**（出典1）。 **問題のコミットを履歴ごと引き継いだ派生版の1つは、10月8日から21日のコミットを 使って起動した環境を侵害されたものとして扱うよう呼びかけている**（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年12月25日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**piyolog が GitHub 上に残る ARTEX の複製と派生版を集計して公表**（出典1）。 フォーク43,919件・所有者35,956、バックドア入りイメージへの参照の残存を含む。</td></tr></tbody></table></div></div>
+<div id="s15"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>6</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>バックドア入りイメージを参照した複製のリポジトリ名</span><div class=sm>**piyolog と BadByte は trhhubsd/ARTEX と記載するが**（出典1・2）、 **CSA の整理は「trhhubsd/ARTEX か trhhubsd/ARTEXX か、報道により分かれる」として 両方を確認するよう求めている**（出典4）。 **本記録は、piyokango が GitHub のメタ情報を直接取得して確認した trhhubsd/ARTEX を採る**（出典1）。 **ただし自組織の確認にあたっては、両方の綴りで検索すること**（本記録の助言）。</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>Docker Hub の取得回数</span><div class=sm>**BadByte は11月3日時点で 7,946 回（tomicdd/artex 7,913＋congdonglinux/artex 33）、 削除時点の最終値として約 9,131 回と 45 回を記録している**（出典2）。 **piyolog は削除時点の tomicdd/artex を 9,131 回とし、10月20日時点では 1,094 回だったとしている**（出典1）。 **数え方の違いではなく時点の違いだが、いずれも「取得回数」であって 導入環境数でも利用者数でもない**（本記録の注記）〈重要〉。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>バックドア入りイメージが押し込まれた日時の確度</span><div class=sm>**BadByte は Docker Hub のメタ情報から 2026年10月8日19:41 UTC を示す**（出典2）。 **一方 CSA は「押し込まれた日付はおおむね10月8日と推定されるもので、 確認された値ではない」としている**（出典4）。 **本記録は、アカウント作成からイメージ公開までを分単位で示している BadByte の値を採る**（出典2）。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>バックドアの影響がホストに及ぶか</span><div class=sm>**BadByte は「攻撃者が得るのはコンテナ内の root 権限」とする**（出典2。 piyolog も同旨・出典1）。 **CSA は「配備の仕方によってはホストにも及びうる」と補足している**（出典4）。 **両者は矛盾しない**（本記録の整理）—— **既定構成ではコンテナ内にとどまるが、特権コンテナやホストのソケット共有を 行っている環境では境界を越えうる、という読み方になる。**</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>「バックドアはない」という維持者の発言</span><div class=sm>**sharenjun/ARTEX-main の維持者は2026年11月4日に「イメージにバックドアはない」と 投稿したが、翌日には「最初にプッシュした時点で変えた」と返答している**（出典1）。 **設定ファイルの最後の変更は10月9日の維持者自身のコミットであり、 12月24日時点では別のイメージを指している**（出典1）。 **本記録は、この発言の食い違いを「複製の維持者が自分のリポジトリの 参照先を把握していなかった可能性」として記録にとどめる** （意図の有無は判断材料が無い・本記録の整理）。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>BadByte の報告書本文の取得</span><div class=sm>**本記録の作成者は出典2の URL に対し、ブラウザ相当の User-Agent を付けた curl で HTTP 403 を受けた**（2026年12月25日時点）。 **本文は別の取得経路（ページを読み取って答える仕組み）で読めたが、 111,561字のうち先頭100,000字までで、末尾11,561字は未読である**（本記録の確認）〈重要〉—— **取得できた範囲は output/incidents_work/primary/20261225/ に保存した。 末尾に追加の数値や指標が含まれている可能性は排除できない。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s16"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>本家が消えた穴に複製が入り、イメージの1行だけが差し替えられた</div><div class=svgwrap><svg viewBox="0 0 998 252" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,87.0 C193.0,87.0 193.0,48.0 220,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,165.0 C193.0,165.0 193.0,119.0 220,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,165.0 C295.0,165.0 295.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,48.0 C397.0,48.0 397.0,119.0 220,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,48.0 C499.0,48.0 499.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,48.0 C499.0,48.0 499.0,204.0 424,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,119.0 C295.0,119.0 295.0,197.0 220,197.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,55.0 C601.0,55.0 601.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,55.0 C703.0,55.0 703.0,133.0 628,133.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,133.0 C805.0,133.0 805.0,94.0 832,94.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,165.0 C397.0,165.0 397.0,133.0 628,133.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,133.0 C805.0,133.0 805.0,165.0 832,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,204.0 C499.0,204.0 499.0,197.0 220,197.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,204.0 C703.0,204.0 703.0,55.0 628,55.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">本家 Autumn-27</text><text x="91.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">/ARTEX（10月8日</text><text x="91.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">に非公開化・削除）</text><rect x="16" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（tomicdd </text><text x="91.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">/ trhhubsd。帰</text><text x="91.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">属は行われていない）</text><rect x="220" y="23.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="45.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公式イメージ autum</text><text x="295.0" y="59.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">n27/artex</text><rect x="220" y="87.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="109.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">バックドア入りイメージ </text><text x="295.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">tomicdd/arte</text><text x="295.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">x（10月8日19:4…</text><rect x="424" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">複製 trhhubsd/</text><text x="499.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ARTEX（compos</text><text x="499.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">e の1行を差し替え・…</text><rect x="424" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">他の複製（sharenj</text><text x="499.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">un/ARTEX-mai</text><text x="499.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">n 等。同じ変更を取り…</text><rect x="424" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">フォーク網 約630件（</text><text x="499.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">12月24日時点で同じイ</text><text x="499.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">メージを参照）</text><rect x="220" y="165.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="295.0" y="187.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Docker Hub（1</text><text x="295.0" y="201.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">1月5日に2イメージを削</text><text x="295.0" y="215.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">除）</text><rect x="628" y="23.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="703.0" y="45.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ARTEX の管理画面を</text><text x="703.0" y="59.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">運用していた組織（62台</text><text x="703.0" y="73.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">・うち日本1台）</text><rect x="628" y="101.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">管理画面（8787番ポー</text><text x="703.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ト・全インターフェースで</text><text x="703.0" y="151.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公開）</text><rect x="832" y="62.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">LLM API キー・D</text><text x="907.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">B 資格情報・署名鍵・検</text><text x="907.0" y="112.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">査対象の認証情報・記録…</text><rect x="832" y="140.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="907.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">検査を委託していた顧客組</text><text x="907.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">織（公表されていない）</text><rect x="628" y="179.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="703.0" y="201.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">BadByte（11月4</text><text x="703.0" y="215.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">日に解析を公表）</text></svg></div><div class=fn>ソース（GitHub）とイメージ（Docker Hub）は別の経路で配られる。 本件で汚染されたのはイメージ側だけで、ソースは本家と一致していた。 そのため、ソースをレビューする検証では何も見つからない。 イメージ削除後も、イメージを指す参照（630件のフォーク）は残り続けている。</div></div></div>
+<div class="blk " id="s17"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**10月23日に利用者から Issue で疑いが指摘されたが、翌日リポジトリの 所有者がこれを閉じた**（出典1・2）〈重要〉—— **検知の機会は外部から持ち込まれたのに、通報先が加害者側だった。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>イメージをタグではなくダイジェスト（sha256）で固定する<span class=sm>　**差し替えは「同じ名前で中身が違う」形で行われた**（出典2）。 **ダイジェスト固定なら、参照先の変更はファイルの差分として現れる** （本記録の評価）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>公式の配布元が消えたときに、後継を名乗る第三者の複製へ乗り換えない<span class=sm>　**本件で差し替えが行われたのは、本家の非公開化表明から10時間足らずの 時間帯である**（出典1・2）〈重要〉—— **「開発が止まったので後継へ」という判断が、最も危険な時間帯に行われる** （本記録の評価）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>ソースから自分でビルドする<span class=sm>　**GitHub に置かれたソースは本家と一致しており、バックドアは ビルド済みイメージだけにあった**（出典2）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**公式のクライアントがログインで送るのはユーザー名とパスワードだけであり、 captcha というキーを含むログイン要求は本来現れない**（出典1・2）〈重要〉—— **アプリケーション層のログを見ていれば兆候として拾えたが、 通信上は「失敗したログイン」に見えるため、認証失敗の監視では引っかからない。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>管理画面のログイン要求のパラメータ名を監視し、未知のキーを警報にする<span class=sm>　**BadByte が挙げた唯一の実用的な兆候がこれである**（出典1・2）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>管理画面を公開網に出さない（全インターフェースでの待ち受けをやめる）<span class=sm>　**差し替えられた複製の構成は8787番ポートをすべてのインターフェースで 公開していた**（出典1）。**認証前コマンド実行は、到達できなければ使えない** （本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">公表されていない</span><div class=sm>**コンテナ内での実行を検知できたかに関する記述はない**（出典2。本記録の確認）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>コンテナを非 root で動かし、ケーパビリティを落とす<span class=sm>　**CSA は非 root 実行とケーパビリティの削減を推奨している**（出典4）。 **本件のイメージは root で動く構成だった**（出典2）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**コンテナ内のファイル読み取りは、外部からは観測できない**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>秘密情報をワーカーコンテナに置かず、外部の金庫から都度取得する<span class=sm>　**CSA は「秘密情報をワーカーコンテナの外に出す」ことを推奨している**（出典4）。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>侵害が疑われた時点で、そのインスタンスが触れた資格情報をすべて入れ替える<span class=sm>　**BadByte は DB 資格情報・LLM と検索の API キー・JWT 署名鍵・ プロキシ資格情報・MCP サーバーのトークン・通知用の資格情報を すべて入れ替えるよう求めている**（出典2）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">永続化</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**バージョンが &quot;dev&quot; と表示されることは、公式リリースを使っていない 兆候として見分けられた**（出典2。本記録の整理）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>その場で更新せず、検証済みの出所から作り直す<span class=sm>　**BadByte は「更新ではなく再構築」を求めている**（出典2）—— **データとスキルは再 pull をまたいで残るため、更新は侵害を引き継ぐ**（出典2）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">検知回避</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**3つのうち②③は設計された回避だが、①は「ソースを見て安心する」という 利用者側の検証手順の穴を突いたものである**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>配布物（イメージ）の署名・ダイジェストを検証する。ソースの一致で代替しない<span class=sm>　**CSA は cosign / Notation による署名検証と、信頼できる上流コミットとの 差分確認を推奨している**（出典4）〈重要〉—— **ソースとイメージは別の成果物であり、片方の検証はもう片方を保証しない** （本記録の評価）。</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s18"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**BadByte はトリガーの印の文字列を公開せず、検知の兆候 （captcha というキーを含むログイン要求）だけを公開した**（出典1・2）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録は、この判断を妥当と評価する**〈重要〉—— **公表時点で62台中46台が未入替であり、印の公開は被害を増やす側に働く。 代わりに公開された「captcha キーを含むログイン要求」という兆候は、 印を知らなくても自組織のログで検査できる形になっている**（本記録の評価）。</td></tr><tr><td>**Docker は BadByte の依頼を受けて、公表の翌日（11月5日）に2つのイメージを 削除した**（出典1・2）。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>**本記録は部分的に機能したと評価する**〈重要〉—— **新規配布は止まったが、12月24日時点でも630件のフォーク元が 同じイメージを指したままであり、「参照は残り続ける」という 供給網の性質そのものには手が届いていない**（出典1。本記録の評価）。</td></tr></tbody></table></div></div>
+<div id="s19"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>「公式の配布が止まった」という知らせを、乗り換えの合図にしない</div><div class=lw>**本件では、本家の非公開化表明から10時間足らずのうちに、 後継を名乗る複製がバックドア入りイメージを配り始めた**（出典1・2）〈重要〉—— **利用者が一斉に代替を探す時間帯こそが、最も危険な時間帯である。**</div><div class=la><b>取るべき行動</b> **自社で使っているオープンソースの道具について、 「上流が止まったときに誰の判断で乗り換えるか」を事前に決めておく。** 乗り換え先の候補は、Issue の数やスターの数ではなく、 **配布物の署名の有無とメンテナの身元**で選ぶ。 **判断が付かない間は、手元にある検証済みの版を凍結して使い続ける** （更新が止まった既知の版のほうが、出所不明の新しい版より安全なことがある）。</div></li><li><div class=lp>検査を委託した先が何を使っているかは、自社の資格情報の置き場所の問題である</div><div class=lw>**侵害されたコンテナには、検査対象の認証情報・検査結果・記録した通信が 置かれていた**（出典2）〈重要〉—— **自組織が ARTEX を使っていなくても、ペネトレーションテストの委託先が 使っていれば、自社の資格情報と未修正の脆弱性一覧がそこにある。**</div><div class=la><b>取るべき行動</b> **ペネトレーションテストの委託契約に「検査に使う道具の出所と更新方法」 「検査用資格情報の保管場所と検査後の失効」「検査結果の保管期間と暗号化」を 明記させる。** 委託先の道具が侵害された場合の通知義務も同時に入れる。 **検査用に発行した資格情報は、検査終了後に必ず失効させる** （有効なまま残っていれば、委託先の侵害がそのまま自社の侵害になる）。</div></li><li><div class=lp>「人の承認を要求する設定だから安全」は、承認の仕掛けが侵害範囲の内側にあるときに崩れる</div><div class=lw>**CSA は、ARTEX の承認キューが侵害されたアプリケーションの中で動くことを 指摘している**（出典4）〈重要〉—— **自律的に動く道具の安全装置が、その道具自身の中にある限り、 道具が乗っ取られれば安全装置も乗っ取られる。**</div><div class=la><b>取るべき行動</b> **自律的に動作する道具（AI エージェント基盤を含む）を導入する際は、 承認・制限・監査の仕掛けがその道具の外にあるかを確認する。** 外に無い場合は、ネットワーク側の出口制限や、 資格情報の有効範囲の絞り込みで外側から縛る。</div></li><li><div class=lp>侵害の有無が「確認できない」設計の道具があることを、リスク評価の前提に入れる</div><div class=lw>**本件のバックドアは外部へ通信せず、通信上は失敗したログインに見え、 実行は root で行われる**（出典2）〈重要〉—— **公表から2か月近く経っても、悪用された件数も持ち出された情報も 誰も把握できていない**（本記録の確認）。</div><div class=la><b>取るべき行動</b> **「侵害されたら気づけるか」を導入判断の項目に加える。** アプリケーション層のログ（ログイン要求のパラメータを含む）を 外部の保全先へ送っていない道具は、侵害の有無を事後に確かめられない。 **気づけない道具は、使う範囲と保持させる秘密を絞る。**</div></li></ul></div></div>
+<div id="s20"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>イメージはタグではなくダイジェストで固定する——ソースの一致は何も保証しない</div><div class=lw>**バックドアはビルド済みイメージだけにあり、GitHub 上のソースは本家と 一致していた**（出典2）〈重要〉—— **「ソースを読んで確かめた」という検証はこのバックドアを素通りする。 差し替えは「同じ名前で中身が違う」形で行われたため、 タグ参照のままでは差分として現れない。**</div><div class=la><b>取るべき行動</b> **compose ファイル・Kubernetes マニフェスト・Dockerfile の FROM を すべて sha256 ダイジェスト指定に変える。** 署名のあるイメージは cosign / Notation で検証する（出典4）。 **検証済みのイメージは社内のレジストリにミラーし、 外部レジストリから直接 pull する経路を塞ぐ。**</div></li><li><div class=lp>管理画面を全インターフェースで待ち受けさせない——既定値を疑う</div><div class=lw>**差し替えられた複製の構成は8787番ポートをすべてのインターフェースで 公開するものだった**（出典1）〈重要〉—— **認証前コマンド実行の脆弱性は、到達できなければ使えない。 実際、BadByte が数えられたのは公開網に出ていた62台だけである。**</div><div class=la><b>取るべき行動</b> **自組織が動かしているコンテナの待ち受けアドレスを棚卸しし、 0.0.0.0 での待ち受けを 127.0.0.1 またはプライベート網に限定する。** 外部からの到達が必要な場合は、前段にアクセス制御層（認証プロキシ・ IP 制限）を置く。**既定値のまま公開しない。**</div></li><li><div class=lp>ログイン要求のパラメータ名を監視対象にする</div><div class=lw>**公式のクライアントがログインで送るのはユーザー名とパスワードだけであり、 captcha というキーを含むログイン要求は本来現れない**（出典1・2）〈重要〉—— **これが BadByte の挙げた唯一の実用的な兆候である。 通信上は失敗したログインに見えるため、認証失敗の件数を数えるだけでは拾えない。**</div><div class=la><b>取るべき行動</b> **認証端点に送られてくるパラメータ名の集合を把握し、 未知のキーが現れたら警報にする。** WAF やアプリケーションログで、ログイン要求のボディのキー名を記録する。 **値そのものは記録しない**（認証情報がログに残るため）。</div></li><li><div class=lp>侵害が疑われたコンテナは「更新」せず作り直す</div><div class=lw>**内蔵の更新用スクリプトを使っても同じイメージを取り直すため、 バックドアは消えなかった**（出典1・2）〈重要〉—— **データとスキルは再 pull をまたいで残るので、 更新は侵害を引き継ぐ**（出典2）。</div><div class=la><b>取るべき行動</b> **疑わしいコンテナは停止し、検証済みの出所から新規に構築する。** 同時に、そのコンテナが保持していた秘密情報（DB 資格情報・API キー・ 署名鍵・プロキシ資格情報・MCP トークン・通知用資格情報）を **すべて入れ替える**（出典2）。 **永続ボリューム内のプロンプト・スキル・ツール定義の改変も確認する。**</div></li><li><div class=lp>バージョン表示が &quot;dev&quot; のビルドを本番で動かさない</div><div class=lw>**バックドア入りバイナリは自身のバージョンを &quot;dev&quot; と名乗っていた**（出典2）—— **公式リリースを使っていないことを示す、取得後でも確認できる兆候である** （本記録の整理）。</div><div class=la><b>取るべき行動</b> **稼働中のコンテナでバージョン表示を確認し、 公式のリリース番号と一致しないビルドを洗い出す。** ビルド時刻・コミットハッシュ・リリースタグの3つが 公式の値と一致することを、導入時の確認項目にする。</div></li></ul></div></div>
+<div class="blk " id="s21"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> コンテナイメージをタグ（latest や安定版の名前）で参照しており、 ダイジェストでの固定も署名検証も行っていない経路が1つでもある</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> 上流の開発が止まった、または配布元が消えたオープンソース部品を抱えており、 「後継」や「コミュニティ版」を名乗る第三者の複製へ乗り換えた（または 乗り換えを検討している）</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 管理画面や操作コンソールを持つ道具を、既定の待ち受け設定 （全インターフェース・既定ポート）のまま動かしている</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> ペネトレーションテストや脆弱性診断を外部に委託しており、 委託先が検査に使う道具の出所・更新方法・結果の保管場所を把握していない</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> アプリケーション層のログ（ログイン要求のパラメータ名を含む）を 外部の保全先へ送っておらず、コンテナ内に残しているだけである</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 自律的に動く道具（AI エージェント基盤を含む）を、 その道具自身が持つ承認キューや制限設定に依存して運用している</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s22"><h3>出典</h3><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年11月5日 22:05 CET CERT-EU</span> <a href="https://cert.europa.eu/blog/from-penetration-testing-to-cyber-threat-beware-of-artex" target="_blank" rel="noreferrer noopener nofollow">From Penetration Testing to Cyber Threat: Beware of ARTEX</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**公的機関による注意喚起**。「公開されている ARTEX は公式の上流リリースではなく 独立したフォークである」と明記し、ARTEX が範囲の遵守を 設定ルールとモデル自身に依存しており**技術的な強制が無い**ことを指摘している。 **バックドアそのものには触れていない**〈重要〉。本文は output/incidents_work/primary/20261225/INC-2026-1891__02_certeu_beware_of_artex.txt に保存。）</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年11月6日 Cloud Security Alliance（CSA Labs）</span> <a href="https://labs.cloudsecurityalliance.org/research/csa-research-note-trojanized-offensive-ai-tooling-20261106-c/" target="_blank" rel="noreferrer noopener nofollow">Trojanized Offensive AI Tooling: The ARTEX Docker Backdoor</a> <span class="b kind">調査レポート</span><span class=sm>（**二次の整理だが、防御側の視点を補う**。承認キューが侵害範囲の内側で動く問題、 非 root 実行とケーパビリティ削減、署名検証（cosign / Notation）、 イメージの社内ミラーを推奨している。 **「BadByte による一次公表を見つけられなかった」と記しており、 技術詳細を報道経由に依拠している点に注意**（出典2が一次である）。）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月25日 06:43 UTC piyolog</span> <a href="https://piyolog.hatenadiary.jp/entry/2026/12/25/154345" target="_blank" rel="noreferrer noopener nofollow">GitHub上に残る「ARTEX」の複製と派生版についてまとめてみた</a> <span class="b kind">ブログ</span><span class=sm>（**本記録の起点となった資料**。バックドア入りイメージの流れを日本時間で 分単位に整理し、2026年12月24日時点の残存状況（630件のフォーク元が なお同じイメージを指していること）を自ら GitHub の API で確認している。 **BadByte の解析（出典2）を出典13として参照している。**）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年11月4日 BadByte</span> <a href="https://badbyte.io/artex-backdoor-docker-image/" target="_blank" rel="noreferrer noopener nofollow">ARTEX Backdoor: 7,946 Pulls of a Trojanized Docker Image Handing Out Root Shells</a> <span class="b kind">調査レポート</span><span class=sm>（**バックドアの一次解析**。タイムライン（UTC）・バックドアの仕組み・ バイナリの SHA-256・取得回数・観測した管理画面の台数・推奨対応を示す。 **本記録の作成者は curl では HTTP 403 を受け、別経路で本文の先頭100,000字を 読み取った**〈齟齬6〉。取得できた範囲は output/incidents_work/primary/20261225/INC-2026-1891__01_badbyte_artex_backdoor_docker_image.txt に保存。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s23"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月25日</span> <span class="b rev">新規作成</span> piyolog の集計（出典1）を起点に、BadByte の一次解析（出典2）・ CERT-EU の注意喚起（出典3）・CSA の整理（出典4）を取得して作成。 出典2は curl で HTTP 403 のため別経路で先頭100,000字を読み取り、 出典3は本文を取得して保存した。 **悪用件数・持ち出された情報・運用者の身元はいずれも公表されておらず、 unknowns に明示した。**</li></ul></div></div>
+<div class="blk " id="s24"><h3>タグ</h3><span class="b tag">artex</span><span class="b tag">supply_chain</span><span class="b tag">docker</span><span class="b tag">backdoor</span><span class="b tag">container_image</span><span class="b tag">ai_agent</span><span class="b tag">offensive_tooling</span><span class="b tag">unauthenticated_rce</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-25 18:22 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
