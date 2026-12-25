@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>MongoDB Ops Managerに認証回避 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1878</span>MongoDB Ops Managerに認証回避</h1>
+<header class="site-header">
+  <p class="subtitle">**MongoDB Ops Manager のパスワード再設定機能に Unicode の大文字小文字の扱いの食い違いがあり、
+自己登録が有効な導入環境（既定値）では、認証されていない第三者が他の利用者——
+最上位権限の Global Owner を含む——のパスワードを設定できる（CVE-2026-155101・
+CVSS 4.0 で 9.3／CVSS 3.1 で 9.8・CWE-178）。
+修正版 9.0.3／8.0.29 は2026年12月3日に出ていたが、脆弱性の内容が公表されたのは
+19日後の12月22日で、それまで変更履歴には「パスワード再設定機能の Unicode の
+大文字小文字の扱いの食い違いを修正」としか書かれていなかった。**</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月22日（CVE レコードの公開。修正版の出荷は12月3日）</span>
+  <span>最終更新: 2026年12月25日</span>
+</div>
+
+<div class="lead"><p><strong>一次公表は2つある。いずれも MongoDB 自身のものである。</strong></p>
+<p><strong>① CVE レコード CVE-2026-155101（採番機関＝MongoDB・出典1。原文英語を日本語に訳した）</strong></p>
+<ul>
+<li><strong>題名</strong>: 「A case-fold twin's reset token sets the Global Owner's password」（大文字小文字をたたんだ双子アカウントの再設定トークンが Global Owner のパスワードを設定する）</li>
+<li><strong>説明</strong>: 「<strong>MongoDB Ops Manager のパスワード再設定機能における Unicode の大文字小文字の扱いの食い違いにより、自己登録が有効な（既定の）導入環境において、認証されていない第三者が、Global Owner を含む他のローカル利用者アカウントのパスワードを設定できる。これにより、Ops Manager 導入環境への全面的な管理者アクセス、すべての組織とプロジェクトにおけるデータの不正な読み取りと変更、および当該利用者のアクセス喪失が生じうる</strong>」〈重要〉</li>
+<li><strong>CWE</strong>: <strong>CWE-178: Improper Handling of Case Sensitivity</strong></li>
+<li><strong>CVSS 4.0</strong>: <strong>9.3（CRITICAL）</strong> <code>CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N</code></li>
+<li><strong>CVSS 3.1</strong>: <strong>9.8（CRITICAL）</strong> <code>CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</code></li>
+<li><strong>対象</strong>: <strong>Ops Manager 9.0.0 以上 9.0.3 未満</strong>、<strong>8.0.0 以上 8.0.29 未満</strong>（既定の状態は「影響なし」）</li>
+<li><strong>日付</strong>: 予約 <strong>2026年12月17日</strong>／公開 <strong>2026年12月22日 17:50 UTC</strong>／更新 <strong>2026年12月24日</strong></li>
+<li><strong>CISA ADP（Vulnrichment）の SSVC 評価</strong>: 「exploitation: <strong>none</strong>（悪用は観測されていない）／automatable: <strong>yes</strong>（自動化できる）／technical impact: <strong>total</strong>（技術的影響は全面的）」〈重要〉</li>
+<li><strong>参照先</strong>: Ops Manager Server 変更履歴の 9.0.3 と 8.0.29 の項（出典2）</li>
+</ul>
+<p><strong>② Ops Manager Server 変更履歴（出典2。原文英語を日本語に訳した）</strong></p>
+<ul>
+<li><strong>Ops Manager Server 9.0.3 — Released 2026-12-03</strong>、<strong>Ops Manager Server 8.0.29 — Released 2026-12-03</strong>〈重要〉</li>
+<li>両版の Bug Fixes 欄に同一の1行: 「<strong>パスワード再設定機能における Unicode の大文字小文字の扱いの食い違いを修正する（CVE-2026-155101）</strong>」</li>
+<li>同じ欄には別の脆弱性修正も並ぶ: 「<strong>Ops Manager に同梱されたサードパーティ Java ランタイムのメモリ安全性の弱点を修正する（CVE-2026-155099）</strong>」ほか、CVE-2026-59171 などの一覧</li>
+<li><strong>変更履歴には、認証不要であること・Global Owner を奪取できること・自己登録が既定で有効であることのいずれも書かれていない</strong>（本記録の確認）〈重要〉</li>
+</ul></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>「case-fold twin（大文字小文字をたたんだ双子）」の具体的な成立条件</span><span class="b rsn">公表されていない</span></li><li><span class=ui>脆弱性の報告者・発見の経緯、および修正から公表までの19日間の理由</span><span class="b rsn">公表されていない</span></li><li><span class=ui>影響を受ける導入組織数・日本国内の導入状況</span><span class="b rsn">公表されていない</span></li><li><span class=ui>実環境での悪用の有無</span><span class="b rsn">公表されていない</span></li><li><span class=ui>KEV（既知の悪用脆弱性カタログ）への収載の有無</span><span class="b rsn">公表されていない</span></li><li><span class=ui>緩和策 `mms.user.invitationOnly=true` が MongoDB 自身の推奨かどうか</span><span class="b rsn">検証できない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>MongoDB, Inc.</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Ops Manager 9.0.0〜9.0.2／8.0.0〜8.0.28 を運用する組織（範囲は公表されていない）</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>CISA（SSVC 評価の付与）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVSS 4.0 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9.3<span class=fu>点</span></div><div class=fn>**`CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N`・
+深刻度 CRITICAL**（出典1）〈重要〉——
+**採点者は MongoDB（CNA）自身である。
+`PR:N`（権限不要）・`UI:N`（利用者の関与不要）・`AC:L`（攻撃条件は低）であり、
+対象に到達できれば成立する。**
+</div></div><div class=fig><div class=fh><span class=fl>CVSS 3.1 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9.8<span class=fu>点</span></div><div class=fn>**`CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`・深刻度 CRITICAL**（出典1）——
+**同じ脆弱性に2つの版で採点が併記されている。
+3.1 のほうが高く見えるが、これは尺度の違いであって重大性の差ではない**（本記録の補足）。
+</div></div><div class=fig><div class=fh><span class=fl>修正版の出荷から脆弱性の内容が公表されるまでの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>19<span class=fu>日</span></div><div class=fn>**2026年12月3日（9.0.3／8.0.29 の公開・出典2）から
+2026年12月22日（CVE レコードの公開・出典1）まで19日**（本記録の算出）〈重要〉——
+**この間、変更履歴の1行しか手がかりが無く、
+管理者は「急いで当てるべきもの」と判断できなかった**（本記録の指摘）。
+</div></div><div class=fig><div class=fh><span class=fl>【背景】Shodan が捕捉しているインターネット露出 MongoDB サーバー数</span><span class="b conf">最少</span><span class="b org">報道値</span></div><div class=fv>157,000<span class=fu>台</span></div><div class=fa>2026年12月24日（報道時点） 時点</div><div class=fn>**「Shodan は現在15万7,000台を超えるインターネット露出 MongoDB サーバーを
+捕捉している」**（出典4）〈重要〉——
+**これは本事案の影響範囲ではない。** 出典4 自身が
+「そのうち何台がハニーポットか、Ops Manager コンソールをインターネットに
+晒しているかの情報は無い」と断っている。
+**本件の対象は MongoDB サーバーではなく Ops Manager の管理コンソールである。
+scope を background としたのはこのためである**（本記録の判断）〈齟齬2〉。
+</div></div><div class=fig><div class=fh><span class=fl>【背景】Shodan 上で修正版 8.0.29 に更新済みとされる台数</span><span class="b conf">確定</span><span class="b org">報道値</span></div><div class=fv>255<span class=fu>台</span></div><div class=fa>2026年12月24日（報道時点） 時点</div><div class=fn>**「Shodan によれば、修正済みの Ops Manager 8.0.29 に更新済みで
+これまでに保護されたインスタンスはわずか255件である」**（出典4）——
+**母数が不明なため適用率としては読めない。
+また 9.0.3 への更新分は含まれていない**（本記録の指摘）〈齟齬2〉。
+**本記録はこの値を適用の遅れの証拠としては扱わない。**
+</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**公表されているのは成立条件と帰結であり、実際の攻撃は報告されていない**
+（出典1・4。本記録の整理）〈重要〉——
+**成立すれば、認証も利用者の関与も無しに、管理基盤の最上位アカウントが奪われる。**
+</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class="b conf">確認済</span><span class=srcs>[1] [4]</span></div><div>**認証されていない第三者が、自己登録が有効な（既定の）Ops Manager に
+アカウントを登録する。利用者名または識別子が、既存利用者のそれと
+Unicode の大文字小文字の変種だけで異なる形にする**（出典1・4）〈重要〉。
+</div><div class=fn>根拠: **「on installations where self-registration is enabled (the default)」（出典1。原文英語）。**
+**報道の敷衍: 「攻撃者は『case-fold twin』アカウント（利用者名または識別子が、
+大文字小文字の Unicode 文字の変種を除いて対象利用者のものと一致するもの）を
+登録できる」（出典4。原文英語。MongoDB の記述かは判別できない）**〈齟齬1〉。
+</div></li><li><div class=stg><span class="b stage">2. 認証情報アクセス</span><span class="b conf">確認済</span><span class=srcs>[1] [4]</span></div><div>**登録したアカウント宛のパスワード再設定トークンを使い、
+Unicode の大文字小文字の扱いの食い違いを介して、
+対象の既存アカウント——Global Owner を含む——のパスワードを設定する**（出典1・4）〈重要〉。
+</div><div class=fn>根拠: **「A Unicode case-handling mismatch in the password reset feature of MongoDB Ops Manager
+lets an unauthenticated party ... set the password of another local user account,
+including the Global Owner.」（出典1。原文英語）。**
+</div></li><li><div class=stg><span class="b stage">3. 権限昇格</span><span class="b conf">確認済</span><span class=srcs>[1] [4]</span></div><div>**Global Owner のパスワードを掌握することで、Ops Manager コンソールの
+全面的な管理者権限を得る。Global Owner は管理コンソールの最上位権限である**（出典1・4）。
+</div><div class=fn>根拠: **「This may result in full administrative access to the Ops Manager installation」
+（出典1。原文英語）。**
+</div></li><li><div class=stg><span class="b stage">4. 収集</span><span class="b conf">確認済</span><span class=srcs>[1] [4]</span></div><div>**すべての組織とプロジェクトにおいて、データを不正に読み取り、変更する。
+また正規の管理者はアクセスを失う**（出典1）〈重要〉——
+**Ops Manager はスナップショットとポイントインタイムリカバリを扱うため、
+バックアップも管理者権限の射程に入る**（出典4。本記録の整理）。
+</div><div class=fn>根拠: **「unauthorized reading and changing of data in every organization and project,
+and loss of access for the affected user.」（出典1。原文英語）。**
+**「Taking over a Global Owner account grants the attackers full administrative control
+over the Ops Manager console, allowing them to read or modify data across every managed
+organization and project while locking out legitimate admins.」（出典4。原文英語）。**
+</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**修正版（9.0.3／8.0.29）を2026年12月3日に出荷し、
+CVE 識別子を12月17日に予約、12月22日に内容を公開した**（出典1・2）〈重要〉。
+</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **詳細を伏せれば悪用までの時間を稼げるが、
+管理者は「これが急ぐべき更新か」を判断できない**（本記録の評価）〈重要〉——
+**12月3日から12月22日までの19日間、手がかりは
+「パスワード再設定機能における Unicode の大文字小文字の扱いの食い違いを修正する」
+という1行だけだった。同じ Bug Fixes 欄には、同梱 Java ランタイムの
+メモリ安全性の修正（CVE-2026-155099）や他の CVE が同じ体裁で並んでいる（出典2）。**
+</div></li><li><div class=ui>**公表は CVE レコードのみで、独立したセキュリティ勧告は出していない。
+緩和策（自己登録の無効化・コンソールの到達制限・ログ確認）は
+本記録が確認した一次資料には含まれない**（出典1・2。本記録の確認）〈重要・齟齬3〉。
+</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **CVE レコードは機械可読で脆弱性管理の仕組みに自動で流れる一方、
+「いま更新できない組織が何をすべきか」は書けない**（本記録の評価）——
+**報道（出典4）が設定キーまで示して補ったが、
+その出所が MongoDB なのかは本記録では確認できていない。**
+</div></li></ul></div>
+<section id="s6"><h2>認証も利用者の関与も要らずに、管理基盤の最上位アカウントが奪われる<span class="b slot">概観</span></h2><p>MongoDB は2026年12月22日、Ops Manager の脆弱性 <strong>CVE-2026-155101</strong> を公開した（出典1）。Ops Manager は、自己運用（オンプレミス）の MongoDB を配備・監視・バックアップするための管理基盤である（出典4）。クラウド版の MongoDB Atlas は対象ではない。</p>
+<p>説明はこうである（出典1。原文英語を日本語に訳した）。</p>
+<blockquote>
+<p>「<strong>MongoDB Ops Manager のパスワード再設定機能における Unicode の大文字小文字の扱いの食い違い</strong>により、<strong>自己登録が有効な（既定の）導入環境</strong>において、<strong>認証されていない第三者</strong>が、<strong>Global Owner を含む</strong>他のローカル利用者アカウントのパスワードを設定できる。これにより、<strong>Ops Manager 導入環境への全面的な管理者アクセス</strong>、<strong>すべての組織とプロジェクトにおけるデータの不正な読み取りと変更</strong>、および<strong>当該利用者のアクセス喪失</strong>が生じうる」</p>
+</blockquote>
+<p>採点は <strong>CVSS 4.0 で 9.3</strong>（<code>AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H</code>）、<strong>CVSS 3.1 で 9.8</strong>（<code>AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</code>）。いずれも CRITICAL で、<strong>採点者は MongoDB 自身</strong>（CNA）である（出典1）。</p>
+<p>重いのは3点が重なっていることである（本記録の整理）—— <strong>①権限も利用者の関与も不要</strong>（<code>PR:N</code>・<code>UI:N</code>）、<strong>②成立の前提である自己登録が「既定」で有効</strong>、<strong>③奪われるのが管理コンソールの最上位権限</strong>。</p></section>
+<section id="s7"><h2>「大文字小文字をたたむと同じになる双子」を作って、再設定トークンを横取りする<span class="b slot">原因・手口</span></h2><p>CWE は <strong>CWE-178（Improper Handling of Case Sensitivity）</strong> である（出典1）。CVE の題名が構図を端的に示している——「<strong>A case-fold twin's reset token sets the Global Owner's password</strong>」（大文字小文字をたたんだ双子アカウントの再設定トークンが Global Owner のパスワードを設定する）。</p>
+<p>ここから読み取れるのは、<strong>アカウントの同一性を判定するときと、パスワード再設定トークンを突き合わせるときとで、Unicode の正規化（case folding）の扱いが食い違っている</strong>という構造である（本記録の読み）。片方では「別のアカウント」と見なされて登録でき、もう片方では「同じアカウント」と見なされてトークンが通る。</p>
+<p>ただし、<strong>MongoDB はこれ以上の技術的詳細を示していない</strong>〈未確定1〉。報道（出典4）は「利用者名または識別子が、大文字小文字の Unicode 文字の変種を除いて対象利用者のものと一致するアカウント」と敷衍しているが、これが MongoDB の記述なのか記者の解釈なのかは、本記録では判別できない〈齟齬1〉。</p>
+<p>実務上の帰結は、<strong>「自組織の管理者名はこの条件に当てはまるか」を事前に切り分けられない</strong>ことである（本記録の指摘）。</p></section>
+<section id="s8"><h2>修正版は12月3日に出ていた。ただし変更履歴の1行からは緊急度が読めなかった<span class="b slot">対策・注意喚起</span></h2><p>ここが本件のもう一つの論点である（本記録の評価）。</p>
+<p>Ops Manager Server <strong>9.0.3</strong> と <strong>8.0.29</strong> はいずれも <strong>2026年12月3日</strong>に公開されている（出典2）。両版の Bug Fixes 欄に入っていたのは、次の1行だけである。</p>
+<blockquote>
+<p>「<strong>パスワード再設定機能における Unicode の大文字小文字の扱いの食い違いを修正する（CVE-2026-155101）</strong>」（出典2。原文英語を日本語に訳した）</p>
+</blockquote>
+<p>この1行には、<strong>認証不要であること</strong>も、<strong>Global Owner を奪取できること</strong>も、<strong>自己登録が既定で有効であること</strong>も書かれていない。しかも同じ欄には、同梱 Java ランタイムのメモリ安全性の修正（CVE-2026-155099）や CVE-2026-59171 などが<strong>同じ体裁で並んでいる</strong>（出典2）。</p>
+<p>CVE の内容が公開されたのは<strong>19日後の12月22日</strong>である（出典1。本記録の算出）。つまり <strong>12月3日から12月22日まで、管理者には「急いで当てるべきもの」と判断する材料が無かった</strong>。</p>
+<p>MongoDB が CVE 識別子を予約したのは12月17日で、修正版の出荷から14日後である（出典1）。</p></section>
+<section id="s9"><h2>Shodan の「15万7,000台」は本件の影響範囲ではない<span class="b slot">被害規模・影響範囲</span></h2><p>報道（出典4）は「Shodan は現在15万7,000台を超えるインターネット露出 MongoDB サーバーを捕捉している」と伝え、あわせて「修正済みの 8.0.29 に更新済みで保護されたインスタンスはわずか255件」としている。</p>
+<p>本記録はこの2つの数値を<strong>背景値（background）</strong>として記録し、影響範囲としては扱わない（本記録の判断）〈齟齬2〉。理由は3つある。</p>
+<ol>
+<li><strong>対象が違う。</strong> 本件の脆弱性は <strong>Ops Manager の管理コンソール</strong>にある。Shodan が数えているのは <strong>MongoDB サーバー</strong>である。</li>
+<li><strong>出典4 自身が留保している。</strong> 「そのうち何台がハニーポットか、Ops Manager コンソールをインターネットに晒しているかの情報は無い」</li>
+<li><strong>255件は 8.0.29 のみで、9.0.3 への更新分を含まない。</strong> 母数も不明なので適用率としては読めない。</li>
+</ol>
+<p>一次公表に記載があるのは<strong>バージョン範囲だけ</strong>で、導入組織数・業種・地域はいずれも示されていない（出典1・2）〈未確定3〉。</p></section>
+<section id="s10"><h2>悪用は観測されていないが、「自動化できる」と評価されている<span class="b slot">評価・解釈</span></h2><p>CVE レコードには CISA ADP（Vulnrichment）の SSVC 評価が付いている（出典1）。</p>
+<ul>
+<li><strong>exploitation: none</strong> — 悪用は観測されていない</li>
+<li><strong>automatable: yes</strong> — 自動化できる</li>
+<li><strong>technical impact: total</strong> — 成功すれば技術的影響は全面的</li>
+</ul>
+<p>報道（出典4）も「CVE-2026-155101 はまだ実環境で活発に悪用されていない」としつつ、MongoDB サーバーが過去に自動化されたデータ恐喝攻撃の標的になってきたこと、1年前の <strong>CVE-2025-14847（通称 MongoBleed）</strong> が <strong>2025年12月29日に KEV へ収載され</strong>、連邦民生行政機関に3週間以内の修正が命じられたことを併記している。</p>
+<p>以下は本記録の評価である。<strong>「automatable: yes」が意味するのは、自己登録が有効な公開コンソールを探す走査と、双子アカウントの登録・再設定の試行が、どちらも機械にやらせられるということである。</strong> <code>PR:N</code>・<code>UI:N</code> なので、攻撃者側に用意するものが無い。悪用が始まるとすれば、観測されるのは「個別の標的への侵入」ではなく「走査と一括の乗っ取り」の形になりうる。</p>
+<p>一方で軽減の筋も単純である。<strong>到達範囲を絞る</strong>か、<strong>自己登録を切る</strong>か、<strong>更新する</strong>。どれか1つで成立条件が崩れる。</p></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>flaw_nature</th><td>**パスワード再設定の経路における、Unicode の大文字小文字の扱いの食い違いである**
+（出典1）〈重要〉——
+**CWE-178（Improper Handling of Case Sensitivity）。
+MongoDB の記述はこれ以上の技術的詳細を示していない。**
+**CVE の題名「A case-fold twin&#x27;s reset token sets the Global Owner&#x27;s password」が
+示唆するのは、「大文字小文字をたたむと既存利用者と同一になる名前で別アカウントを作り、
+そのアカウント宛に発行された再設定トークンで、既存利用者のパスワードを上書きする」
+という流れである**（本記録の読み。題名と説明からの解釈であり、
+MongoDB が手順として書いているわけではない）〈未確定1〉。
+<div class=fn>**成立の前提は「自己登録（self-registration）が有効であること」で、
+MongoDB はこれを『既定（the default）』と明記している**（出典1）〈重要〉——
+**つまり、設定を変えていない導入環境はすべて対象になる。**
+</div></td></tr><tr><th>flaw_nature_confidence</th><td>確認済み</td></tr><tr><th>impact_scope</th><td>**Ops Manager 9.0.0 以上 9.0.3 未満、および 8.0.0 以上 8.0.28 以下**（出典1）——
+**影響は MongoDB の記述で3つ挙げられている（原文英語を日本語に訳した）。
+①「Ops Manager 導入環境への全面的な管理者アクセス」、
+②「すべての組織とプロジェクトにおけるデータの不正な読み取りと変更」、
+③「当該利用者のアクセス喪失」。**
+**Ops Manager は配下の MongoDB 配備を管理し、スナップショットと
+ポイントインタイムリカバリを扱う基盤であるため、
+管理者権限の奪取はバックアップにも及ぶ**（出典4。本記録の整理）〈重要〉。
+**クラウド版の MongoDB Atlas は対象ではない**（出典4）。
+</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **Ops Manager Server を 9.0.3 または 8.0.29 以降へ更新する。
+両版は2026年12月3日に公開済みである**（出典1・2）
+　<b>副作用:</b> **Ops Manager は配下の MongoDB 配備の監視・バックアップを担うため、
+更新中は監視とスナップショット取得が止まりうる**（本記録の評価）〈重要〉——
+**同じ版には MongoDB Agent と JDK の更新も含まれており（出典2）、
+配下のエージェント更新を伴う。検証の手間は「パスワード再設定の1行の修正」より大きい。**
+　<b>出典:</b> 1、2</div><div class=sub><b>数え方:</b> **直ちに更新できない場合、開かれた自己登録を無効化する
+（設定ファイルで `mms.user.invitationOnly=true`）**（出典4）
+　<b>副作用:</b> **招待制に切り替えると、利用者が自分でアカウントを作れなくなり、
+管理者が招待を発行する運用に変わる**（本記録の評価）——
+**なお、この緩和策は報道（出典4）に書かれているもので、
+本記録が取得した MongoDB 自身の資料（出典1・2）には見当たらない**〈齟齬3〉。
+　<b>出典:</b> 4</div><div class=sub><b>数え方:</b> **管理コンソールへの到達を VPN または内部ネットワークに限定する**（出典4）
+　<b>副作用:</b> **遠隔の運用担当者・委託先の作業経路を塞ぐことになる**（本記録の評価）〈重要〉——
+**一方で、`AV:N`・`PR:N` の脆弱性に対しては到達範囲を絞ることが最も確実な軽減になる。
+これも出典4 の記述である。**
+　<b>出典:</b> 4</div><div class=sub><b>数え方:</b> **Ops Manager のログを確認し、既存の管理者と Unicode の綴りが似た新規登録アカウント、
+および予期しないパスワード再設定イベントを探す**（出典4）
+　<b>副作用:</b> **既に侵害されていた場合、攻撃者は Global Owner として正規に操作できるため、
+配下のアプリケーション側のログでは区別できない**（本記録の評価）〈重要〉——
+**見るべきはコンソール側のアカウント生成と再設定のイベントである。**
+　<b>出典:</b> 4</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年12月3日</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**MongoDB が Ops Manager Server 9.0.3 と 8.0.29 を公開する。
+両版の Bug Fixes 欄に「パスワード再設定機能における Unicode の大文字小文字の扱いの
+食い違いを修正する（CVE-2026-155101）」の1行が入る**（出典2）〈重要〉——
+**この時点では脆弱性の説明が存在せず、変更履歴の1行からは
+認証不要の権限奪取であることが読み取れない**（本記録の指摘）。
+</td></tr><tr><td class="sm nowrap tw">2026年12月17日 14:52 UTC</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**CVE-2026-155101 の識別子が予約される（dateReserved）**（出典1）——
+**修正版の出荷から14日後である**（本記録の算出）。
+</td></tr><tr><td class="sm nowrap tw">2026年12月22日 17:50 UTC</td><td class=nowrap><span class="b kind">公表</span></td><td>**MongoDB が CVE-2026-155101 を公開する。説明・CWE-178・CVSS 4.0（9.3）・
+CVSS 3.1（9.8）・対象バージョン範囲がここで初めて示される**（出典1）〈重要〉——
+**修正版の出荷（12月3日）から19日後である**（本記録の算出）。
+</td></tr><tr><td class="sm nowrap tw">2026年12月23〜24日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**The Hacker News（12月23日・出典3）と BleepingComputer（12月24日・出典4）が報じる。
+BleepingComputer は緩和策（`mms.user.invitationOnly=true`・管理コンソールの
+VPN／内部ネットワークへの限定・ログの確認）と、Shodan による露出数を併せて伝えた**
+（出典4）。
+</td></tr><tr><td class="sm nowrap tw">2026年12月24日 00:00 UTC</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**CVE レコードが更新され、CISA ADP の SSVC 評価
+（exploitation: none／automatable: yes／technical impact: total）が付く**（出典1）。
+</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>「case-fold twin」の具体的な説明は報道にあり、一次公表には無い</span><div class=sm>**BleepingComputer（出典4）は「攻撃者は『case-fold twin』アカウント （その利用者名または識別子が、大文字小文字の Unicode 文字の変種を除いて 対象利用者のものと一致するもの）を登録し、その再設定トークンを使って 対象アカウントのパスワードを上書きできる」と具体的に書いている**（原文英語）〈重要〉—— **本記録が取得した CVE レコード（出典1）の説明と題名には、 「Unicode の大文字小文字の扱いの食い違い」「case-fold twin」という語はあるが、 この手順の記述は無い。変更履歴（出典2）にも無い。** **したがってこの説明が MongoDB の記述に由来するのか、 記者が題名から敷衍したものなのかは判別できない。 本記録は脆弱性の性質を述べる箇所で「題名と説明からの解釈」と明示して扱った**〈未確定1〉。</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>報道が示す Shodan の数値は、本事案の影響範囲とは対象が異なる</span><div class=sm>**BleepingComputer（出典4）は「Shodan は現在15万7,000台を超えるインターネット露出 MongoDB サーバーを捕捉している」「Shodan によれば、修正済みの 8.0.29 に更新済みで 保護されたインスタンスはわずか255件」と伝える**〈重要〉—— **本件の脆弱性は Ops Manager の管理コンソールにあり、MongoDB サーバーそのものではない。 出典4 自身も「そのうち何台がハニーポットか、Ops Manager コンソールを インターネットに晒しているかの情報は無い」と断っている。 また255件は 8.0.29 のみで、9.0.3 への更新分を含まない。母数も不明である。** **本記録は両方の値を scope: background として記録し、 影響範囲・適用率としては扱わない**（本記録の判断）。</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>緩和策（自己登録の無効化・到達制限・ログ確認）は報道にあり、本記録が取得した一次資料には無い</span><div class=sm>**報道（出典4）は、パッチを直ちに適用できない管理者への助言として ①`mms.user.invitationOnly=true` による自己登録の無効化、 ②管理コンソールへの到達を VPN・内部ネットワークに限定、 ③既存管理者と Unicode の綴りが似た新規アカウントと予期しない再設定イベントのログ確認、 の3つを示している**〈重要〉—— **本記録が取得した一次資料（出典1 の CVE レコード、出典2 の変更履歴）には いずれも記載が無い。MongoDB が別途セキュリティ勧告を出している可能性はあるが、 本記録はそれを確認していない。** **設定キー `mms.user.invitationOnly` 自体は Ops Manager の正規の設定項目だが、 本件の緩和策としての推奨が MongoDB の公式見解かは確認できていない。 本記録は detail.mitigations に出典4 として記載し、出所を明示した。**</div></li><li><span class="b dk">本記録による推定</span><span class=ui>「修正から公表まで19日」は本記録が2つの一次資料を突き合わせて算出したものである</span><div class=sm>**MongoDB はこの期間を自ら示していない**（本記録の確認）—— **本記録は、変更履歴（出典2）の「Ops Manager Server 9.0.3／8.0.29 — Released 2026-12-03」と、 CVE レコード（出典1）の「datePublished: 2026-12-22T17:50:29.757Z」を突き合わせて 19日と算出した。CVE 識別子の予約（dateReserved: 2026-12-17）も出典1 による。** **報道（出典3・4）はこの時間差に触れていない。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>自己登録が既定で開いている管理コンソールで、最上位権限が置き換わるまで</div><div class=svgwrap><svg viewBox="0 0 1610 252" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,126.0 C193.0,126.0 193.0,48.0 220,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,48.0 C397.0,48.0 397.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,126.0 C601.0,126.0 601.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C703.0,87.0 703.0,165.0 628,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,165.0 C805.0,165.0 805.0,126.0 832,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,126.0 C1009.0,126.0 1009.0,87.0 1036,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,87.0 C1111.0,87.0 1111.0,165.0 1036,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,87.0 C1213.0,87.0 1213.0,126.0 1240,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,126.0 C1417.0,126.0 1417.0,126.0 1444,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,126.0 C295.0,126.0 295.0,48.0 220,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,126.0 C499.0,126.0 499.0,165.0 628,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,204.0 C295.0,204.0 295.0,48.0 220,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">認証されていない第三者（</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">権限・利用者の関与とも不</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">要／AV:N・PR:N…</text><rect x="220" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="295.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Ops Manager </text><text x="295.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">管理コンソール 9.0.</text><text x="295.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">0〜9.0.2／8.0…</text><rect x="424" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">自己登録（self-re</text><text x="499.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">gistration）—</text><text x="499.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> MongoDB が「…</text><rect x="628" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">case-fold tw</text><text x="703.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">in アカウント（大文字</text><text x="703.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">小文字の Unicod…</text><rect x="628" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">パスワード再設定機能（U</text><text x="703.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">nicode の大文字小</text><text x="703.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">文字の扱いの食い違い・…</text><rect x="832" y="101.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">双子アカウント宛に発行さ</text><text x="907.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">れた再設定トークン</text><rect x="1036" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="1111.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Global Owner</text><text x="1111.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（管理コンソールの最上位</text><text x="1111.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">権限）</text><rect x="1036" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="1111.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">正規の管理者（アクセスを</text><text x="1111.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">失う／loss of a</text><text x="1111.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ccess for t…</text><rect x="1240" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">すべての組織とプロジェク</text><text x="1315.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">トのデータ（読み取り・変</text><text x="1315.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">更）</text><rect x="1444" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1519.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">配下の MongoDB </text><text x="1519.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">配備・スナップショット・</text><text x="1519.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ポイントインタイムリカ…</text><rect x="220" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="295.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">MongoDB, Inc</text><text x="295.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.（12/3 に 9.0</text><text x="295.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.3／8.0.29 を…</text><rect x="220" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="295.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CISA ADP の S</text><text x="295.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">SVC 評価: 悪用 n</text><text x="295.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">one／自動化可能 y…</text></svg></div><div class=fn>CVE レコード CVE-2026-155101（2026年12月22日公開・出典1）と Ops Manager Server 変更履歴（出典2）、および報道（出典4）の記述から構成した。 実線は一次公表に対応する記述がある経路、破線は公表されていない部分 （該当エンドポイント・正規化処理の所在・検知の可否・報道による敷衍）を示す。 本記録は観測された攻撃を描いているのではなく、 脆弱性の成立条件として書かれている内容を図にしている。 配下の MongoDB 配備とバックアップへの波及は CVE の記述（全組織・全プロジェクト）と 出典4 にもとづく本記録の整理である。</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**新規アカウントの登録はコンソール側に記録される事象である**（本記録の評価）〈重要〉——
+**出典4 が「既存の管理者と Unicode の綴りが似た新規登録アカウントを
+ログで確認する」よう勧めているのは、この段階が見える前提である。
+ただし、自己登録が既定で有効な運用では、新規登録そのものが正常な操作として流れる。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**自己登録を無効化する（`mms.user.invitationOnly=true`）**（出典4）
+</div><div class=ctl><span class="b eff">侵入を防げた</span>**コンソールへの到達を VPN・内部ネットワークに限定する**（出典4）
+</div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**パスワード再設定イベントはログに残る事象である**（本記録の評価）——
+**出典4 は「予期しないパスワード再設定イベント」を探すよう勧めている。
+ただし、対象アカウントの正規の持ち主から見れば
+「ログインできなくなった」という形で現れるのが最初の兆候になりうる
+（CVE の説明にある『当該利用者のアクセス喪失』）。**
+</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**9.0.3／8.0.29 以降への更新（出典1・2）**
+</div><div class=ctl><span class="b eff">検知できた</span>**パスワード再設定イベントの監視とアラート（出典4 の助言）**
+</div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">公表されていない</span><div class=sm>**この段階以降、攻撃者は正規の最上位利用者として振る舞う**（本記録の評価）〈重要〉——
+**公表資料は検知手段に触れていない。
+一般論として、管理操作の監査ログを Ops Manager の外へ転送していなければ、
+攻撃者自身がログを操作しうる立場になる。**
+</div></td><td><div class=ctl><span class="b eff">検知できた</span>**管理操作の監査ログを Ops Manager の外部（SIEM 等）へ即時転送する（本記録の提案）**
+</div></td></tr><tr><td class=nowrap><span class="b stage">収集</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（本記録の確認）——
+**配下の MongoDB 側から見れば、Ops Manager 経由の操作は
+正規の管理操作として届くため、データベース側のログでは区別できない**（本記録の評価）。
+</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**バックアップの保管先を Ops Manager の権限から切り離す
+（不変ストレージ・別アカウント。本記録の提案）**
+</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**修正版（9.0.3／8.0.29）を2026年12月3日に出荷し、
+CVE 識別子を12月17日に予約、12月22日に内容を公開した**（出典1・2）〈重要〉。
+</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>**本記録の評価では、修正の提供は早く、公表の設計が弱い**——
+**9.3／9.8 という採点、`PR:N`、既定値での成立、Global Owner の奪取という
+4点が揃った脆弱性が、変更履歴では他の修正と区別できない書き方になっていた。
+結果として、更新の緊急度は12月22日まで伝わらなかった。**
+</td></tr><tr><td>**公表は CVE レコードのみで、独立したセキュリティ勧告は出していない。
+緩和策（自己登録の無効化・コンソールの到達制限・ログ確認）は
+本記録が確認した一次資料には含まれない**（出典1・2。本記録の確認）〈重要・齟齬3〉。
+</td><td class=nowrap><span class="b assess">不十分</span></td><td class=sm>**本記録の評価では、`PR:N` かつ既定値で成立する 9.3 の脆弱性に対して、
+緩和策を含む勧告が一次資料に無いのは不足である**〈重要〉——
+**管理基盤の更新には停止時間の調整が要る。
+その間に何をすればよいかを、利用者が報道から拾う形になっている。**
+</td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>**ベンダーの変更履歴を「脆弱性情報の入力源」として扱う体制があるかを確認する**
+</div><div class=lw>**修正版は2026年12月3日に出ていたが、脆弱性の内容が公表されたのは19日後である**
+（出典1・2。本記録の算出）〈重要〉——
+**その間、手がかりは変更履歴の1行だけで、しかも他の修正と同じ体裁で並んでいた。
+CVE の公開を待って動く運用では、19日分の露出がそのまま残る。**
+</div><div class=la><b>取るべき行動</b> **管理基盤・認証基盤など「落ちると配下が全部止まる」製品について、
+ベンダーの変更履歴（リリースノート）を定期的に読む担当を決める。
+CVE 番号が付いた行は、説明が無くても『後から重大と判明しうるもの』として
+更新計画に乗せる。**
+</div></li><li><div class=lp>**管理基盤の緊急更新は「配下の監視とバックアップを止める」判断になる。その決裁経路を先に決める**
+</div><div class=lw>**Ops Manager は配下の MongoDB の配備・監視・バックアップ（スナップショット・
+ポイントインタイムリカバリ）を担う**（出典4）〈重要〉——
+**更新は MongoDB Agent と JDK の更新も伴い（出典2）、検証と停止時間が要る。**
+</div><div class=la><b>取るべき行動</b> **管理基盤について「計画外停止を誰がいつ承認するか」を手順として定める。
+更新までの間に使える暫定策（到達範囲の制限・機能の無効化）を、
+製品ごとに事前に書き出しておく。**
+</div></li><li><div class=lp>**製品の「既定値」が危険側に倒れていないかを、導入時だけでなく定期的に点検する**
+</div><div class=lw>**本件の成立条件である自己登録を、MongoDB は『既定（the default）』と明記している**
+（出典1）〈重要〉——
+**設定を変えていない導入環境はすべて対象になる。**
+</div><div class=la><b>取るべき行動</b> **管理コンソールを持つ製品について、「誰でもアカウントを作れる設定になっていないか」
+「作れる場合、作成を承認・通知する仕組みがあるか」を棚卸し項目に加える。
+導入時の構築手順書に『既定値のまま使っている設定』の一覧を残させる。**
+</div></li><li><div class=lp>**バックアップの保管先を、管理基盤の権限から切り離しておく**
+</div><div class=lw>**管理者権限を奪われると、すべての組織とプロジェクトのデータを読み書きできる**（出典1）——
+**Ops Manager はスナップショットも扱うため、バックアップも射程に入る**（本記録の評価）〈重要〉。
+</div><div class=la><b>取るべき行動</b> **スナップショットの保管先を別アカウント・不変ストレージ（Object Lock 等）に置き、
+管理基盤の最上位権限からは削除・改変できないようにする。
+年1回、管理基盤を信頼しない前提での復旧を試す。**
+</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>**9.0.3／8.0.29 以降へ更新する。できないなら自己登録を切るか、到達範囲を絞る**
+</div><div class=lw>**成立には「ネットワーク越しに到達できること」と「自己登録が有効であること」の
+両方が要る**（出典1）〈重要〉——
+**どちらか一方を崩せば成立しない。**
+</div><div class=la><b>取るべき行動</b> **①Ops Manager Server を 9.0.3／8.0.29 以降へ更新する。
+②即座に更新できない場合は `mms.user.invitationOnly=true` で自己登録を無効化する
+（出典4 の助言。MongoDB 自身の推奨かは本記録で確認できていない）。
+③管理コンソールへの到達を VPN・内部ネットワークに限定する（出典4）。
+①が済むまで②③は外さない。**
+</div></li><li><div class=lp>**既存の管理者と「大文字小文字だけ違う」新規アカウントと、予期しない再設定イベントをログで探す**
+</div><div class=lw>**侵害の痕跡はアカウント登録とパスワード再設定の2点に現れる**（出典4）〈重要〉——
+**奪取が成功すると、以降の操作は正規の Global Owner として記録されるため区別できない。**
+</div><div class=la><b>取るべき行動</b> **Ops Manager のログから、①既存の管理者と Unicode の綴りが似た新規登録アカウント、
+②予期しないパスワード再設定イベント、の2つを遡って確認する。
+確認は更新の前に行う（更新後は攻撃の痕跡が残っても塞がれてしまい、
+既に奪われていた場合に気づけない）。**
+</div></li><li><div class=lp>**アカウント名の同一性判定と、トークン・セッションの突き合わせで、同じ正規化を使う**
+</div><div class=lw>**本件は CWE-178（大文字小文字の扱いの不備）であり、
+同じ文字列を「別」と見る処理と「同じ」と見る処理が同居したことが原因である**
+（出典1。本記録の読み）〈重要〉。
+</div><div class=la><b>取るべき行動</b> **自社のアプリケーションで、利用者名・メールアドレスの一意性判定と、
+パスワード再設定・招待・SSO の突き合わせが同じ正規化関数を通っているかを確認する。
+Unicode の大文字小文字変換は言語依存（トルコ語の i など）や
+1対多の対応を含むため、一意性の判定には正規化した値を保存して比較する。**
+</div></li><li><div class=lp>**管理基盤の監査ログを、その基盤の外へ即時転送する**
+</div><div class=lw>**Global Owner を奪われた後、攻撃者は最上位権限で振る舞う**（出典1・4）——
+**その状態では、基盤内に留まるログは攻撃者の操作範囲に入る**（本記録の評価）。
+</div><div class=la><b>取るべき行動</b> **Ops Manager を含む管理基盤の監査ログを SIEM・ログ基盤へ転送し、
+基盤側からは削除・改変できないようにする。
+管理者アカウントの作成・権限変更・パスワード再設定は、転送先でアラート対象にする。**
+</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **自己運用（オンプレミス）の MongoDB を運用し、その管理に Ops Manager を使っているか。
+版が 9.0.0〜9.0.2 または 8.0.0〜8.0.28 に該当するか**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **Ops Manager で自己登録（self-registration）が有効のままか。
+`mms.user.invitationOnly` を明示的に設定しているか**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **Ops Manager の管理コンソールが、インターネットまたは広い業務ネットワークから
+到達できる場所にあるか**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **ベンダーの変更履歴（リリースノート）を、CVE の公開を待たずに読む仕組みがあるか**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">データの保持</span></td><td><span class=chk>□</span> **スナップショット・バックアップの保管先が、Ops Manager の最上位権限から
+削除・改変できない形になっているか**
+</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **管理コンソールのアカウント生成・パスワード再設定イベントが、
+基盤の外へ転送されて監視されているか**
+</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月22日 17:50 UTC（予約は12月17日・更新は12月24日） MongoDB, Inc.（CVE 採番機関／CVE Program）</span> <a href="https://cveawg.mitre.org/api/cve/CVE-2026-155101" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-155101 — A case-fold twin&#x27;s reset token sets the Global Owner&#x27;s password</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**本件の一次公表のうち1件目。本記録が CVE レコードの JSON 全体を取得して保存した** （output/incidents_work/primary/20261224/INC-2026-1878__1.txt）〈重要〉—— **確認できた記載**—— ①説明「A Unicode case-handling mismatch in the password reset feature of MongoDB Ops Manager lets an unauthenticated party, on installations where self-registration is enabled (the default), set the password of another local user account, including the Global Owner.」 ②CWE-178: Improper Handling of Case Sensitivity。 ③CVSS 4.0 = 9.3 CRITICAL（CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N）。 ④CVSS 3.1 = 9.8 CRITICAL（CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H）。 ⑤対象は Ops Manager 9.0.0 以上 9.0.3 未満、8.0.0 以上 8.0.29 未満（既定は unaffected）。 ⑥dateReserved 2026-12-17T14:52:08Z／datePublished 2026-12-22T17:50:29Z／ dateUpdated 2026-12-24T00:00:11Z。 ⑦CISA ADP の SSVC: exploitation none／automatable yes／technical impact total。 ⑧参照先は Ops Manager Server 変更履歴の 9.0.3 と 8.0.29 の項のみ。 **記載が無いもの**: 報告者・謝辞、技術的詳細（該当エンドポイント・正規化処理の所在）、 緩和策、導入組織数、日本国内の状況。）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月3日（Ops Manager Server 9.0.3 および 8.0.29 の公開日） MongoDB, Inc.</span> <a href="https://www.mongodb.com/docs/ops-manager/current/release-notes/application/" target="_blank" rel="noreferrer noopener nofollow">Ops Manager Server Changelog（9.0.3 / 8.0.29）</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**本件の一次公表のうち2件目。本記録が該当部分を取得して保存した** （output/incidents_work/primary/20261224/INC-2026-1878__2.txt）〈重要〉—— **確認できた記載**—— ①「Ops Manager Server 9.0.3 — Released 2026-12-03」「Ops Manager Server 8.0.29 — Released 2026-12-03」。 ②両版の Bug Fixes 欄に同一の1行「Fixes a Unicode case-handling mismatch in the password reset feature (CVE-2026-155101).」。 ③同じ欄に「Fixes a memory-safety weakness in a third-party Java runtime bundled with Ops Manager (CVE-2026-155099).」および CVE-2026-59171 ほかの一覧。 ④両版は MongoDB Agent（109.0.3.9449-1／108.0.29.9148-1）と JDK（jdk-25.0.5.1+2／ jdk-21.0.13.1+2）の更新を含む。 **記載が無いもの**: 認証不要であること、Global Owner の奪取、自己登録が既定で 有効であること、CVSS、緩和策。 **本記録が重いと見るのは、この1行だけでは更新の緊急度が判断できないことである**〈齟齬4〉。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月23日 The Hacker News</span> <a href="https://thehackernews.com/2026/12/critical-mongodb-ops-manager-flaw-lets.html" target="_blank" rel="noreferrer noopener nofollow">Critical MongoDB Ops Manager Flaw Lets Unauthenticated Attackers Reset Admin Passwords</a> <span class="b kind">記事</span><span class=sm>（**報道（英語）。本記録が取得できたのは冒頭部分のみである**（取得時に本文が途中で切れた）—— **確認できた範囲では、CVE の説明と「自己登録を既定とする導入環境が対象」という点を 正確に伝えている。本記録はこの記事に固有の事実は採っていない。**）</span></li><li><span class=rid>[4]</span> <span class=sm>2026年12月24日 BleepingComputer</span> <a href="https://www.bleepingcomputer.com/news/security/critical-mongodb-ops-manager-flaw-lets-hackers-reset-admin-passwords/" target="_blank" rel="noreferrer noopener nofollow">MongoDB warns of critical flaw enabling admin password resets</a> <span class="b kind">記事</span><span class=sm>（**本記録の起点となった報道**（英語）〈重要〉—— **一次公表に無い情報を3つ含む**: ①「case-fold twin」の具体的な説明〈齟齬1〉、 ②緩和策（`mms.user.invitationOnly=true`・コンソールの到達制限・ログ確認）〈齟齬3〉、 ③Shodan による露出数と更新済み台数〈齟齬2〉。 **本記録はいずれも出典4 として出所を明示したうえで記載し、 ③は scope: background として影響範囲から外した。** **また Ops Manager の役割（自己運用 MongoDB の配備・監視・バックアップ、 スナップショットとポイントインタイムリカバリ）と、 1年前の CVE-2025-14847（MongoBleed）が2025年12月29日に KEV へ収載された経緯も この記事による。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月25日</span> <span class="b rev">新規作成</span> The Hacker News（2026年12月23日・出典3）と BleepingComputer（12月24日・出典4）の報道を 起点に作成した。 一次公表である CVE レコード（出典1）と Ops Manager Server 変更履歴（出典2）を取得して 確認・保存し（output/incidents_work/primary/20261224/INC-2026-1878__1.txt・__2.txt）、 説明・CWE・CVSS・対象バージョンはすべて CVE レコードの記述に合わせた。 **「修正版の出荷（2026年12月3日）から内容の公表（12月22日）まで19日」は、 本記録が2つの一次資料を突き合わせて算出したものであり、MongoDB は示していない**〈齟齬4〉。 **報道が伝える緩和策・Shodan の数値・「case-fold twin」の具体的説明は、 本記録が取得した一次資料に見当たらないため、いずれも出典4 として出所を明示した** 〈齟齬1・2・3〉。 **Shodan の2つの数値は scope: background とし、影響範囲としては扱っていない。**</li></ul></div></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-25 09:15 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
