@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Adminer に未認証 RCE の脆弱性 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1912</span>Adminer に未認証 RCE の脆弱性</h1>
+<header class="site-header">
+  <p class="subtitle">**データベース管理ツール Adminer に、ログインページを開けるだけで Web サーバー上でコードを実行できる脆弱性が公表された** （GHSA-ppcf-545x-q33p・CVSS 3.1 基本値 **9.8**・CVE 未採番）—— **原因は PostgreSQL の PDO ドライバがデータベース名の NUL バイトを拒否しないことで、 接続文字列が途中で切れてユーザー名欄が libpq の接続オプションとして読まれ、 攻撃者が同じリクエストで送り込んだファイルが OpenSSL のエンジンとして読み込まれる。** **修正版は2026年12月25日公開の 6.3.4 で、影響は 6.3.3 以前の全バージョンに及ぶ。** **開発者は勧告のなかで「公式 Docker イメージは配布されている状態のまま影響を受ける」と 明記しており、本記録が2026年12月26日に確認した時点でも 公式イメージの latest タグは 6.3.2 を指したままである。**</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">脆弱性の放置</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月25日（GHSA-ppcf-545x-q33p の公表日、および修正版 6.3.4 の公開日）</span>
+  <span>最終更新: 2026年12月26日（本記録の作成時点。公式 Docker イメージのタグを確認した日）</span>
+</div>
+
+<div class="lead"><p><strong>データベース管理ツール Adminer の開発者は2026年12月25日、「アカウントを持たない訪問者が、ログインページを通じて Web サーバー上でコードを実行できる」脆弱性を公表した</strong>（出典1。GHSA-ppcf-545x-q33p）。<strong>深刻度は Critical、CVSS 3.1 の基本値は 9.8（<code>CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</code>）で、影響は 6.3.3 およびそれ以前のすべてのバージョンに及ぶ。CVE は未採番である。</strong> <strong>成立の仕組みは、Adminer がログインの検査より前に訪問者の指定したサーバーへ接続することに始まる。</strong> <strong>PostgreSQL の PDO ドライバはデータベース名に含まれる NUL バイトを拒否しないため、PHP が接続文字列をそこで切り、閉じ引用符が失われ、続くユーザー名欄が libpq の接続オプションとして解釈される。</strong> <strong>そのオプションの1つ（<code>sslkey</code>）は OpenSSL のエンジンを指定でき、<code>/</code> で始まる名前は共有ライブラリとして読み込まれて初期化関数が動く。読み込ませるファイルは、訪問者が同じリクエストの本文として送り込む</strong>（出典1）。<strong>修正版は同日公開の 6.3.4 で、対策は <code>PdoDb::dsn()</code> で NUL を拒否することである</strong>（出典1・2）。<strong>開発者は「公式 Docker イメージは配布されている状態のまま影響を受ける」と明記しており、本記録が2026年12月26日に確認した時点でも、公式イメージの <code>latest</code> タグは 6.3.2 を指したままであった</strong>（出典1・3）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（6件）">公表・報道からわかったこと（6件）</a></li><li><a href="#s12" title="事案の詳細">事案の詳細</a></li><li><a href="#s13" title="経過">経過</a></li><li><a href="#s14" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s15" title="波及の構造">波及の構造</a></li><li><a href="#s16" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s17" title="対応の評価">対応の評価</a></li><li><a href="#s18" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s19" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s20" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s21" title="出典">出典</a></li><li><a href="#s22" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s23" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>CVE 番号</span><span class="b rsn">公表されていない</span><div class=sm>**勧告の時点で CVE は採番されていない（No known CVE）**（出典1）〈重要〉——
+**CVE 番号を鍵にして脆弱性管理を回している組織では、
+本件が検索に掛からない。**
+**追跡には GHSA-ppcf-545x-q33p を使う必要がある**（本記録の評価）。</div></li><li><span class=ui>5系（5.5.1 以前）向けの修正版の有無</span><span class="b rsn">公表されていない</span><div class=sm>**勧告は 5.4.2・5.0.6 のイメージでも成立を確認したと述べているが、
+5系の修正版については何も書いていない**（出典1）〈重要〉——
+**本記録が2026年12月26日に GitHub の公開リリース一覧を確認した範囲では、
+6.3.4 以降に 5系のリリースは出ていない**（出典2。本記録の観測）。
+**Docker 公式イメージの `5`・`latest` 相当のタグ（5.5.1）を使っている環境は、
+移行先が示されていないことになる。**</div></li><li><span class=ui>実際に悪用されているかどうか</span><span class="b rsn">公表されていない</span><div class=sm>**勧告は悪用の観測について何も述べていない**（出典1。本記録の確認）。
+**一方で、動作する PoC が勧告本文に全文掲載されている**（出典1）〈重要〉——
+**攻撃者から見れば、手順は公表された時点で揃っている**（本記録の評価）。</div></li><li><span class=ui>公式 Docker イメージがいつ 6.3.4 に更新されるか</span><span class="b rsn">公表されていない</span><div class=sm>**勧告は公式イメージが影響を受けることを明記するが、
+更新の予定には触れていない**（出典1）。
+**本記録が2026年12月26日に確認した時点で 6.3.3・6.3.4 のタグは存在しない**（出典3）。</div></li><li><span class=ui>影響を受けている設置数・到達可能な Adminer の数</span><span class="b rsn">公表されていない</span><div class=sm>**勧告にも報道にも、設置数の推計は示されていない**（本記録の確認）。
+**Adminer は1ファイルを置くだけで動くため、
+設置の把握そのものが難しい**（本記録の評価）。</div></li><li><span class=ui>報告者 thecasual による発見の経緯・報告日</span><span class="b rsn">公表されていない</span><div class=sm>**勧告は Credits に名前を挙げるのみである**（出典1）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Adminer（開発者 Jakub Vrána / vrana）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Docker 公式イメージ（library/adminer）</span><span class="b role">プラットフォーム事業者</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Adminer を設置して運用している組織・利用者</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">推定</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>thecasual</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVSS 3.1 の基本値（開発者による評価）</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>9.8<span class=fu>点</span></div><div class=fn>**ベクタは `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`**（出典1）。
+**`AV:N`（ネットワーク経由）・`AC:L`（低い複雑さ）・`PR:N`（権限不要）・
+`UI:N`（利用者の操作不要）であり、
+ログインページに到達できることだけが条件になる。**
+**評価したのは開発者自身であり、CVE 採番機関による評価ではない**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>公式 Docker イメージの latest が指す版と修正版の差</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>2<span class=fu>リリース</span></div><div class=fn>**`latest` が指すのは 6.3.2 であり、修正版は 6.3.4 である**（出典2・3）〈重要〉——
+**間に 6.3.3（2026年12月18日公開）があるため、2リリースぶんの差になる。**
+**本記録が2026年12月26日に Docker Hub の API で確認した値である。**</div></div><div class=fig><div class=fh><span class=fl>公式イメージの最終更新から修正版公開までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>4<span class=fu>日</span></div><div class=fn>**2026年12月21日（イメージ最終更新）から12月25日（6.3.4 公開）までの日数である**
+（本記録の算出。起点 T6・終点 T3）〈重要〉——
+**イメージはこの4日前に作り直されており、
+そのときすでに 6.3.3 が出ていたにもかかわらず 6.3.2 のままだった**（出典2・3）。
+**本記録が注目するのは日数の長短ではなく、
+「イメージの更新と上流のリリースが同期していない」という構造である**（本記録の評価）。</div></div><div class=fig><div class=fh><span class=fl>開発者が成立を確認した公式イメージのタグ数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>4<span class=fu>件</span></div><div class=fn>**勧告は 6.3.3・6.3.2・5.4.2・5.0.6 の各イメージで成立を確認したと述べている**
+（出典1）〈重要〉——
+**あわせて Debian 13 上の Apache mod_php 構成と、
+nginx + php-fpm 構成（6.3.3）でも確認したとしている。**
+**5系のイメージでも成立している点が重要である**（本記録の評価）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**構造は「ログインの検査より前に、訪問者の指定した宛先へ接続する」という
+設計の上に成り立っている**（出典1。整理は本記録）〈重要〉——
+**Adminer は接続先のサーバー・ユーザー名・データベース名を
+訪問者から受け取り、認証の可否を判断する前に接続を試みる。**
+**この接続文字列の組み立てに NUL バイトを挿し込めると、
+文字列が途中で切れ、本来は値として扱われるはずのユーザー名欄が
+libpq の接続オプションとして読まれる。**
+**オプションの1つ `sslkey` は OpenSSL のエンジン（共有ライブラリ）を指定でき、
+読み込ませるファイルは訪問者が同じリクエストの本文として送り込む。**
+**本記録の評価では、ここが本件の核心である——
+「パスワードを強くする」「ログイン試行を制限する」という
+一般的な対策は、認証の手前で成立する攻撃には効かない。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 偵察</span><span class="b conf">推定</span><span class=srcs></span></div><div>**外部から到達できる Adminer のログインページを探す段階**
+（本記録の整理。勧告は探索の手順には触れていない）。
+**Adminer は1ファイルで動くため、
+`adminer.php` のような固定の名前で置かれていることが多い。**</div><div class=fn>根拠: 出典1「auth.inc.php connects before any login check (line 252), to a server the visitor names.」（auth.inc.php は、ログインの検査より前に、訪問者が指定したサーバーへ接続する。原文英語）</div></li><li><div class=stg><span class="b stage">2. 初期侵入</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**データベース名（`db` パラメータ）に NUL バイトを含めてログインページへ送り、
+接続文字列を途中で切る段階**（出典1。事実）〈重要〉——
+**PostgreSQL の `pgsql` 拡張を使う経路には 6.3.1 で NUL の検査が入っていたが、
+PDO を使う経路には入っておらず、`?ext=pdo` を付けると PDO が選ばれる。**
+**PDO は文字列を最初の NUL までしか写さないため、
+閉じ引用符が失われ、続く `user=&#x27;...&#x27;` の中身が
+libpq の接続オプションとして読まれる。**</div><div class=fn>根拠: 出典1「The PDO PostgreSQL driver puts the database name from ?db= in quotes in the connection string but accepts a NUL byte. PHP cuts the string there, the closing quote is lost, and the user name is then read as libpq options.」（PDO の PostgreSQL ドライバは ?db= のデータベース名を接続文字列の引用符で囲むが、NUL バイトを受け入れる。PHP は文字列をそこで切り、閉じ引用符が失われ、ユーザー名が libpq のオプションとして読まれる。原文英語）</div></li><li><div class=stg><span class="b stage">3. 実行</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**libpq のオプション `sslkey` で OpenSSL のエンジンを指定し、
+共有ライブラリとして読み込ませて初期化関数を実行させる段階**（出典1。事実）〈重要〉——
+**`sslkey=/path:k` の形は OpenSSL のエンジン名として解釈され、
+`/` で始まる名前は共有ライブラリとして読み込まれる。**
+**読み込ませるファイルは、訪問者が同じリクエストの本文として送る。
+PHP は 16KB を超えるリクエスト本文を開いたままの一時ファイルに置くため、
+`/proc/self/fd/&lt;番号&gt;` が訪問者自身のアップロードを指す。**
+**勧告によれば番号は構成ごとに一定で、
+公式イメージでは 6、php-fpm では 5、Apache では 11 だった。**</div><div class=fn>根拠: 出典1「sslkey=/path:k names an OpenSSL engine. OpenSSL loads a name that starts with / as a shared library, and its constructor runs.」（sslkey=/path:k は OpenSSL のエンジンを指定する。OpenSSL は / で始まる名前を共有ライブラリとして読み込み、その初期化関数が動く。原文英語）</div></li><li><div class=stg><span class="b stage">4. 影響（暗号化・破壊・改ざん）</span><span class="b conf">確認済</span><span class=srcs></span></div><div>**Web サーバーの実行ユーザーの権限でコードが実行される**（出典1。事実）〈重要〉——
+**公式 Docker イメージでは、その実行ユーザーが
+Web の公開ディレクトリを所有している。**
+**勧告は「攻撃者は Adminer 自身を書き換えられるので、
+それを使うすべての利用者のデータベースのログイン情報を集められる」と述べている。**</div><div class=fn>根拠: 出典1「Code execution as the web server&#x27;s user for anyone who can reach the login page. In the Docker image that user owns the web root, so the attacker can change Adminer itself and collect the database logins of everyone who uses it, and reach the databases on its network.」（ログインページに到達できる者による、Web サーバーのユーザー権限でのコード実行。Docker イメージではそのユーザーが Web ルートを所有しているため、攻撃者は Adminer 自身を書き換え、それを使う全員のデータベースのログイン情報を集め、そのネットワーク上のデータベースへ到達できる。原文英語）</div></li><li><div class=stg><span class="b stage">5. 認証情報アクセス</span><span class="b conf">推定</span><span class=srcs></span></div><div>**書き換えた Adminer を通じて、それを使う利用者が入力する
+データベースのログイン情報を収集する段階**（出典1。勧告が示した影響）。
+**実際にこの段階まで至った事例が観測されているかは公表されていない。**</div><div class=fn>根拠: 出典1「the attacker can change Adminer itself and collect the database logins of everyone who uses it」（攻撃者は Adminer 自身を書き換え、それを使う全員のデータベースのログイン情報を集められる。原文英語）</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml>修正版の公開から勧告の公表まで</div><div class=mv>同日（修正版 6.3.4 は2026年12月25日 10:15 UTC、勧告も同日）</div><div class=fn>**本記録が確認した**（出典1・2）〈重要〉——
+**PoC が全文公開される勧告では、
+修正版が先に（または同時に）出ていることが前提条件になる。**
+**本件はその順序を守っている。**</div></div><div class=met><div class=ml>公式 Docker イメージが修正版になるまで</div><div class=mv>未了（2026年12月26日の時点で latest は 6.3.2 のまま）</div><div class=fn>**本記録が Docker Hub の API で確認した**（出典3。本記録の観測）〈重要〉——
+**修正版の公開から本記録の作成時点まで1日であり、
+遅いと評価する段階ではない。**
+**本記録が記録するのは日数ではなく、
+「勧告が名指しした配布経路が、勧告の時点で更新されていない」という事実である。**</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**動作する PoC を勧告本文に全文掲載し、
+成立条件・影響・回避策・アクセスログ上の痕跡まで示した**（出典1。事実）。</div><div class=fn><b>トレードオフ:</b> **得たのは、利用者が「自分が該当するか」「攻撃されたか」を
+自力で判定できる状態である**（本記録の評価）。
+**捨てたのは、攻撃者が手順を組み立てる時間である。**</div></li><li><div class=ui>**勧告のなかで「公式 Docker イメージは配布されている状態のまま影響を受ける」と
+名指しし、どのタグで成立を確認したか（6.3.3・6.3.2・5.4.2・5.0.6）まで書いた**
+（出典1。事実）。</div><div class=fn><b>トレードオフ:</b> **得たのは、誤った安心を防ぐことである**（本記録の評価）。
+**捨てたのは、配布経路への配慮である——
+イメージの提供側にとっては、未修正であることが名指しで公表される。**</div></li><li><div class=ui>**侵害が疑われる環境での認証情報の扱いについて、
+勧告は明示的な手順を示していない**（出典1。本記録の確認）。</div><div class=fn><b>トレードオフ:</b> **勧告は技術的な正確さを優先し、運用上の手順を書かなかった**（本記録の整理）。</div></li></ul></div>
+<section id="s6"><h2>ログインページを開けるだけで、Web サーバー上でコードが走る<span class="b slot">概観</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>公表されている事実関係は次のとおりである</strong>（出典1・2。事実）。</p>
+<ul>
+<li><strong>脆弱性は Adminer の PostgreSQL PDO ドライバにあり、アカウントを持たない訪問者がログインページを通じてWeb サーバー上でコードを実行できる</strong>（出典1）。</li>
+<li><strong>勧告は GHSA-ppcf-545x-q33p、公表は2026年12月25日、公表主体は開発者 vrana（Jakub Vrána）自身である</strong>（出典1）。</li>
+<li><strong>深刻度は Critical、CVSS 3.1 の基本値は 9.8（<code>CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</code>）。CVE は未採番</strong>（出典1）。</li>
+<li><strong>影響は 6.3.3 およびそれ以前のすべてのバージョン。修正版は同日公開の 6.3.4</strong>（出典1・2）。</li>
+<li><strong>CWE は CWE-88 と CWE-158。報告者は thecasual</strong>（出典1）。</li>
+</ul>
+<p><strong>本記録がこの事案を記録する理由は、CVSS の値ではない</strong>（本記録の評価）〈重要〉—— <strong>「直したのに、最も使われる入手経路には届いていない」という構造が勧告自身に書かれているからである。</strong></p></section>
+<section id="s7"><h2>認証の検査より前に、訪問者の指定した宛先へ接続していた<span class="b slot">原因・手口</span><span class=srcs>出典 [1]</span></h2><p><strong>勧告が示した成立の経路は次のとおりである</strong>（出典1。事実。訳と要約は本記録）。</p>
+<ul>
+<li><strong><code>auth.inc.php</code> は、ログインの検査より前に（252行目）、訪問者が指定したサーバーへ接続する。</strong></li>
+<li><strong><code>PgsqlDb::attach()</code> はデータベース名の引用符と円記号をエスケープするが、NUL はエスケープしない。6.3.1 で <code>pgsql</code> 拡張を使う経路にはNUL の検査が入ったが、PDO を使う経路には入らなかった（<code>?ext=pdo</code> で PDO が選ばれる）。</strong></li>
+<li><strong>PDO は文字列を最初の NUL までしか写さず、pdo_pgsql がその後ろに <code>user='...'</code> と <code>password='...'</code> を足す。libpq は <code>dbname='a connect_timeout=30 user='</code> を1つの値として読み、続くユーザー名の中身をオプションとして読む。</strong></li>
+<li><strong>オプション <code>sslkey=/path:k</code> は OpenSSL のエンジンを指す。<code>/</code> で始まる名前は共有ライブラリとして読み込まれ、初期化関数が動く。</strong></li>
+<li><strong>読み込ませるファイルは訪問者自身が送る。PHP は 16KB を超えるリクエスト本文を開いたままの一時ファイルに置くため、<code>/proc/self/fd/&lt;番号&gt;</code> が自分のアップロードを指す。番号は構成ごとに一定で、公式イメージでは 6、php-fpm では 5、Apache では 11 だった。</strong></li>
+</ul>
+<p><strong>本記録が注目するのは、6.3.1 の修正の形である</strong>（本記録の評価）〈重要〉—— <strong>あのとき検査は「<code>pgsql</code> 拡張を使う経路」に足された。例外を投げるのがその経路だったからである。</strong> <strong>同じ値が通るもう1つの経路（PDO）には、同じ検査が入らなかった。</strong> <strong>今回の修正は検査を共通の入口（<code>PdoDb::dsn()</code>）へ移し、すべての PDO ドライバを覆う形にしている。</strong></p></section>
+<section id="s8"><h2>「最新版に上げる」では直らない——公式イメージは修正版より2つ前を指したままである<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [2] [3]</span></h2><p><strong>配布経路について公表されている事実と、本記録の観測は次のとおりである。</strong></p>
+<ul>
+<li><strong>勧告は「公式 Docker イメージは配布されている状態のまま影響を受ける」と明記している</strong>（出典1）。</li>
+<li><strong>開発者は 6.3.3・6.3.2・5.4.2・5.0.6 の各公式イメージで成立を確認したとしている</strong>（出典1）。</li>
+<li><strong>本記録が2026年12月26日に Docker Hub の API でタグ一覧を取得したところ、<code>latest</code>・<code>standalone</code>・<code>6-standalone</code>・<code>6</code> は 6.3.2 と同一のダイジェストを指し、最終更新は2026年12月21日であった。6.3.3・6.3.4 のタグは存在しない</strong>（出典3。本記録の観測）。</li>
+<li><strong>本記録が GitHub の公開リリース一覧を確認した範囲では、5系（5.5.1 以前）向けの修正版は出ていない</strong>（出典2。本記録の観測）。</li>
+</ul>
+<p><strong>したがって、公式イメージを使っている環境では、<code>docker pull</code> を実行しても修正されない</strong>（本記録の整理）〈重要〉—— <strong>必要なのは、PHP ファイルを 6.3.4 以降に差し替えたうえでコンテナを作り直すことである。</strong> <strong>本記録が評価するのは、イメージの更新が4日前（12月21日）に行われていながら 6.3.2 のままだった点である</strong>（出典2・3）—— <strong>そのときすでに 6.3.3 は公開されていた。</strong> <strong>イメージの更新と上流のリリースが同期していない構造が、脆弱性の公表と重なったときに露わになった形である。</strong></p></section>
+<section id="s9"><h2>パスワードを強くしても、ログイン試行を絞っても効かない<span class="b slot">評価・解釈</span><span class=srcs>出典 [1]</span></h2><p><strong>勧告が明示している「効かない対策」は次のとおりである</strong>（出典1。事実）。</p>
+<ul>
+<li><strong>パスワードの規則（<code>password</code> の検査）は効かない。検査が接続の後に行われるためである。</strong></li>
+<li><strong><code>login-ip</code> プラグインも止めない。127.0.0.1 のみ許可した状態でも、コードは実行された（6.3.2 の公式イメージで確認済み）。</strong></li>
+</ul>
+<p><strong>本記録はこの2点を本件の要点として扱う</strong>（本記録の評価）〈重要〉—— <strong>管理ツールの保護策として一般に採られるのは、まさに「強いパスワード」と「接続元の制限」である。</strong> <strong>本件はそのどちらの手前で成立する。</strong> <strong>代わりに効くのは、勧告が成立条件として挙げた4つのどれかを外すことである—— <code>pdo_pgsql</code> を入れない、Web サーバーからの外向き通信を絞る、一時ディレクトリを <code>noexec</code> にする、エンジン対応の OpenSSL を避ける。</strong> <strong>このうち運用で現実的なのは、外向き通信の制限である</strong>（本記録の評価）。<strong>データベース管理ツールが任意の外部ホストへ接続できる必要は、通常は無い。</strong></p></section>
+<section id="s10"><h2>痕跡の形が公表されている——遡って確認できる<span class="b slot">再発防止</span><span class=srcs>出典 [1]</span></h2><p><strong>勧告は攻撃の痕跡を具体的に示している</strong>（出典1。事実）。</p>
+<ul>
+<li><strong>攻撃はアクセスログに <code>db=...%00</code> として、ユーザー名に <code>sslkey</code> を含む形で現れる</strong>（出典1。原文英語）。</li>
+</ul>
+<p><strong>これは検知条件としてそのまま使える粒度である</strong>（本記録の評価）〈重要〉—— <strong>修正版へ上げたあとも、過去のログを遡って試行の有無を確認できる。</strong> <strong>ただし、確認できるのはログの保持期間の範囲に限られる。</strong> <strong>本件は公表と同時に動作する PoC が公開されているため、公表後の試行だけを見ても足りない——報告から公表までの間に第三者が同じ経路を見つけていた可能性は否定できない（報告日は公表されていない）。</strong> <strong>「痕跡が無かった」と言えるのは、ログが残っている期間についてだけである</strong>（本記録の評価）。</p></section>
+<section id="s11"><h2>CVE 番号が無い——脆弱性管理の仕組みに乗らない<span class="b slot">未確定事項</span><span class=srcs>出典 [1] [2] [3]</span></h2><p><strong>本記録の作成時点（2026年12月26日）で公表されていない事項は次のとおりである。</strong></p>
+<ul>
+<li><strong>CVE 番号。勧告には「No known CVE」と記載されている</strong>（出典1）。</li>
+<li><strong>5系（5.5.1 以前）向けの修正版の有無</strong>（出典1・2。本記録の観測）。</li>
+<li><strong>実際に悪用されているかどうか</strong>（出典1）。</li>
+<li><strong>公式 Docker イメージがいつ 6.3.4 に更新されるか</strong>（出典1・3）。</li>
+<li><strong>影響を受けている設置数</strong>（本記録の確認）。</li>
+<li><strong>報告者 thecasual による発見の経緯と報告日</strong>（出典1）。</li>
+</ul>
+<p><strong>このうち CVE の不在は、受け取り方に影響する</strong>（本記録の評価）〈重要〉—— <strong>CVE 番号を鍵にして脆弱性情報を取り込んでいる仕組みでは、本件は検索に掛からない。</strong> <strong>GHSA 番号でしか追えない脆弱性が、CVSS 9.8 の未認証 RCE として存在している。</strong> <strong>パッケージの依存関係を見る仕組み（Composer の監査等）はGitHub Advisory Database を参照するため拾えるが、「Docker イメージとして置いた1ファイル」はそのどちらにも現れない</strong>（本記録の評価）。</p></section>
+<div class="blk " id="s12"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>flaw_nature</th><td>**同じ検査が片方のドライバにしか入っていなかったことによる、
+認証前のコード実行である**（出典1。本記録が原文で確認した）〈重要〉——
+**Adminer は接続先・ユーザー名・データベース名を訪問者から受け取り、
+ログインの検査より前に接続を試みる（auth.inc.php 252行目）。**
+**`PgsqlDb::attach()` はデータベース名の引用符と円記号をエスケープするが、
+NUL はエスケープしない。**
+**6.3.1 で `pgsql` 拡張を使う経路には NUL の検査が入ったが、
+PDO を使う経路には入らず、`?ext=pdo` で PDO が選ばれる。**
+**PDO は文字列を最初の NUL までしか写さず（pdo_dbh.c）、
+pdo_pgsql がその後ろに `user=&#x27;...&#x27;` と `password=&#x27;...&#x27;` を足す（pgsql_driver.c）。**
+**結果として libpq は `dbname=&#x27;a connect_timeout=30 user=&#x27;` までを1つの値として読み、
+続くユーザー名の中身をオプションとして読む。**
+**オプション `sslkey=/path:k` は OpenSSL のエンジンを指し、
+`/` で始まる名前は共有ライブラリとして読み込まれ、初期化関数が動く。**
+**読み込ませるファイルは、訪問者が同じリクエストの本文として送り込む
+（PHP は 16KB 超の本文を開いたままの一時ファイルに置くため、
+`/proc/self/fd/&lt;番号&gt;` が自分のアップロードを指す）。**<div class=fn>**ここに記した経路はすべて勧告本文に書かれているものである**（出典1）〈重要〉——
+**開発者は PHP・libpq・OpenSSL それぞれのソースの該当箇所を挙げており、
+本記録はその記述を訳して要約した。**
+**CWE は CWE-88（引数の区切り文字の不適切な無害化）と
+CWE-158（NUL 文字の不適切な無害化）が付されている。**</div></td></tr><tr><th>flaw_nature_confidence</th><td>公表あり</td></tr><tr><th>impact_scope</th><td><ul class=cl><li>**Adminer 6.3.3 およびそれ以前のすべてのバージョン**（出典1。Composer パッケージ vrana/adminer として「&lt;= 6.3.3」と記載）。</li><li>**公式 Docker イメージ（library/adminer）は、配布されている状態のまま影響を受ける**（出典1）。開発者は 6.3.3・6.3.2・5.4.2・5.0.6 の各イメージで成立を確認したとしている。</li><li>**Debian 13 上の Apache mod_php 構成、および nginx + php-fpm 構成（6.3.3）でも成立を確認**（出典1）。</li><li>**成立には4つの条件が要る**（出典1）: `pdo_pgsql` 拡張が入っていること、Web サーバーから攻撃者のホストへ接続できること、`noexec` でない一時ディレクトリがあること、エンジンに対応した OpenSSL 3.x があること。</li><li>**MySQL 用にしか Adminer を使っていない環境でも、`pdo_pgsql` が入っていれば成立しうる**（本記録の整理。勧告の成立条件は PostgreSQL を業務で使っているかどうかを問わない）。</li></ul><span class="b rsn">stated</span><div class=fn>**「公式イメージが配布状態のまま影響を受ける」という記載が本件の広さを決めている**
+（本記録の評価）〈重要〉——
+**Adminer は1ファイルで動くため、
+「イメージを取り直せば直る」と考えるのが自然な運用になる。**
+**本件ではイメージを取り直しても直らない。**
+**また、PostgreSQL を使っていない環境でも `pdo_pgsql` が入っていれば条件を満たす点は、
+影響範囲の見積もりを誤りやすい**（本記録の評価）。</div></td></tr><tr><th>fix_detail</th><td><ul class=cl><li>**`PdoDb::dsn()` で DSN に NUL が含まれる場合に接続を拒否するよう修正した**（出典1）。勧告は差分を掲載しており、`strpos($dsn, &quot;\0&quot;) !== false` のときに `lang(&#x27;Invalid credentials.&#x27;)` を返す形である。</li><li>**この位置に置くことで、PostgreSQL に限らずすべての PDO ドライバが覆われる**（出典1）。</li><li>**修正版は 6.3.4（2026年12月25日 10:15 UTC 公開）**（出典2）。リリースノートの記載は「PostgreSQL PDO: Disallow NUL in the database name (GHSA-ppcf-545x-q33p)」（原文英語）。</li><li>**同じリリースで、ダンプの取り込みに関する別の脆弱性（GHSA-g58q-jvwr-x3pg・High）も修正されている**（出典2）。</li></ul><span class="b rsn">stated</span><div class=fn>**修正の位置づけが重要である**（本記録の評価）〈重要〉——
+**6.3.1 では個別のドライバ（`pgsql` 拡張用）に検査を足しており、
+同じ問題が PDO 側に残った。**
+**今回の修正は検査を共通の入口（`PdoDb::dsn()`）へ移している。**
+**「片方だけ直す」から「通る場所を1か所にする」への変更であり、
+同種の取りこぼしを防ぐ形になっている。**</div></td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> **Adminer を 6.3.4 以降へ更新する**（出典1・2。開発元の対策）。　<b>副作用:</b> **公式 Docker イメージを取り直しても更新されない**（出典1・3）〈重要〉——
+**本記録が2026年12月26日に確認した時点で、
+`latest` は 6.3.2 を指したままである。**
+**イメージを使っている場合は、PHP ファイルを 6.3.4 以降に差し替えたうえで
+コンテナを作り直す必要がある。**
+**5系を使っている環境には、現時点で移行先の修正版が無い**（本記録の観測）。</div><div class=sub><b>数え方:</b> **Adminer の前に HTTP 認証を置く**（出典1。開発者が示した回避策。未検証とされている）。　<b>副作用:</b> **開発者自身が「未検証（not tested）」と断っている**（出典1）〈重要〉——
+**また、ログイン試行の制限（パスワード規則）は効かない。
+認証の検査が接続の後に行われるためである（出典1）。**
+**`login-ip` プラグインも本件を止めない——
+127.0.0.1 のみ許可した状態でもコードは実行された（6.3.2 のイメージで確認済み・出典1）。**</div><div class=sub><b>数え方:</b> **クエリ文字列に `%00` を含む要求を拒否する**（出典1。開発者が示した回避策。未検証とされている）。　<b>副作用:</b> **同じく未検証である**（出典1）。
+**前段のリバースプロキシで落とす形になるため、
+正規の用途で `%00` を含む要求がないことを先に確認する必要がある**（本記録の評価）。</div><div class=sub><b>数え方:</b> **アクセスログで `db=` の値に `%00` を含む要求と、
+ユーザー名欄に `sslkey` を含む要求を遡って確認する**（出典1。勧告が示した痕跡）。　<b>副作用:</b> **ログの保持期間を超えた分は確認できない**（本記録の評価）〈重要〉——
+**本件は公表の時点で PoC が公開されているため、
+公表後の試行を見るだけでは足りない。**
+**「無かった」ことは、保持期間の範囲でしか言えない。**</div><span class="b rsn">stated</span><div class=fn>**回避策として示された3つのうち2つに、開発者自身が「未検証」と注記している**
+（出典1）〈重要〉——
+**本記録はこの注記を残して記録する。**
+**「回避策がある」という記述だけを取り出すと、
+検証されていない対策を確かめずに運用に入れることになる**（本記録の評価）。</div></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認されていない　<b>時点:</b> 2026年12月26日（本記録の作成時点）　<b>ログの有無:</b> **勧告は痕跡の形を明示している——
+アクセスログに `db=...%00` として、ユーザー名に `sslkey` を含む形で現れる**
+（出典1）〈重要〉——
+**したがって、アクセスログが残っていれば各環境で確認できる。**
+**ただし、全体としての悪用状況を集計している主体は本記録の確認した範囲では無い。**　<b>詳細:</b> **勧告は悪用の観測について何も述べていない**（出典1。本記録の確認）。
+**報道も、公表時点で悪用の報告は無いと伝えている**（出典4の整理）。
+**一方で、動作する PoC が勧告本文に全文掲載されている**（出典1）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s13"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年11月20日（Adminer 6.3.1 の公開日）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**Adminer 6.3.1 が、PostgreSQL の `pgsql` 拡張を使う経路に
+NUL バイトの検査を追加した**（出典1）〈重要〉——
+**理由は `pg_connect()` が NUL で例外を投げることだった。**
+**このとき PDO を使う経路には同じ検査が入らず、
+本件の成立条件が残った。**</td></tr><tr><td class="sm nowrap tw">時期は公表されていない（2026年12月25日より前）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**thecasual が本脆弱性を開発者に報告した**（出典1。勧告の Credits 欄）。
+**報告日は公表されていない。**</td></tr><tr><td class="sm nowrap tw">2026年12月25日 10:15 UTC（GitHub のリリース公開時刻）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**修正版 Adminer 6.3.4 が公開された**（出典2）。
+**リリースノートには「PostgreSQL PDO: Disallow NUL in the database name
+(GHSA-ppcf-545x-q33p)」と記載されている（原文英語）。**
+**同じリリースで、ダンプの取り込みに関する別の脆弱性
+（GHSA-g58q-jvwr-x3pg・High）も修正された。**</td></tr><tr><td class="sm nowrap tw">2026年12月25日</td><td class=nowrap><span class="b kind">公表</span></td><td>**開発者が GitHub Security Advisory「GHSA-ppcf-545x-q33p」を公表した**（出典1）〈重要〉——
+**深刻度 Critical・CVSS 3.1 基本値 9.8。影響は 6.3.3 以前。**
+**再現手順（Docker 上で完結する PoC スクリプト）と修正差分、
+回避策、アクセスログ上の痕跡まで記載されている。**</td></tr><tr><td class="sm nowrap tw">2026年12月25日 15:53 UTC</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**The Hacker News が本件を報じ、
+「公式 Docker イメージはまだ脆弱な版を配布している」と題して伝えた**（出典4）。</td></tr><tr><td class="sm nowrap tw">2026年12月21日（公式 Docker イメージの最終更新日時）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**Docker 公式イメージ library/adminer が最後に更新された**（出典3。本記録の観測）〈重要〉——
+**このとき `latest` が指すようになったのは 6.3.2 である。**
+**6.3.3 は2026年12月18日に公開されていたが、イメージ化されていない**（出典2・3）。</td></tr><tr><td class="sm nowrap tw">2026年12月26日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録が Docker Hub の API でタグ一覧を取得して確認したところ、
+`latest`・`standalone`・`6-standalone`・`6` は 6.3.2 と同一のダイジェストを指しており、
+6.3.3・6.3.4 のタグは存在しなかった**（出典3。本記録の観測）〈重要〉——
+**あわせて GitHub の公開リリース一覧を確認したが、
+5系（5.5.1 以前）向けの修正版は出ていない。**</td></tr></tbody></table></div></div>
+<div id="s14"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">一次資料が沈黙している</span><span class=ui>CVE 番号の不在</span><div class=sm>**勧告には「No known CVE」と記載されており、CVE 番号は採番されていない**（出典1）。
+**採番を申請したか、する予定があるかについては何も書かれていない。**
+**本記録は GHSA 番号を一次の識別子として扱う。**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>5系（5.5.1 以前）の扱い</span><div class=sm>**勧告は 5.4.2・5.0.6 のイメージで成立を確認したと述べる一方、
+影響範囲は Composer パッケージとして「&lt;= 6.3.3」と記載している**（出典1）〈重要〉——
+**5系に修正版が出るのか、6系への移行を求めるのかは書かれていない。**
+**本記録が2026年12月26日に GitHub の公開リリース一覧を確認した範囲では、
+5系のリリースは出ていない**（出典2。本記録の観測）。</div></li><li><span class="b dk">本記録による推定</span><span class=ui>公式 Docker イメージの現況を本記録が観測で補っていること</span><div class=sm>**「公式イメージの latest が 6.3.2 を指している」という記述は、
+勧告の記載ではなく本記録が Docker Hub の API を取得して確認した結果である**
+（出典3。本記録の明示）〈重要〉——
+**勧告が述べているのは「公式イメージは配布されている状態のまま影響を受ける」
+までであり、どのタグがどの版を指しているかには触れていない。**
+**タグの対応は、同一ダイジェストを共有するタグをまとめる方法で判定した。**
+**取得時点は2026年12月26日（JST）であり、以後の更新は反映していない。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>The Hacker News の記事本文を本記録が全文では確認できていないこと</span><div class=sm>**2026年12月26日の収集分に含まれる The Hacker News の記事は、
+本文の取得に失敗しており（`content_source: fetch_failed`）、
+冒頭の数文しか残っていない**
+（output/articles/20261226/0019_the-hacker-news_adminer-fixes-critical-pre-auth-rce-flaw-but-offic.md）。
+**本記録が2026年12月26日に同 URL の取得を試みたところ 403 が返った**（本記録の明示）。
+**このため出典4は、見出しと冒頭の記述の範囲でのみ参照している。**
+**事実関係は一次公表（出典1・2）と本記録の観測（出典3）で足りている。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s15"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>認証の手前で、接続文字列が切られてオプションに化ける</div><div class=svgwrap><svg viewBox="0 0 794 330" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,126.0 C193.0,126.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C295.0,87.0 295.0,165.0 220,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C295.0,87.0 295.0,243.0 220,243.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,165.0 C397.0,165.0 397.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,48.0 C499.0,48.0 499.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C295.0,126.0 295.0,204.0 424,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,126.0 C499.0,126.0 499.0,282.0 424,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,204.0 C499.0,204.0 499.0,282.0 424,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,282.0 C601.0,282.0 601.0,55.0 628,55.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,55.0 C703.0,55.0 703.0,126.0 628,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,126.0 C703.0,126.0 703.0,204.0 628,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,55.0 C703.0,55.0 703.0,275.0 628,275.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,204.0 C193.0,204.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">訪問者（アカウント不要・</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ログインページに到達でき</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">るだけ）</text><rect x="220" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Adminer のログイ</text><text x="295.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ンページ（auth.in</text><text x="295.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">c.php・252行目…</text><rect x="220" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">PDO PostgreS</text><text x="295.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">QL ドライバ（NUL </text><text x="295.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">を拒否しない。?ext…</text><rect x="220" y="211.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="233.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">pgsql 拡張の経路（</text><text x="295.0" y="247.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">6.3.1 で NUL </text><text x="295.0" y="261.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">検査を追加済み）</text><rect x="424" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">接続文字列（NUL で切</text><text x="499.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">れ、ユーザー名欄が li</text><text x="499.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">bpq オプションにな…</text><rect x="424" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">libpq（sslkey</text><text x="499.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">= を OpenSSL </text><text x="499.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">エンジンとして解釈）</text><rect x="424" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">PHP の一時ファイル（</text><text x="499.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">16KB 超の本文・/p</text><text x="499.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">roc/self/fd…</text><rect x="424" y="250.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">OpenSSL 3.x（</text><text x="499.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">/ で始まる名前を共有ラ</text><text x="499.0" y="300.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">イブラリとして読み込む）</text><rect x="628" y="30.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Web サーバーの実行ユ</text><text x="703.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ーザー権限でのコード実行</text><rect x="628" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公開ディレクトリ（公式イ</text><text x="703.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">メージでは実行ユーザーが</text><text x="703.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">所有）</text><rect x="628" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Adminer を使う利</text><text x="703.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">用者のデータベース認証情</text><text x="703.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">報</text><rect x="628" y="250.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">同じネットワーク上のデー</text><text x="703.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">タベース</text><rect x="16" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="91.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">公式 Docker イメ</text><text x="91.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ージ latest（20</text><text x="91.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">26年12月26日時点…</text></svg></div><div class=fn>layer 0 は訪問者（アカウント不要）。layer 1 は Adminer のログイン処理。
+layer 2 は接続文字列が libpq・OpenSSL に渡るまで。
+layer 3 は実行の結果と、そこから広がる範囲。
+破線は公表されていない経路・未確認の範囲、実線は勧告が実証した経路を表す。</div></div></div>
+<div class="blk " id="s16"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**管理ツールのログインページへの外部からのアクセスは、
+正常運用ではほとんど発生しない**（本記録の評価）〈重要〉——
+**アクセスログに「管理ツールのパスへの外部からの要求」という
+検知条件を置いていれば、この段階で見える。**
+**本件で各環境がそうした監視を持っていたかは公表されていない。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**Adminer を外部に公開せず、VPN または社内網からのみ到達可能にする**
+（本記録の評価）。<span class=sm>　**本件の前提は「ログインページに到達できること」だけである**（出典1）。
+**到達経路を閉じれば成立しない。**</span></div><div class=ctl><span class="b eff">検知できた</span>**公開している Web サーバーで、応答するパスの一覧を取得し、
+管理ツールのパスが含まれていないかを定期的に確認する**（本記録の評価）。<span class=sm>　**Adminer は「一時的に置いて消し忘れる」形で残りやすい**（本記録の評価）。</span></div></td></tr><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**痕跡はアクセスログに残る**（出典1）〈重要〉——
+**勧告は「攻撃はアクセスログに `db=...%00` として、
+ユーザー名に `sslkey` を含む形で現れる」と明記している（原文英語）。**
+**これは検知条件としてそのまま使える粒度である**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**クエリ文字列に `%00` を含む要求を拒否する**
+（出典1。開発者が示した回避策。未検証とされている）。<span class=sm>　**開発者自身が「未検証（not tested）」と断っている**（出典1）〈重要〉——
+**回避策として提示されてはいるが、
+これで十分であることは確かめられていない。**</span></div><div class=ctl><span class="b eff">検知できた</span>**アクセスログで `db=` の値に `%00` を含む要求、
+およびユーザー名欄に `sslkey` を含む要求を検知条件にする**（本記録の評価）。<span class=sm>　**勧告が示した痕跡をそのまま検知条件にしたものである**（出典1）。
+**修正版へ上げたあとも、過去に試行があったかを遡って確認できる。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**この段階は Web サーバープロセスの内部で完結する**（本記録の評価）〈重要〉——
+**外形的に見えるのは、Web サーバーから攻撃者のホストへの
+PostgreSQL 接続の試行だけである。**
+**プロセスの挙動を監視していない構成では、現実的な検知機会は無い。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**一時ディレクトリを `noexec` でマウントする**（本記録の評価。
+勧告は成立条件として「`noexec` でない一時ディレクトリ」を挙げている）。<span class=sm>　**勧告が挙げた4つの成立条件の1つを外す方策である**（出典1）〈重要〉——
+**ただし共有ライブラリの読み込みであり、
+構成によっては回避されうる。単独の防御線にはしない**（本記録の評価）。</span></div><div class=ctl><span class="b eff">侵入を防げた</span>**Web サーバーからの外向き通信を、業務上必要な宛先に限る**
+（本記録の評価。勧告は成立条件に「攻撃者のホストへ接続できること」を挙げている）。<span class=sm>　**本件は訪問者が指定した外部のサーバーへ接続させる形で成立する**（出典1）。
+**データベース管理ツールが任意の外部ホストへ接続できる必要は通常ない。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">影響（暗号化・破壊・改ざん）</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**Adminer は1ファイルであり、その内容の変化は検知しやすい**（本記録の評価）〈重要〉——
+**ファイルのハッシュを定期的に照合していれば、
+書き換えられたことは検知できる。**
+**公式イメージの構成では Web ルートが実行ユーザーの所有になっているため、
+書き換え自体は妨げられない。**</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**Web の公開ディレクトリを Web サーバーの実行ユーザーが
+書き込めない所有・権限にする**（本記録の評価）。<span class=sm>　**勧告が被害の広がりの理由として挙げているのがこの点である**（出典1）〈重要〉——
+**コード実行そのものは防げないが、
+「Adminer 自身を書き換えて認証情報を集める」段階を止められる。**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>**Adminer から接続するデータベースの認証情報を、
+読み取り専用・対象スキーマ限定の権限に分ける**（本記録の評価）。<span class=sm>　**勧告は「そのネットワーク上のデータベースへ到達できる」と述べている**（出典1）。
+**管理ツールに渡す権限を絞ると、到達できても操作できる範囲が狭まる。**</span></div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない**（本記録の確認）〈重要〉——
+**構造上は、Adminer のファイルの変化と、
+データベースへの想定外の接続元が手掛かりになる**（本記録の評価）。
+**本件で実際にこの段階が起きたかどうかの材料は無い。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>**Adminer を含む公開ファイルのハッシュを定期的に照合し、
+変化したら配信を止める**（本記録の評価）。<span class=sm>　**1ファイルで動く作りは、照合の対象としては最も扱いやすい**（本記録の評価）。</span></div><div class=ctl><span class="b eff">影響を限定できた</span>**管理ツールから使うデータベース接続を、
+接続元 IP と利用時間帯で絞る**（本記録の評価）。<span class=sm>　**認証情報を集められても、使える経路が限られる**（本記録の評価）。</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s17"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**動作する PoC を勧告本文に全文掲載し、
+成立条件・影響・回避策・アクセスログ上の痕跡まで示した**（出典1。事実）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr><tr><td>**勧告のなかで「公式 Docker イメージは配布されている状態のまま影響を受ける」と
+名指しし、どのタグで成立を確認したか（6.3.3・6.3.2・5.4.2・5.0.6）まで書いた**
+（出典1。事実）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm></td></tr><tr><td>**侵害が疑われる環境での認証情報の扱いについて、
+勧告は明示的な手順を示していない**（出典1。本記録の確認）。</td><td class=nowrap><span class="b assess">不十分</span></td><td class=sm></td></tr></tbody></table></div></div>
+<div id="s18"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>「コンテナイメージを取り直す」を、更新したことの証拠にしない</div><div class=lw>**本件では、勧告が名指しで「公式イメージは配布されている状態のまま影響を受ける」と
+書いている**（出典1）〈重要〉——
+**本記録が確認した時点で、公式イメージの `latest` は
+修正版より2つ前（6.3.2）を指していた**（出典3）。
+**`docker pull` を実行して「最新にした」と報告されると、
+対応済みとして台帳から消える。**</div><div class=la><b>取るべき行動</b> **「更新した」の報告に、更新後の版の番号と確認方法を添えさせる運用にする。**
+**コンテナで動いているソフトウェアについて、
+イメージのタグではなく中のソフトウェアの版を記録する。**</div></li><li><div class=lp>CVE 番号が付かない重大な脆弱性があることを前提に、取り込み経路を複線化する</div><div class=lw>**本件は CVSS 9.8 の未認証 RCE でありながら CVE が未採番である**（出典1）〈重要〉——
+**CVE を鍵にした仕組みだけを見ていると、本件は入ってこない。**
+**公表から対応までの時間は、情報が届くかどうかで決まる**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **自組織が使っている OSS について、
+GitHub Security Advisory（GHSA）を直接購読する経路を1つ持つ。**
+**脆弱性管理の台帳で、識別子を CVE 以外（GHSA 等）でも記録できるようにする。**</div></li><li><div class=lp>管理ツールを「一時的に置いたもの」のまま資産台帳の外に残さない</div><div class=lw>**Adminer は1ファイルを置くだけで動く**（本記録の評価）〈重要〉——
+**導入が容易なものほど、導入の記録が残らない。**
+**本件で影響を受けるのは「外部から到達できる場所に置かれた Adminer」であり、
+その存在を把握していない組織は、該当の有無すら判定できない。**</div><div class=la><b>取るべき行動</b> **公開している Web サーバーについて、
+「実際に応答するパスの一覧」を取得し、業務で使っているパスと突き合わせる。**
+**管理ツールの類が外部から見えていないかを、脆弱性の公表とは無関係に定期確認する。**</div></li><li><div class=lp>「回避策あり」という記載を、検証済みの対策として扱わない</div><div class=lw>**本件の回避策3つのうち2つに、開発者自身が「未検証」と注記している**（出典1）〈重要〉——
+**さらに、一般的に採られる対策（強いパスワード・接続元の制限）は
+効かないことが明記されている。**
+**回避策の有無だけで優先度を下げると、実質的に無防備のまま残る**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **脆弱性の台帳に「回避策の検証状況」の欄を設け、
+公表元が未検証としているものを区別する。**
+**未検証の回避策で対応を済ませたことにしない。**</div></li></ul></div></div>
+<div id="s19"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>公式イメージを使っていても、中のソフトウェアの版を自分で確かめる</div><div class=lw>**本件では、イメージを取り直しても 6.3.2 のままである**（出典1・3）〈重要〉——
+**イメージのタグ（`latest`）と、中のソフトウェアの版は別物である。**
+**本記録は同一ダイジェストを共有するタグをまとめる方法で
+`latest` = 6.3.2 を判定した（出典3）。**</div><div class=la><b>取るべき行動</b> **稼働中のコンテナについて、中のソフトウェアの版を出力させて記録する。**
+**本件では PHP ファイルを 6.3.4 以降に差し替えたうえでコンテナを作り直す。**
+**Docker Hub のタグ一覧 API でダイジェストを突き合わせると、
+`latest` がどの版かを機械的に確認できる。**</div></li><li><div class=lp>Web サーバーからの外向き通信を、業務上必要な宛先に絞る</div><div class=lw>**本件の成立条件の1つは「Web サーバーから攻撃者のホストへ接続できること」である**
+（出典1）〈重要〉——
+**Adminer は訪問者が指定した任意のデータベースサーバーへ接続する作りであり、
+その接続先が攻撃者のものになる。**
+**データベース管理ツールが任意の外部ホストへ接続できる必要は通常は無い**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **管理ツールを動かすコンテナ・ホストから出られる宛先を、
+接続先のデータベースに限定する。**
+**成立条件を外す方策として、運用で最も現実的なのはこれである。**</div></li><li><div class=lp>勧告が示した痕跡（`db=...%00` と `sslkey`）で、過去のログを遡る</div><div class=lw>**勧告は痕跡の形を明示している**（出典1）〈重要〉——
+**これは検知条件としてそのまま使える粒度であり、
+修正後も「試行があったか」を確認できる。**
+**PoC が公表と同時に公開されているため、公表後の監視だけでは足りない。**</div><div class=la><b>取るべき行動</b> **アクセスログで `db=` の値に `%00` を含む要求と、
+ユーザー名欄に `sslkey` を含む要求を、保持期間いっぱいまで遡って検索する。**
+**検知条件として恒久的に残す。**</div></li><li><div class=lp>Web サーバーの実行ユーザーに、公開ディレクトリの書き込み権限を与えない</div><div class=lw>**勧告は被害が広がる理由として、
+公式イメージでは実行ユーザーが Web ルートを所有している点を挙げている**（出典1）〈重要〉——
+**その結果、攻撃者は Adminer 自身を書き換え、
+それを使う全員のデータベースのログイン情報を集められる。**</div><div class=la><b>取るべき行動</b> **公開ディレクトリの所有を実行ユーザーと分け、書き込み不可にする。**
+**Adminer のように1ファイルで動くものは、
+ファイルのハッシュを定期照合して変化を検知する。**</div></li><li><div class=lp>同じ検査が必要な経路が複数あるとき、検査は共通の入口に置く</div><div class=lw>**6.3.1 の修正は、例外を投げる側のドライバにだけ NUL の検査を足した**（出典1）〈重要〉——
+**同じ値が通るもう1つの経路（PDO）には入らず、本件が残った。**
+**今回の修正は検査を `PdoDb::dsn()` へ移し、
+すべての PDO ドライバを覆う形にしている。**</div><div class=la><b>取るべき行動</b> **自分のコードで入力検証を足すとき、
+「同じ値が通る経路が他にないか」を確認してから位置を決める。**
+**個別の実装に足した検査は、経路が増えたときに取りこぼす。**</div></li></ul></div></div>
+<div class="blk " id="s20"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> Adminer（6.3.3 以前）を設置しており、
+ログインページが外部から到達できる状態にある</td><td class=sm>**本件の前提は「ログインページに到達できること」だけである**（出典1）〈重要〉——
+**認証の手前で成立するため、パスワードの強度も接続元の制限も効かない。**
+**到達経路があるかどうかが、そのまま該当するかどうかになる。**</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> Adminer を公式 Docker イメージ（library/adminer）から導入している</td><td class=sm>**勧告が名指しした対象である**（出典1）〈重要〉——
+**本記録が2026年12月26日に確認した時点で、
+`latest` は 6.3.2 を指したままであり、イメージを取り直しても修正されない**（出典3）。
+**PHP ファイルの差し替えとコンテナの作り直しが要る。**</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> Adminer を動かしている PHP に `pdo_pgsql` 拡張が入っている
+（業務で PostgreSQL を使っているかどうかは問わない）</td><td class=sm>**勧告が挙げた成立条件の1つである**（出典1）〈重要〉——
+**MySQL 用にしか Adminer を使っていなくても、
+拡張が入っていれば `?ext=pdo` で PDO 経路が選ばれる。**
+**「PostgreSQL は使っていないから関係ない」という判断は誤りになる**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> Adminer を動かすホスト・コンテナから、
+任意の外部ホストへ接続できる状態になっている</td><td class=sm>**成立条件の1つは「Web サーバーから攻撃者のホストへ接続できること」である**
+（出典1）。
+**外向き通信を絞れば成立しない。
+運用で最も現実的に外せる条件である**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> コンテナで動かしているソフトウェアの版を、
+イメージのタグでしか把握していない</td><td class=sm>**本件は「タグは最新、中身は2つ前」という状態で起きている**（出典3）〈重要〉——
+**台帳がタグしか持っていない組織では、
+対応済みと未対応の区別がつかない**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> 脆弱性情報の取り込みを CVE 番号を鍵にした仕組みだけに頼っている</td><td class=sm>**本件は CVSS 9.8 でありながら CVE が未採番である**（出典1）〈重要〉——
+**GHSA 番号でしか追えないため、CVE 基準の仕組みには入ってこない。**
+**取り込み経路が1本だけの組織は、本件を知らないまま過ごす**（本記録の評価）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s21"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月25日 vrana（Jakub Vrána・Adminer 開発者）／GitHub Security Advisory</span> <a href="https://github.com/vrana/adminer/security/advisories/GHSA-ppcf-545x-q33p" target="_blank" rel="noreferrer noopener nofollow">GHSA-ppcf-545x-q33p: Anyone who can open the login page can run code on the server (PDO PostgreSQL, NUL byte in db)</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**本記録の中核の出典である。2026年12月26日に取得し、原文（英語）で確認した。**
+**本文は output/incidents_work/primary/20261226/INC-2026-1912__01.txt に保存してある。**
+**記載されているのは、成立の経路（PHP・libpq・OpenSSL それぞれの該当箇所）・
+成立に要る4条件・影響（Web サーバーの実行ユーザー権限での実行、
+公式イメージでは Web ルートの所有による追加の影響）・
+実証した構成（公式イメージ 6.3.3/6.3.2/5.4.2/5.0.6、Debian 13 の2構成）・
+修正差分（`PdoDb::dsn()` で NUL を拒否）・回避策3つ（うち2つは未検証と明記）・
+効かない対策（パスワード規則・login-ip プラグイン）・
+アクセスログ上の痕跡・動作する PoC スクリプト全文・
+CVSS ベクタ・CWE（88・158）・CVE 未採番・報告者 thecasual である。**）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月25日 10:15 UTC vrana（Jakub Vrána・Adminer 開発者）／GitHub Releases</span> <a href="https://github.com/vrana/adminer/releases/tag/v6.3.4" target="_blank" rel="noreferrer noopener nofollow">Adminer v6.3.4 リリースノート</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（**修正版の公開日時と、修正の記載を確認するために取得した**
+（2026年12月26日・GitHub API 経由）。
+**本文は output/incidents_work/primary/20261226/INC-2026-1912__02.txt に保存してある。**
+**「PostgreSQL PDO: Disallow NUL in the database name (GHSA-ppcf-545x-q33p)」
+および「SQL command, Import: Fix splitting queries (GHSA-g58q-jvwr-x3pg)」の
+2件の修正が記載されている（原文英語）。**
+**あわせて直近のリリース一覧（6.3.4・6.3.3・6.3.2・6.3.1・6.3.0）を取得し、
+6.3.3 が2026年12月18日公開であること、
+5系のリリースが出ていないことを確認した。**）</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[3]</span> <span class=sm>該当なし（API の応答。最終更新は2026年12月21日） Docker Hub（library/adminer のタグ一覧 API）</span> <a href="https://hub.docker.com/v2/repositories/library/adminer/tags" target="_blank" rel="noreferrer noopener nofollow">Docker 公式イメージ library/adminer のタグ一覧</a> <span class="b kind">統計・集計資料</span><span class=sm>（**本記録が公式イメージの現況を確認するために取得したものである**
+（2026年12月26日 JST）〈重要〉——
+**同一ダイジェストを共有するタグをまとめたところ、
+`latest`・`standalone`・`6-standalone`・`6` は 6.3.2 と同じダイジェストを指し、
+最終更新は2026年12月21日であった。6.3.3・6.3.4 のタグは存在しない。**
+**取得結果は output/incidents_work/primary/20261226/INC-2026-1912__02.txt の
+末尾に保存してある。**
+**これは一次公表ではなく本記録の観測である**〈齟齬3〉。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月25日 15:53 UTC The Hacker News</span> <a href="https://thehackernews.com/2026/12/adminer-fixes-critical-pre-auth-rce.html" target="_blank" rel="noreferrer noopener nofollow">Adminer Fixes Critical Pre-Auth RCE Flaw, But Official Docker Image Still Ships Vulnerable Version</a> <span class="b kind">記事</span><span class=sm>（**本件を記録する端緒となった報道である**
+（output/articles/20261226/0019_the-hacker-news_adminer-fixes-critical-pre-auth-rce-flaw-but-offic.md）。
+**ただし収集時に本文の取得に失敗しており（`content_source: fetch_failed`）、
+残っているのは冒頭の数文のみである**〈齟齬4〉。
+**本記録が2026年12月26日に同 URL の取得を試みたところ 403 が返った。**
+**参照しているのは見出しと冒頭（修正版 6.3.4・
+PostgreSQL 接続処理・開発者による 9.8 の評価・
+公式 Docker イメージが配布状態のまま影響を受けること）の範囲にとどまる。**
+**事実関係は出典1・2で裏が取れている。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s22"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm></span> <span class="b rev">新規作成</span> **2026年12月26日収集分の記事
+〈output/articles/20261226/0019_the-hacker-news_adminer-fixes-critical-pre-auth-rce-flaw-but-offic.md〉を
+起点に作成した。**
+**当該記事は本文の取得に失敗していたため（`content_source: fetch_failed`）、
+事実関係は一次公表（GHSA-ppcf-545x-q33p・v6.3.4 リリースノート）を
+直接取得して確認した（出典1・2。本文は output/incidents_work/primary/20261226/ に保存）。**
+**公式 Docker イメージの現況は、Docker Hub のタグ一覧 API を取得して
+本記録が確認した（出典3。2026年12月26日 JST 時点で latest は 6.3.2）。**</li></ul></div></div>
+<div class="blk " id="s23"><h3>タグ</h3><span class="b tag">Adminer</span><span class="b tag">PostgreSQL</span><span class="b tag">PDO</span><span class="b tag">未認証RCE</span><span class="b tag">NULバイト</span><span class="b tag">OpenSSL</span><span class="b tag">Docker公式イメージ</span><span class="b tag">CVE未採番</span><span class="b tag">GHSA</span><span class="b tag">管理ツール</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-26 13:51 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
