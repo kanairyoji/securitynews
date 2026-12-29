@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>libdbus の偽応答で root 昇格 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1952</span>libdbus の偽応答で root 昇格</h1>
+<header class="site-header">
+  <p class="subtitle">**D-Bus の公式実装 dbus は2026年12月8日、クライアントライブラリ libdbus に ローカルの一般ユーザーが偽の応答を送り込んで権限確認を回避できる脆弱性 CVE-2026-143951 があることを公表し、修正版 1.16.6 を公開した。 システムサービスが送ったメソッド呼び出しの連番を予測し、 REPLY_SERIAL ヘッダを付けたシグナルを送ると、libdbus がそれを正規の応答として 受け取る。polkit による認可を回避でき、Ubuntu の com.ubuntu.SoftwareProperties では root への昇格が実証された。 報告は Ikotas Labs の Ryosuke Iwahashi 氏。悪用の観測は公表されていない。**</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月8日（dbus 1.16.6 の公開と oss-security への協調開示）</span>
+  <span>最終更新: 2026年12月29日（本記録の作成時点）</span>
+</div>
+
+<div class="lead"><p><strong>D-Bus の公式実装である dbus のクライアントライブラリ libdbus</strong> に、 <strong>ローカルの攻撃者が偽の応答を送り込める脆弱性</strong>が存在する（出典1）。 <strong>CVE 番号は CVE-2026-143951、上流が見積もった CVSS v3.1 ベクタは <code>CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H</code>、 Ubuntu の評価は 8.8（High）である</strong>（出典1・2）。 <strong>システムサービスが D-Bus システムバス上でメソッド呼び出しを行うと、 ローカルの攻撃者はその呼び出しの連番（serial）を予測し、 <code>REPLY_SERIAL</code> ヘッダを付けたユニキャストのシグナルを偽の応答として送れる</strong>（出典1）。 <strong>libdbus はそれを正規の応答として扱いうる</strong>（出典1）。 <strong>影響はサービス依存だが、polkit で認可を制御しているサービスでは、 polkit に保護されたあらゆるメソッドへのアクセスを攻撃者が自分に許可できる</strong>（出典1）。 <strong>報告者が例として用いた Ubuntu の <code>com.ubuntu.SoftwareProperties</code> （software-properties-common）では、polkit の認可を回避して root へ昇格できる</strong>（出典1） 〈重要〉。 <strong>影響は 1.16.6 より前の全バージョン、修正は 1.16.6 以降である</strong>（出典1）。 <strong>libdbus を土台にする QtDBus・dbus-python・dbus-glib を使うサービスも 同様に脆弱とみなすべきだとされる</strong>（出典1）—— <strong>一方、GLib の GDBus や libsystemd の sd-bus を使うサービスは 本件の影響を受けないと考えられている</strong>（出典1）。 <strong>報告は2026年12月1日、OS ベンダーへのパッチ提供が12月3日、協調開示が12月8日である</strong> （出典1）。 <strong>報告者は Ikotas Labs の Ryosuke Iwahashi 氏、修正は Simon McVittie 氏と Philip Withnall 氏が作成し、CVE は Red Hat Product Security が採番した</strong>（出典1）。 <strong>悪用の観測は、出典1・2 のいずれにも記載が無い</strong>（本記録の確認）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s9" title="事案の詳細">事案の詳細</a></li><li><a href="#s10" title="経過">経過</a></li><li><a href="#s11" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s12" title="波及の構造">波及の構造</a></li><li><a href="#s13" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s14" title="対応の評価">対応の評価</a></li><li><a href="#s15" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s16" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s17" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s18" title="出典">出典</a></li><li><a href="#s19" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s20" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>この脆弱性を悪用した実際の攻撃の有無</span><span class="b rsn">公表されていない</span><div class=sm>**出典1・2 のいずれにも、悪用の観測・被害報告に関する記述は無い**（本記録の確認） 〈重要〉——**上流勧告が述べているのは「影響はサービス依存である」までであり、 実際に悪用されたという記載ではない**（出典1）。 **ローカルの一般ユーザー権限が前提のため、 外部からの直接の攻撃経路にはならない**（本記録の整理）。</div></li><li><span class=ui>libdbus を使って polkit に問い合わせているシステムサービスの網羅的な一覧</span><span class="b rsn">公表されていない</span><div class=sm>**上流勧告が名指ししているのは Ubuntu の `com.ubuntu.SoftwareProperties` 1件だけで、 「他にも同様に深刻な影響を受けるサービスがおそらくある」と述べるにとどまる** （出典1。原文英語「There are probably other services for which this has a similarly serious impact.」）〈重要〉。 **QtDBus・dbus-python・dbus-glib を使うサービスも同様に脆弱とみなすべきだとあるが、 どのサービスがそれに当たるかの一覧は示されていない**（出典1）—— **つまり運用側は「自分の環境のどのサービスが該当するか」を 公表資料から直接には引けない**（本記録の評価）。</div></li><li><span class=ui>Ikotas Labs の発表原文と「FakeReply」の命名の根拠</span><span class="b rsn">探索したが未発見</span><div class=sm>**本記録は2026年12月29日にウェブ検索を行ったが、 Ikotas Labs の発表・同社のサイト・「FakeReply」という名称を含む一次資料を 見つけられなかった**（本記録の確認）〈重要〉。 **名称・2002年起点・195バージョン・Ubuntu 26.10 と Fedora Workstation 45 での 実証は、すべて出典3（@IT の報道）経由でのみ確認できている**（本記録の明示）。 **上流勧告（出典1）には、報告者名と所属以外に同社由来の記述は無い。**</div></li><li><span class=ui>Red Hat・SUSE・Debian など Ubuntu 以外のディストリビューションの修正状況</span><span class="b rsn">公表されていない</span><div class=sm>**本記録が取得したのは上流勧告（出典1）と Ubuntu の CVE ページ（出典2）だけである** （本記録の明示）〈重要〉—— **CVE を採番したのが Red Hat Product Security である（出典1）ことから 同社の勧告が存在するとみられるが、本記録は確認していない。** **出典3 は「OS ベンダーが独自に修正だけを古いバージョンへ取り込む（バックポート） 場合があるため、バージョン番号だけで有無を判断できない」と指摘している**（出典3）。</div></li><li><span class=ui>USN-9728-2 が追加で出された理由</span><span class="b rsn">公表されていない</span><div class=sm>**Ubuntu の CVE ページは USN-9728-1（2026年12月8日）と USN-9728-2（12月9日）を併記するが、2本目の理由は書かれていない** （出典2。本記録の確認）—— **回帰の修正か、対象リリースの追加かは区別できない**（本記録の評価）。</div></li><li><span class=ui>Ubuntu 20.04 LTS 以前の ESM における提供状況</span><span class="b rsn">公表されていない</span><div class=sm>**CVE ページの表は 20.04 LTS・18.04 LTS・16.04 LTS・14.04 LTS を 「Vulnerable」と表示するのみで、ESM での修正予定・提供可否には触れていない** （出典2。本記録の確認）〈重要〉—— **これらのリリースを使い続けている環境が、 有償サポートの範囲で修正を受け取れるかはこの資料からは判断できない**（本記録の評価）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>dbus プロジェクト（freedesktop.org）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Canonical（Ubuntu）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Ikotas Labs</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>非公開での初報から協調開示までの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>7<span class=fu>日</span></div><div class=fn>**2026年12月1日の初報から12月8日の協調開示まで**（出典1。本記録の算出）〈重要〉—— **この7日間に、OS ベンダーへのパッチ提供（12月3日）まで済んでいる**（出典1）。 **root 昇格に至る脆弱性としては短い**（本記録の評価）—— **公開時点で主要ディストリビューションの修正が揃っていたことを意味する。**</div></div><div class=fig><div class=fh><span class=fl>協調開示から日本語の技術解説が出るまでの日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>20<span class=fu>日</span></div><div class=fn>**2026年12月8日（出典1）から2026年12月28日（出典3）まで**（本記録の算出）—— **日本語の情報を待っていると、修正の適用判断が3週間遅れる**（本記録の評価）。</div></div><div class=fig><div class=fh><span class=fl>同じ比較処理が残っていたとされる番号付きタグ版の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>195<span class=fu>バージョン</span></div><div class=fn>**D-Bus 0.20 から 1.16.4 までの範囲について、Ikotas Labs がバージョン管理の記録を 調べた結果として報じられた値**（出典3）〈重要〉—— **本記録は一次資料で裏付けられていない**〈未確定3〉。 **上流勧告（出典1）は「1.16.6 より前の全バージョン」とだけ述べる。**</div></div><div class=fig><div class=fh><span class=fl>Ubuntu で「Vulnerable」と表示されているリリース数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>4<span class=fu>リリース</span></div><div class=fn>**20.04 LTS・18.04 LTS・16.04 LTS・14.04 LTS の4つが 「Vulnerable」と表示されている**（出典2。本記録の集計。2026年12月29日時点）〈重要〉—— **修正済みは 26.10・26.04 LTS・24.04 LTS・22.04 LTS の4つである**（出典2）。 **20.04 LTS が未修正のまま残っている点は、 同系列の古い LTS を使い続けている環境にとって直接の問題になる**（本記録の評価） ——**ただし ESM（有償の拡張サポート）での提供状況は、 この表からは読み取れない**（本記録の留保）〈未確定6〉。</div></div></div></div>
+<section id="s4"><h2>直したのは「連番が合えば応答」という判定で、メモリ破壊ではない<span class="b slot">原因・手口</span><span class=srcs>出典 [1] [3]</span></h2><p>上流が公開した修正コミットの題名が、不備の正体をそのまま示している（出典1）。</p>
+<blockquote>
+<p>「message: Add a method to get the REPLY_SERIAL only if really a reply」「connection: Only method returns and errors can match a pending call」（訳: メッセージ——本当に応答のときだけ REPLY_SERIAL を取り出す方法を追加する／接続——メソッドリターンとエラーだけが待機中の呼び出しに合致しうる。原文英語）</p>
+</blockquote>
+<p><strong>つまり修正前は、メッセージの種別を見ずに連番の一致だけで「これは待っていた応答だ」と判定していた</strong>（本記録の整理）〈重要〉。D-Bus の正式な応答は <code>METHOD_RETURN</code> か <code>ERROR</code> だが、イベント通知に使う <code>SIGNAL</code> にも <code>REPLY_SERIAL</code> ヘッダを付けられる（出典1）。攻撃者は、システムサービスが送った呼び出しの連番を予測し、その連番を指す偽のシグナルを送り込む。</p>
+<p><strong>これはバッファオーバーフローのようなメモリ破壊ではなく、通信メッセージの意味を取り違えるロジックの不備である</strong>（出典3）。その違いは防御側に直接効いてくる—— <strong>カーネルのバージョン・SELinux・メモリ配置に成否が左右されない</strong>（出典3）〈重要〉。メモリ破壊の悪用を難しくする緩和策（ASLR、スタック保護、強制アクセス制御）は、この型の不備には効かない。<strong>古いカーネルのマシンでも、未修正の libdbus を使うサービスが動いていて攻撃者がシステムバスへ接続できれば、条件は揃う</strong>（出典3）。</p></section>
+<section id="s5"><h2>バージョン番号での点検は、この脆弱性では誤判定する<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [2] [3]</span></h2><p>上流の記述は「影響: 1.16.6 より前／修正: 1.16.6 以降」である（出典1）。ところが Ubuntu の修正済みパッケージは次のとおりである（出典2）。</p>
+<table>
+<thead>
+<tr>
+<th>リリース</th>
+<th>修正済みパッケージ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>26.10</td>
+<td>1.16.2-5ubuntu2.1</td>
+</tr>
+<tr>
+<td>26.04 LTS</td>
+<td>1.16.2-2ubuntu4.1</td>
+</tr>
+<tr>
+<td>24.04 LTS</td>
+<td>1.14.10-4ubuntu4.2</td>
+</tr>
+<tr>
+<td>22.04 LTS</td>
+<td>1.12.20-2ubuntu4.3</td>
+</tr>
+</tbody>
+</table>
+<p><strong>4つとも上流バージョンは 1.16.6 に上がっていない</strong>（本記録の整理）〈重要〉。修正だけを古い版へ取り込むバックポートだからである（出典3）。</p>
+<p><strong>そのため「<code>dbus --version</code> が 1.16.6 未満なら脆弱」という点検は、修正済みの環境を脆弱と誤判定する</strong>（本記録の評価）。逆の誤りも起きる——自社製品や組込み Linux で上流版をそのまま同梱している場合は、バージョン番号での判定が有効であり、パッケージ名での照合のほうが当たらない。</p>
+<p><strong>点検の正解は、環境ごとに違う</strong>（本記録の整理）。ディストリビューションのパッケージを使っているならベンダーのセキュリティ情報とパッケージ版の照合、上流版を同梱しているならバージョン番号、という使い分けになる。<strong>さらに、入れ替えただけでは不十分で、起動済みのサービスを再起動しないと古いライブラリを抱えたまま動き続ける</strong>（出典1）。</p></section>
+<section id="s6"><h2>「どのサービスが該当するか」は公表されていない<span class="b slot">未確定事項</span><span class=srcs>出典 [1] [3]</span></h2><p>上流勧告が名指ししている脆弱なサービスは1つだけである—— Ubuntu の <code>com.ubuntu.SoftwareProperties</code>（software-properties-common）で、報告者が root 昇格の実証に使った例である（出典1）。そのうえでこう続く（出典1）。</p>
+<blockquote>
+<p>「おそらく他にも、同様に深刻な影響を受けるサービスがある」（原文英語「There are probably other services for which this has a similarly serious impact.」）</p>
+</blockquote>
+<p><strong>運用側が必要とするのは、この「他にも」の中身である</strong>（本記録の評価）〈重要〉。勧告は、libdbus を土台にする QtDBus・dbus-python・dbus-glib を使うサービスも同様に脆弱とみなすべきだと述べ（出典1）、GLib の GDBus や libsystemd の sd-bus を使うサービスは影響を受けないと考えられているとする（出典1）。<strong>判定の基準は示されているが、該当サービスの一覧は示されていない</strong>〈未確定2〉。</p>
+<p><strong>自分の環境で確かめるには、動いているシステムサービスがどのクライアントライブラリで D-Bus を使っているかを調べる必要がある</strong>（本記録の整理）。これはパッケージの依存関係（libdbus-1 へのリンク）から機械的に絞り込めるが、<strong>公表資料の側から降りてくる情報ではない</strong>（本記録の評価）。出典3 も「搭載する libdbus のバージョンだけでなく、実際にどのクライアントライブラリを使うサービスが動作しているかを確認したい」と述べるにとどまる（出典3）。</p></section>
+<section id="s7"><h2>悪用は観測されていない。報告から開示まで7日で、公開時には修正が揃っていた<span class="b slot">未確定事項</span><span class=srcs>出典 [1] [2]</span></h2><p>出典1・2 のいずれにも、悪用の観測・被害報告の記述は無い（本記録の確認）〈未確定1〉。<strong>CVSS 8.8 と「root 昇格」という語が並ぶと進行中の攻撃として読まれやすいが、本件で確認できるのは脆弱性の存在と修正の提供までである</strong>（本記録の明示）〈重要〉。</p>
+<p>時系列も、この型の脆弱性としては整っている（出典1）。</p>
+<ul>
+<li>2026年12月1日 — 非公開での初報</li>
+<li>2026年12月3日 — OS ベンダーへパッチ提供</li>
+<li>2026年12月8日 — dbus 1.16.6 公開と協調開示</li>
+</ul>
+<p><strong>初報から開示まで7日で、その間に OS ベンダーへのパッチ提供まで済んでいる</strong>（本記録の算出。figures 参照）。同日に Ubuntu の USN-9728-1 も出ており（出典2）、<strong>公開された時点で主要な利用者が適用できる状態にあった</strong>（本記録の評価）。</p>
+<p>一方で、<strong>20.04 LTS 以前の4リリースは「Vulnerable」のまま残っている</strong>（出典2）〈重要〉——古い LTS を使い続けている環境には、適用できる修正が表に無い。<strong>ESM での提供状況はこの資料からは読み取れない</strong>〈未確定6〉。</p></section>
+<section id="s8"><h2>日本語の技術解説は20日遅れで届いた。待つと判断が3週間遅れる<span class="b slot">背景・過去事例</span><span class=srcs>出典 [1] [3]</span></h2><p>協調開示は2026年12月8日（出典1）、日本語の技術解説（出典3）の公開は2026年12月28日で、<strong>間隔は20日である</strong>（本記録の算出。figures 参照）。</p>
+<p>出典3 は丁寧な解説で、一次資料と突き合わせてもCVE 番号・CVSS・対象バージョン・修正版・報告者・polkit 回避・GDBus と sd-bus が影響を受けないことは一致した（本記録の確認）。<strong>「バージョン番号だけで判断できない」というバックポートの指摘は、上流勧告には無い、実務に効く補足である</strong>（本記録の評価）〈重要〉。</p>
+<p>それでも、<strong>修正の適用判断を日本語の情報待ちにすると3週間遅れる</strong>（本記録の評価）。本件は公開時点で修正が揃っていたため実害は出にくかったが、同じ間隔が「修正前に悪用が始まる型」の脆弱性で生じれば、その3週間は無防備な期間そのものになる。</p>
+<p><strong>ディストリビューションのセキュリティ通知（USN・DSA・RHSA）を直接購読しているかどうかが、この差を埋める唯一の手段である</strong>（本記録の評価）。</p></section>
+<div class="blk " id="s9"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>影響を受けたシステム</th><td><div class=sub><b>名称:</b> libdbus（D-Bus 公式実装 dbus のクライアントライブラリ）　<b>ベンダー:</b> dbus プロジェクト（freedesktop.org）　<b>CVE番号:</b> CVE-2026-143951　<b>バージョン:</b> **影響: 1.16.6 より前の全バージョン（より古い版はすべて脆弱とみなすべき）／ 修正: 1.16.6 以降**（出典1。原文英語 「Affected versions: &lt; 1.16.6 (all older versions should be assumed vulnerable)」）。 **Ubuntu の修正済みパッケージは 26.10 が 1.16.2-5ubuntu2.1、 26.04 LTS が 1.16.2-2ubuntu4.1、24.04 LTS が 1.14.10-4ubuntu4.2、 22.04 LTS が 1.12.20-2ubuntu4.3 である**（出典2）〈重要〉—— **いずれもバージョン番号は 1.16.6 に上がっていない**（本記録の整理）。 **したがって「1.16.6 未満だから脆弱」とは判定できない。**　<b>概要:</b> **メソッド呼び出しの連番を予測した攻撃者が、 `REPLY_SERIAL` ヘッダを付けたユニキャストのシグナルを偽の応答として送ると、 libdbus がそれを正規の応答として扱いうる**（出典1）。　<b>症状:</b> **「polkit を使って機密性の高い機能へのアクセスを制御しているサービスでは、 ローカルの攻撃者がこの脆弱性を使って、polkit に保護されたあらゆるメソッドへの アクセスを許可させられる。影響はサービス依存で、多くの場合は権限昇格、 あるいは完全性と機密性の喪失になる」**（出典1。訳・原文英語）〈重要〉。　<b>手法:</b> **D-Bus では要求と応答を対応づけるために連番が振られる**（出典3）—— **修正前の libdbus は、受け取ったメッセージの種別を十分に確認しないまま、 連番が一致するメッセージを応答として扱っていた**（出典1・3）。 **正式な応答は METHOD_RETURN か ERROR だが、 SIGNAL にも `REPLY_SERIAL` ヘッダを付けられる**（出典1）〈重要〉—— **攻撃者はシステムサービスが送った呼び出しの連番を予測し、 その連番を指す偽のシグナルを送り込む。** **この脆弱性は libdbus クライアント固有であり、 システムバスの実装が `dbus-daemon --system` か dbus-broker かには依存しない** （出典1）。　<b>内容:</b> **窃取されるデータが主眼の脆弱性ではない**（本記録の整理）—— **得られるのは、本来認可されないメソッドの実行である**（出典1）。 **CVSS のスコープが変更（S:C）で、機密性・完全性・可用性のいずれも High と見積もられている**（出典1・2）。　<b>preconditions:</b> **攻撃者が対象マシンでローカルの一般ユーザー権限を持ち、 D-Bus システムバスに接続できること**（出典1・3。CVSS の AV:L／PR:L に対応） 〈重要〉——**管理者のパスワードや他の利用者の操作は不要である**（出典3）。 **加えて、未修正の libdbus をクライアントライブラリとして使う システムサービスが動いていること**（出典1）。 **ローカルにログインできる場合だけでなく、 別の攻撃で侵害された一般ユーザー権限のプロセスからでも起点になりうる**（出典3）。 **カーネルのバージョン・SELinux・メモリ配置には依存しない**（出典3）—— **メモリ破壊ではなくロジックの不備であるため**（出典1・3）。</div></td></tr><tr><th>緩和策</th><td><div class=sub><b>手順:</b> **dbus を 1.16.6 以降へ更新する。ディストリビューションを使っている場合は、 各ベンダーが提供する修正パッケージを適用し、影響を受けるサービスを再起動する** （出典1・2）。　<b>副作用:</b> **再起動が要る点が運用上の制約になる**（本記録の評価）〈重要〉—— **パッケージを入れ替えても、起動済みのサービスは古い libdbus を メモリに抱えたまま動き続ける。** **システムバスに関わるサービス群の再起動は、 デスクトップ環境やネットワーク管理に一時的な影響を及ぼしうる**（本記録の評価）。</div><div class=sub><b>手順:</b> **バージョン番号ではなく、ベンダーのセキュリティ情報で 修正パッケージが当たっているかを照合する**（出典2・3）。　<b>副作用:</b> **Ubuntu の修正版は 1.16.2 系・1.14.10・1.12.20 のままである**（出典2）—— **「1.16.6 未満か」で判定する点検スクリプトを書くと、 修正済みの環境を脆弱と誤判定する**（本記録の評価）〈重要〉。 **逆に、上流版をそのまま使っている自社製品・組込み Linux では バージョン番号での判定が有効になる。**</div><div class=sub><b>手順:</b> **信頼できないサービス・利用者を、D-Bus システムバスのソケット （`/run/dbus/system_bus_socket` または `/var/run/dbus/system_bus_socket`）に 到達できないサンドボックスへ置く**（出典1。上流勧告の Workarounds）。　<b>副作用:</b> **システムバスを使う正常な機能も同時に失われる**（本記録の評価）—— **印刷・ネットワーク設定・電源管理などがバス越しに実装されている環境では、 利用者側の機能が落ちる。**</div><div class=sub><b>手順:</b> **脆弱なシステムサービスを動かさない（systemd ユニットを mask する、 または主たる実行ファイルを一時的に実行不可にする）**（出典1）。　<b>副作用:</b> **そのサービスが提供していた機能が止まる**（本記録の評価）〈重要〉—— **上流勧告が「一時的に」と書いているとおり、 これは修正が当たるまでの時間稼ぎであって恒久策ではない**（出典1）。</div><div class=sub><b>手順:</b> **サンドボックス化したクライアントが xdg-dbus-proxy 経由でのみ システムバスへ到達する構成であれば、 CVE-2026-94422 が修正済み（0.1.9 以降）のプロキシが緩和になる**（出典1）。　<b>副作用:</b> **緩和されるのは「サンドボックス内のプロセスが攻撃者になる」経路だけである** （本記録の整理）——**サンドボックス外の一般ユーザーには効かない。** **0.1.9 より前の xdg-dbus-proxy は、 CVE-2026-94422 にパッチが当たっていない限り緩和にならない**（出典1）。</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s10"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2002年（D-Bus の初期コード）</td><td class=nowrap><span class="b kind">発生</span></td><td>**問題となった応答判定の処理は、D-Bus の初期コードが書かれた2002年の時点で 既に存在していた**（出典3。Ikotas Labs の調査として報じられたもの）—— **2003年公開の D-Bus 0.20 から修正直前の 1.16.4 まで、 番号付きタグが付けられた195件すべてのバージョンに同じ比較処理が残っていたとされる** （出典3）。 **本記録はこの調査結果を一次資料で裏付けられていない**〈未確定3〉—— **上流勧告（出典1）は「1.16.6 より前の全バージョンを脆弱とみなすべき」 と述べるのみで、起点の年には触れていない**（本記録の確認）。</td></tr><tr><td class="sm nowrap tw">2026年12月1日（火）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**非公開での初報を受領した**（出典1。原文英語「2026-12-01: Initial private report」）。</td></tr><tr><td class="sm nowrap tw">2026年12月3日（木）</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>**OS ベンダーへパッチが提供された**（出典1。原文英語 「2026-12-03: Patches made available to OS vendors」）。</td></tr><tr><td class="sm nowrap tw">2026年12月8日（月）</td><td class=nowrap><span class="b kind">公表</span></td><td>**dbus 1.16.6 が公開され、Simon McVittie 氏が oss-security に 「dbus 1.16.6 fixes security issues including privilege escalation」を投稿した** （出典1）——**CVE-2026-143951（dbus#595・権限昇格）と CVE-2026-143952（dbus#596・dbus-daemon のサービス妨害）の2件が同時に公表されている** （出典1）。 **同日、Ubuntu が CVE ページを公開し USN-9728-1 を出した**（出典2）。</td></tr><tr><td class="sm nowrap tw">2026年12月9日（火）</td><td class=nowrap><span class="b kind">組織の対応（通知・停止・連携など）</span></td><td>**Ubuntu が USN-9728-2「D-Bus vulnerabilities」を追加で公開した**（出典2）—— **追補の理由は CVE ページには記載が無い**（本記録の確認）〈未確定5〉。</td></tr><tr><td class="sm nowrap tw">2026年12月12日（金）</td><td class=nowrap><span class="b kind">公表</span></td><td>**Ikotas Labs が発見を発表し、脆弱性を「FakeReply」と命名したと報じられている** （出典3）。 **本記録は同社の発表原文を取得できていない**〈未確定3〉。</td></tr><tr><td class="sm nowrap tw">2026年12月16日（火）</td><td class=nowrap><span class="b kind">訂正</span></td><td>**Ubuntu の CVE ページが最終更新された**（出典2。 ページ上の「Last updated」表記）——**更新内容は示されていない**（本記録の確認）。</td></tr><tr><td class="sm nowrap tw">2026年12月28日（月）</td><td class=nowrap><span class="b kind">公表</span></td><td>**@IT が「Linuxの管理者権限は『偽の返事』で奪える　24年間見逃された脆弱性を技術解説」 を公開した**（出典3。記事の公開時刻は2026年12月27日 23:15 UTC ＝ 日本時間28日 8:15） ——**日本語での技術解説としては、公表から20日後である**（本記録の算出）。</td></tr><tr><td class="sm nowrap tw">2026年12月29日（火）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の作成者が上流勧告（出典1）と Ubuntu の CVE ページ（出典2）を取得して 確認した**——**出典3 の記述のうち、CVE 番号・CVSS・対象バージョン・修正版・ 報告者・polkit 回避・GDBus/sd-bus 非該当は一次資料と一致した**（本記録の確認）。 **一致しなかったのは「FakeReply」の名称・24年・195バージョン・ Ubuntu 26.10 と Fedora Workstation 45 での実証で、 これらは一次資料に無い**（本記録の確認）〈未確定3〉。</td></tr></tbody></table></div></div>
+<div id="s11"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">裏取りできていない</span><span class=ui>「FakeReply」という名称・2002年起点・195バージョンは上流勧告に無い</span><div class=sm>**出典3 は、Ikotas Labs が本脆弱性を「FakeReply」と命名し、 2002年の初期コードから存在し、D-Bus 0.20 から 1.16.4 までの 番号付きタグ195件すべてに同じ比較処理が残っていたと伝える**（出典3）。 **上流勧告（出典1）にはこれらの記述が一切無い**（本記録の確認）〈重要〉—— **勧告が述べるのは「1.16.6 より前の全バージョンを脆弱とみなすべき」までである。** **本記録は2026年12月29日にウェブ検索を行ったが、 Ikotas Labs の発表原文を見つけられなかった**〈未確定3〉。 **したがって本記録は、これらを出典3 の報道内容として記載し、 確認済みの事実としては扱わない**（本記録の判断）。</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>Ubuntu 26.10 と Fedora Workstation 45 での実証は一次資料で確認できない</span><div class=sm>**出典3 は、Ikotas Labs が Ubuntu 26.10 と Fedora Workstation 45 で 一般ユーザーから root への昇格に成功したと伝える**（出典3）。 **上流勧告が実証例として挙げているのは Ubuntu の `com.ubuntu.SoftwareProperties` のみで、 ディストリビューション名と版は示されていない**（出典1。本記録の確認）〈重要〉。 **Fedora での実証は一次資料で裏付けられていない**〈未確定3〉。</div></li><li><span class="b dk">単位・母数の曖昧さ</span><span class=ui>CVSS のスコアは上流の「見積もり」であり、公式な採点ではない</span><div class=sm>**上流勧告は「Estimated CVSS score」として `CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H` を示している**（出典1）〈重要〉—— **「Estimated（見積もり）」という語が付いている**（本記録の明示）。 **Ubuntu のページは同じベクタに 8.8（High）を併記するが、 見出しは CVSS v3.0、ベクタ文字列は CVSS:3.1 と表記が揺れている**（出典2）。 **出典3 は「CVSS v3.1 のベーススコアは 8.8」と断定して伝える**（出典3）。 **社内の優先度判定に使うときは、採点者（上流の見積もりか NVD か）を明記する必要がある** （本記録の評価）——**本記録は NVD のレコードを確認していない。**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>dbus#596（CVE-2026-143952）を本記録は追跡対象に含めていない</span><div class=sm>**上流勧告は同時に CVE-2026-143952（dbus-daemon --system のサービス妨害）を 公表している**（出典1）—— **同じ「連番を予測して偽の応答を送る」手法を使うが、 影響は約25秒のタイムアウトによるサービス妨害にとどまり、 dbus-broker は影響を受けないと考えられている**（出典1）。 **出典3 はこちらに触れていない**（本記録の確認）〈重要〉。 **本記録は権限昇格（CVE-2026-143951）を対象としており、 143952 は同時修正された関連脆弱性として記載するにとどめる**（本記録の判断）。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s12"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>連番を予測した偽のシグナルが応答として受理され、polkit の認可が回避される</div><div class=svgwrap><svg viewBox="0 0 1406 174" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,87.0 C193.0,87.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,87.0 C601.0,87.0 601.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C805.0,87.0 805.0,48.0 832,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,87.0 C499.0,87.0 499.0,119.0 832,119.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,119.0 C1009.0,119.0 1009.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,48.0 C1213.0,48.0 1213.0,87.0 1240,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,126.0 C1111.0,126.0 1111.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="62.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ローカルの一般ユーザー（</text><text x="91.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者・PR:L）</text><rect x="220" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="295.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">D-Bus システムバス</text><text x="295.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（/run/dbus/s</text><text x="295.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ystem_bus_s…</text><rect x="424" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">システムサービス（未修正</text><text x="499.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">の libdbus をク</text><text x="499.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ライアントに使う）</text><rect x="628" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">polkit への認可問</text><text x="703.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">い合わせ（連番 seri</text><text x="703.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">al 付きの METH…</text><rect x="832" y="23.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="45.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">polkit（本来の応答</text><text x="907.0" y="59.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">者）</text><rect x="832" y="87.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="907.0" y="109.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">偽の応答（REPLY_S</text><text x="907.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ERIAL を付けた S</text><text x="907.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">IGNAL）</text><rect x="1036" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1111.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">libdbus が連番の</text><text x="1111.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">一致だけで正規の応答とし</text><text x="1111.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">て受理</text><rect x="1240" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1315.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">認可の回避 → root</text><text x="1315.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> 権限での操作（com.</text><text x="1315.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ubuntu.Soft…</text><rect x="1036" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1111.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">dbus 1.16.6（</text><text x="1111.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">応答として受理する種別を</text><text x="1111.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> METHOD_RET…</text></svg></div><div class=fn>上流勧告（出典1）の記述から、偽の応答が受理される経路を整理した図である （整理は本記録）。 **実線は出典1 に明示されている経路、点線は本記録が公表資料から整理した部分である。** **右端の「root 昇格」は、報告者が `com.ubuntu.SoftwareProperties` で 実証したと勧告に記載された帰結である**（出典1）—— **他のサービスでの影響範囲は公表されていない**〈未確定2〉。 **悪用の観測は報告されていない**〈未確定1〉。</div></div></div>
+<div class="blk " id="s13"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class="absent">公表された情報では攻撃の段階を分解できないため、段階ごとの検知機会と対策は整理できていません。外部からの攻撃ではない事案では、この節は該当しません。</div></div>
+<div class="blk " id="s14"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class="absent">対応の巧拙を評価できる材料が公表資料から得られていません。</div></div>
+<div id="s15"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>ローカル権限昇格を「外からは届かないから後回し」に分類すると、 初期侵入の後段で必ず効く穴を放置することになる。</div><div class=lw>**本件の前提は「対象マシンでの一般ユーザー権限とシステムバスへの接続」である** （出典1・3）〈重要〉—— **出典3 は、ローカルにログインできる場合だけでなく 別の攻撃で侵害された一般ユーザー権限のプロセスからでも起点になると明記している** （出典3）。 **フィッシングやサプライチェーン経由で一般ユーザー権限が取られる前提に立てば、 ローカル権限昇格は「次の一手」そのものである**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **脆弱性の優先度判定から「攻撃元がローカルか否か」単独での減点をやめ、 『すでに一般ユーザー権限を取られていたら何が起きるか』で評価する。** **サーバだけでなく、開発者端末・共用端末・踏み台ホストを対象に含める。**</div></li><li><div class=lp>バージョン番号での一括点検は、バックポートする供給元の製品では成立しない。 点検の方式を供給形態ごとに決めておく。</div><div class=lw>**Ubuntu の修正済みパッケージは 1.16.2 系・1.14.10・1.12.20 のままで、 上流の 1.16.6 に上がっていない**（出典2）〈重要〉—— **「1.16.6 未満なら脆弱」という判定は修正済み環境を脆弱と誤判定する** （本記録の評価）。 **逆に自社製品で上流版を同梱しているならバージョン番号が正しい判定になる。**</div><div class=la><b>取るべき行動</b> **資産台帳に「このソフトウェアはどの供給形態か（ディストリのパッケージ／ 上流版の同梱／ベンダー提供のアプライアンス）」の列を持たせ、 形態ごとに点検方式（パッケージ版の照合／バージョン番号／ベンダー問い合わせ）を あらかじめ決めておく。**</div></li><li><div class=lp>サポート切れ・切れかけの OS が1つでも残っていると、 「修正が存在しない資産」が台帳に生まれる。本件ではそれが可視化された。</div><div class=lw>**Ubuntu の表は 20.04 LTS・18.04 LTS・16.04 LTS・14.04 LTS を 「Vulnerable」と表示している**（出典2）〈重要〉—— **修正済みの4リリースと未修正の4リリースが同じ表に並ぶ。** **ESM での提供状況は示されていない**〈未確定6〉。</div><div class=la><b>取るべき行動</b> **保有する Linux ホストを OS リリース別に集計し、 標準サポートが切れているものを別枠で管理する。** **ESM 等の有償サポート契約の有無を資産ごとに記録し、 契約が無いホストには『修正が来ない前提の隔離』を適用する。**</div></li><li><div class=lp>海外の一次公表から日本語の解説までには、本件で20日あった。 その期間をどう埋めるかは組織の設計の問題である。</div><div class=lw>**協調開示は2026年12月8日（出典1）、日本語の技術解説は12月28日（出典3）で、 間隔は20日である**（本記録の算出）〈重要〉。 **本件は公開時点で修正が揃っていたため実害は出にくかったが、 修正前に悪用が始まる型なら、この20日はそのまま無防備な期間になる** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **使っているディストリビューションのセキュリティ通知 （USN・DSA・RHSA 等）を直接購読し、 日本語メディアを待たずに判断できる経路を1本持つ。** **購読先と担当者を手順書に明記する。**</div></li></ul></div></div>
+<div id="s16"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>ライブラリを入れ替えただけでは直らない。 対象サービスの再起動までを「適用完了」の定義に含める。</div><div class=lw>**上流勧告は「1.16.6 以降へ更新し、影響を受けるサービスを再起動する」 ことを求めている**（出典1）〈重要〉—— **共有ライブラリは、起動済みプロセスのメモリ上では古いままである** （本記録の整理）。</div><div class=la><b>取るべき行動</b> **パッチ適用の手順に、`needrestart` や `lsof +c 0 | grep libdbus` 等で 古いライブラリを抱えたプロセスを洗い出す工程を入れる。** **再起動が難しいサービスを事前に把握し、 再起動の計画を適用計画とセットで持つ。**</div></li><li><div class=lp>自分の環境で「どのサービスが libdbus 経由で D-Bus を使っているか」は 自力で調べるしかない。公表資料には一覧が無い。</div><div class=lw>**上流勧告が名指ししたのは `com.ubuntu.SoftwareProperties` 1件だけで、 「おそらく他にもある」と述べるにとどまる**（出典1）〈未確定2〉〈重要〉。 **判定の基準（libdbus／QtDBus／dbus-python／dbus-glib は該当、 GDBus／sd-bus は非該当）だけが示されている**（出典1）。</div><div class=la><b>取るべき行動</b> **システムバスに接続しているサービスを列挙し （`busctl list` 等）、各実行ファイルの動的リンクを `ldd` で確認して libdbus-1 に依存するものを洗い出す。** **その一覧を資産情報として残し、次回の同種の脆弱性で再利用する。**</div></li><li><div class=lp>メッセージを扱うコードでは「識別子の一致」と「種別の正しさ」を 別々に検査する。連番の一致だけで文脈を決めない。</div><div class=lw>**本件の不備は、連番が一致するメッセージを種別を見ずに応答として扱ったことである** （出典1）〈重要〉—— **修正は「メソッドリターンとエラーだけが待機中の呼び出しに合致しうる」 という制約を加えることだった**（出典1。commit af82fe27）。 **同じ型の不備は、相関IDを使うあらゆるプロトコル実装で起こりうる** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **自作の RPC・メッセージング処理で、相関ID／リクエストIDの照合に加えて 『そのメッセージ種別が応答として妥当か』を検査しているか確認する。** **非同期の応答待ちテーブルを持つコードを優先して見る。**</div></li><li><div class=lp>メモリ破壊を前提にした緩和策は、ロジックの不備には効かない。 緩和策の棚卸しに「何に効く策か」を書く。</div><div class=lw>**本件はカーネルのバージョン・SELinux・メモリ配置に依存しない**（出典3） 〈重要〉——**メモリ破壊ではなくメッセージの意味を取り違える不備だからである** （出典1・3）。 **ASLR・スタック保護・強制アクセス制御は、この型には無力である** （本記録の評価）。</div><div class=la><b>取るべき行動</b> **多層防御の一覧を見直し、各層に『どの種類の脆弱性に効くか』を併記する。** **『SELinux が有効だから権限昇格は防げる』という前提を持っていないか確認する。**</div></li><li><div class=lp>D-Bus のシステムバスは、信頼境界である。 誰がそこへ到達できるかを、ホストごとに把握しておく。</div><div class=lw>**上流が示した回避策は「信頼できないサービス・利用者を、 システムバスのソケットへ到達できないサンドボックスへ置く」ことである** （出典1）〈重要〉—— **逆に言えば、到達できる主体はすべて潜在的な攻撃者である**（本記録の整理）。</div><div class=la><b>取るべき行動</b> **多人数が使うホスト・CI ランナー・コンテナホストについて、 `/run/dbus/system_bus_socket` へ到達できる主体を洗い出す。** **必要のないワークロードからはマウント・アクセスを外す。**</div></li></ul></div></div>
+<div class="blk " id="s17"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> Linux ホスト上で、polkit に認可を問い合わせるシステムサービスが動いており、 そのサービスが libdbus（または QtDBus・dbus-python・dbus-glib）経由で D-Bus を使っている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 一般ユーザーがログインできるホスト（共用の開発サーバ・踏み台・ マルチテナントのビルド環境）を運用しており、 そこで D-Bus システムバスへの接続を制限していない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 脆弱性の点検を「インストールされているバージョン番号が修正版以上か」で 機械的に判定しており、ディストリビューションのバックポートを考慮していない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> 自社製品・組込み機器に Linux と D-Bus を同梱しており、 搭載している libdbus の版と、それを使うサービスの一覧を把握していない。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 標準サポートが終了した Ubuntu（20.04 LTS 以前）や 同等に古いディストリビューションのホストが残っており、 ESM 等の有償サポート契約が無い。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> OSS の脆弱性情報を日本語メディア経由でのみ受け取っており、 使っているディストリビューションのセキュリティ通知を購読していない。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s18"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月8日 17:56 UTC Simon McVittie（Collabora Ltd. / Debian）／oss-security メーリングリスト</span> <a href="https://www.openwall.com/lists/oss-security/2026/12/08/13" target="_blank" rel="noreferrer noopener nofollow">dbus 1.16.6 fixes security issues including privilege escalation</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**上流の一次公表（協調開示の本体）。** CVE-2026-143951（dbus#595・権限昇格）と CVE-2026-143952（dbus#596・ dbus-daemon のサービス妨害）の2件を、影響・解決・緩和・回避・時系列・謝辞の 節立てで示す。修正コミット・試験コミットを題名付きで列挙している。 **正式な勧告の所在として `https://gitlab.freedesktop.org/dbus/dbus/-/work_items/595` を挙げている** （本記録は GitLab 側の原文は取得していない）。 **本記録が2026年12月29日に取得し、 `output/incidents_work/primary/20261228/INC-2026-1952__01.txt` に保存した。**）</span></li></ol></div><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月8日（公開）／2026年12月16日（最終更新） Canonical（Ubuntu Security）</span> <a href="https://ubuntu.com/security/CVE-2026-143951" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-143951</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**ディストリビューション側の一次情報。** 説明・Ubuntu priority（High）・CVSS v3 スコア 8.8 とベクタ・ リリース別の修正状況（26.10／26.04 LTS／24.04 LTS／22.04 LTS は修正済み、 20.04 LTS 以前は Vulnerable）・USN-9728-1 と USN-9728-2 を含む。 **修正パッケージのバージョンが上流の 1.16.6 と一致しないことが、 この表から読み取れる**（本記録の整理）。 **本記録が2026年12月29日に取得し、 `output/incidents_work/primary/20261228/INC-2026-1952__02.txt` に保存した。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月28日（記事の公開時刻は12月27日 23:15 UTC） @IT（ITmedia）Security &amp; Trust</span> <a href="https://atmarkit.itmedia.co.jp/ait/articles/2612/28/news027.html" target="_blank" rel="noreferrer noopener nofollow">Linuxの管理者権限は「偽の返事」で奪える　24年間見逃された脆弱性を技術解説</a> <span class="b kind">記事</span><span class=sm>（**日本語での技術解説。** Ikotas Labs が2026年12月12日に発見を発表し「FakeReply」と命名したこと、 2002年の初期コードから存在したこと、D-Bus 0.20 から 1.16.4 までの 195件すべてのタグ版に同じ比較処理が残っていたこと、 Ubuntu 26.10 と Fedora Workstation 45 で root 昇格に成功したことを伝える。 **これらは上流勧告（出典1）には無い記述で、 本記録は Ikotas Labs の発表原文を取得できていない**〈未確定3〉。 **バックポートによりバージョン番号だけでは判断できないという指摘は、 一次資料に無い実務上の補足である**（本記録の評価）。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s19"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月29日</span> <span class="b rev">新規作成</span> **2026年12月28日の @IT 記事（出典3）を起点に、 上流の一次公表（出典1・oss-security、2026年12月8日）と Ubuntu の CVE ページ（出典2）を取得して作成した。** **CVE・CVSS・対象バージョン・修正版・報告者・polkit 回避・ GDBus/sd-bus 非該当は出典1 で裏が取れた。** **「FakeReply」の名称・2002年起点・195バージョン・Fedora での実証は 出典3 経由でのみ確認でき、Ikotas Labs の発表原文は取得できなかったため discrepancies に self_unverified として残した。** **悪用の観測・該当サービスの一覧・Ubuntu 以外の修正状況は 公表されていないため unknowns に残した。** **一次公表の本文は `output/incidents_work/primary/20261228/INC-2026-1952__01.txt`（上流勧告）と `__02.txt`（Ubuntu の CVE ページ）に保存した。**</li></ul></div></div>
+<div class="blk " id="s20"><h3>タグ</h3><span class="b tag">libdbus</span><span class="b tag">D-Bus</span><span class="b tag">dbus</span><span class="b tag">CVE-2026-143951</span><span class="b tag">FakeReply</span><span class="b tag">polkit</span><span class="b tag">権限昇格</span><span class="b tag">Linux</span><span class="b tag">Ubuntu</span><span class="b tag">脆弱性</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-29 10:14 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>

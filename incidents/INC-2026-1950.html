@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>GROWI に権限チェック欠如の脆弱性 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1950</span>GROWI に権限チェック欠如の脆弱性</h1>
+<header class="site-header">
+  <p class="subtitle">社内Wiki「GROWI」の**招待ユーザー有効化API に権限チェックが無く**、有効なログインセッションを持つユーザーが**管理者から自分のアカウントに掛けられた制限を自力で解除できる**（CVE-2026-158844 / CWE-862）。JVNVU#91629745 として2026年12月28日に「緊急」で公表された。影響は **v1.0.0 から v8.0.11 までのすべてのバージョン**、修正版は **v8.0.12**。ベンダ告知は脅威を3つ挙げ、**承認待ち・停止中のユーザーによる自己有効化、閲覧専用設定の自己解除（v7.4.0 以降の初期設定）、削除済みユーザーのセッションによるアカウント復活**とする。**対策を適用しても変更済みのアカウント設定は戻らず、事後の棚卸しが要る**</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">日本の組織が当事者</span><span class="b cause">権限管理の不備</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月28日</span>
+  <span>最終更新: 2026年12月28日</span>
+</div>
+
+<div class="lead"><p><strong>自分に掛けられた制限を、自分で外せました。</strong></p>
+<p>株式会社GROWI が提供する社内Wiki・ナレッジ共有ソフトウェア <strong>GROWI</strong> に、権限チェックの欠如の脆弱性（<strong>CVE-2026-158844 / CWE-862</strong>）が見つかりました。JVN は2026年12月28日、<strong>JVNVU#91629745</strong> として「<strong>緊急</strong>」の区分で公表しています（出典1）。</p>
+<p>問題があるのは<strong>招待ユーザー有効化 API</strong>（<code>POST /_api/v3/invited</code>）です。この API は「招待された人が自分を有効化する」ためのものですが、<strong>リクエストしてきたユーザーが本当に招待中の状態かを確認していませんでした</strong>（出典2）。</p>
+<p>結果として、<strong>有効なログインセッションを持つユーザーなら誰でも、この API を呼ぶだけで自分のアカウント設定を書き換えられます。</strong>ベンダ告知が挙げる脅威は3つです。</p>
+<ol>
+<li><strong>承認待ち・停止中のユーザーが、管理者の操作なしに自分を有効化できる</strong></li>
+<li><strong>閲覧専用のユーザーが、閲覧専用の設定を自分で解除できる</strong>（v7.4.0 以降・初期設定の場合）</li>
+<li><strong>削除されたユーザーが、残っているセッションでアカウントを有効に戻せる</strong></li>
+</ol>
+<p>影響は <strong>v1.0.0 から v8.0.11 までのすべてのバージョン</strong>。修正版は <strong>v8.0.12</strong> です。本記録が押さえるのは次の3点。①<strong>JVN の記述はベンダ告知より狭く</strong>、削除済みユーザーの復活という局面に触れていない。②<strong>更新しても、すでに変更されたアカウント設定は元に戻らない</strong>——対策の適用後に棚卸しが要る、珍しいタイプの指示が付いている。③同じ製品で<strong>2026年10月にも別の脆弱性が公表されており</strong>（INC-2026-0362）、3か月で2件目になる。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s11" title="事案の詳細">事案の詳細</a></li><li><a href="#s12" title="経過">経過</a></li><li><a href="#s13" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s14" title="波及の構造">波及の構造</a></li><li><a href="#s15" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s16" title="対応の評価">対応の評価</a></li><li><a href="#s17" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s18" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s19" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s20" title="出典">出典</a></li><li><a href="#s21" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s22" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>悪用の有無（実際にアカウント設定を書き換えられた事例があるか）</span><span class="b rsn">公表されていない</span><div class=sm>**JVN もベンダ告知も、悪用の観測・被害報告に触れていない。** ただし本件は**「対策を適用してもアカウント設定は当初の状態に戻らない」**ため、 JVN・ベンダ告知の双方が**事後の棚卸し**を指示している。 これは「悪用されていたかもしれない」ことを前提にした指示である（本記録の読み）</div></li><li><span class=ui>修正版 v8.0.12 のリリース日</span><span class="b rsn">公表されていない</span><div class=sm>JVN の公開日は2026年12月28日で、「本脆弱性は次のバージョンで修正されています： GROWI v8.0.12」とある。 **v8.0.12 そのもののリリース日は JVN・ベンダ告知のどちらにも記載が無い。** このため「修正版の提供から公表まで何日あったか」を算出できない</div></li><li><span class=ui>発見者から開発者への報告日</span><span class="b rsn">公表されていない</span><div class=sm>JVN は「製品開発者に直接報告し、製品開発者との調整を経て」と経路のみを記す。 **報告から公表までの期間は分からない**</div></li><li><span class=ui>影響を受ける組織の数・業種</span><span class="b rsn">公表されていない</span><div class=sm>GROWI はオンプレミス導入が可能で、**導入数も公表されていない。** 影響バージョンが v1.0.0 から v8.0.11 までと広いため、 **「更新していない構成はすべて該当する」としか言えない**</div></li><li><span class=ui>閲覧専用設定の自己解除が「v7.4.0 以降・初期設定の場合」に限られる理由</span><span class="b rsn">公表されていない</span><div class=sm>ベンダ告知は脅威の2つ目に 「閲覧専用のユーザーが、閲覧専用の設定を解除できる可能性があります （**v7.4.0 以降、初期設定の場合**）」と条件を付している。 **v7.4.0 で何が変わったのか、どの設定が「初期設定」なのかは説明されていない。** 自社の構成が条件に当たるかを判断するには GHSA の本文を読む必要がある</div></li><li><span class=ui>影響を受けるアカウントを特定する具体的な手順</span><span class="b rsn">公表されていない</span><div class=sm>ベンダ告知は「ユーザー管理画面で、承認した覚えのない有効なユーザーや、 解除した覚えがないのに閲覧専用でなくなったユーザーがいないかを確認してください。 **詳しい確認方法は、上記のセキュリティアドバイザリをご覧ください**」とし、 GHSA-fv4h-6phg-fmv2 に委ねている。 **本記録は GHSA の本文を確認していない**（齟齬4参照）</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>株式会社GROWI</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>株式会社ベルコア・コンサルティング（高橋 柊 氏）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>JPCERTコーディネーションセンター（JPCERT/CC）</span><span class="b role">注意喚起主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>GROWI v8.0.11 以前を運用している組織</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">関係未公表</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVSS v4.0 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>8.6<span class=fu>点</span></div><div class=fn>JVN が示す基本値。ベクタは **CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N**。 **PR:L（低い権限が必要）／UI:N（利用者の操作は不要）**がこの脆弱性の性格を示す—— **ログインできる状態が前提だが、他人を騙す手順は要らない。** 機密性・完全性への影響がともに High（VC:H / VI:H）と評価されている。 **深刻度の指標であり、被害の規模を表す数値ではない**（本記録では件数・金額と同じ集計に用いない）</div></div><div class=fig><div class=fh><span class=fl>CVSS v3.1 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>8.1<span class=fu>点</span></div><div class=fn>ベクタは **CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N**。 v4.0（8.6）と v3.1（8.1）のいずれも 8 点台で、 **JVN の区分は「緊急」**である。 同じ製品で2026年10月に公表された脆弱性（CVE-2026-100727・INC-2026-0362）が v3.0 で 5.3 だったのに対し、**本件は大幅に高い**</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**実際の攻撃事例は公表されていない。** 以下は JVN とベンダ告知に記載された 脆弱性の性質にもとづく**到達の経路**であり、観測された攻撃の再構成ではない。 悪用の有無そのものが公表されていない。 前提は「**有効なログインセッションを持っていること**」（CVSS: PR:L）で、 未認証の第三者がインターネット越しに突ける型ではない。</p><ol class=chain><li><div class=stg><span class="b stage">1. 初期侵入</span><span class=srcs>[1] [2]</span></div><div>**GROWI に有効なログインセッションを持つ状態から始まる。** CVSS ベクタは **PR:L（低い権限が必要）/ UI:N（利用者の操作は不要）/ AC:L（難易度は低い）**。 該当しうるのは、①招待されたが**承認待ち**のアカウント、 ②管理者に**停止**されたアカウント、③**閲覧専用**で渡されたアカウント、 ④**削除されたがセッションが残っている**アカウント（退職者・契約終了者）。 **セッションの有効期間がどれだけ残るかは構成によって異なり、公表されていない**</div></li><li><div class=stg><span class="b stage">2. 権限昇格</span><span class=srcs>[1] [2]</span></div><div>**招待ユーザー有効化 API（`POST /_api/v3/invited`。v6.0.0 より前は `POST /login/activateInvited`）を呼び、自分のアカウント設定を書き換える。** API は「リクエストしたユーザーが招待中の状態であるか」を確認しないため、 **承認待ち・停止中のアカウントは有効化され、 閲覧専用のアカウントは閲覧専用設定が解除され（v7.4.0 以降・初期設定の場合）、 削除済みのアカウントは有効に戻る**</div></li><li><div class=stg><span class="b stage">3. 内部探索</span><span class=srcs>[1] [2]</span></div><div>**管理者によって制限されていたページを閲覧し、編集する。** JVN は「結果として、管理者によって制限されていたページを 閲覧されたり、編集されたりする可能性があります」と記す。 CVSS で**機密性・完全性がともに High（VC:H / VI:H）**と 評価されているのはこの段階の影響である</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**提供元は、JVN（JVNVU#91629745）・自社サイトの News #54・ GitHub Security Advisory（GHSA-fv4h-6phg-fmv2）の3経路で公表した。** 自社告知では**原因（API が呼び出し元の状態を確認していなかったこと）・ 脅威の3類型・回避策のエンドポイント・対策後の棚卸しの必要性**まで記載している</div><div class=fn><b>トレードオフ:</b> **回避策としてエンドポイントのパスまで示したことは、 未更新の利用者にとっては即日適用できる手段になる一方、 攻撃者にとっては「どこを叩けばよいか」の明示でもある。** 影響バージョンが v1.0.0 から v8.0.11 までと広いため、 公表時点で未更新の環境が多数残っていることは明らかであり、 提供元は前者を優先している</div></li></ul></div>
+<section id="s6"><h2>「あなたを有効化する API」が、呼び出し元を確認していなかった<span class="b slot">概観</span></h2><p>事実関係は次のとおりです。</p>
+<table>
+<thead>
+<tr>
+<th>項目</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>製品</td>
+<td>GROWI（株式会社GROWI。社内Wiki・ナレッジ共有ソフトウェア）</td>
+</tr>
+<tr>
+<td>識別子</td>
+<td><strong>CVE-2026-158844</strong> / <strong>JVNVU#91629745</strong> / <strong>GHSA-fv4h-6phg-fmv2</strong></td>
+</tr>
+<tr>
+<td>分類</td>
+<td><strong>CWE-862（権限チェックの欠如）</strong></td>
+</tr>
+<tr>
+<td>区分</td>
+<td><strong>緊急</strong>（JVN）</td>
+</tr>
+<tr>
+<td>影響バージョン</td>
+<td><strong>v1.0.0 から v8.0.11 まで</strong>（すべて）</td>
+</tr>
+<tr>
+<td>修正版</td>
+<td><strong>v8.0.12</strong></td>
+</tr>
+<tr>
+<td>CVSS v4.0</td>
+<td><strong>8.6</strong>（AV:N/AC:L/AT:N/<strong>PR:L</strong>/<strong>UI:N</strong>/VC:H/VI:H/VA:N）</td>
+</tr>
+<tr>
+<td>CVSS v3.1</td>
+<td><strong>8.1</strong>（AV:N/AC:L/<strong>PR:L</strong>/<strong>UI:N</strong>/S:U/C:H/I:H/A:N）</td>
+</tr>
+<tr>
+<td>回避策</td>
+<td><code>POST /_api/v3/invited</code> の遮断（v6.0.0 より前は <code>POST /login/activateInvited</code>）</td>
+</tr>
+<tr>
+<td>報告</td>
+<td>株式会社ベルコア・コンサルティング 高橋 柊 氏 → 開発者へ直接報告</td>
+</tr>
+</tbody>
+</table>
+<p>原因はベンダ告知の一文に尽きます（出典2）。</p>
+<blockquote>
+<p>招待されたユーザーを有効化する API において、<strong>リクエストしたユーザーが招待中の状態であるかどうかを確認していませんでした。</strong></p>
+</blockquote>
+<p>この API は本来、「招待メールを受け取った人が、自分のアカウントを有効化する」ための入口です。<strong>呼び出せるのは招待中の人だけ</strong>という前提で作られていました。ところが、その前提を<strong>コードが確認していなかった。</strong></p>
+<p>結果、<strong>有効なログインセッションさえ持っていれば、誰でもこの API を呼んで自分のアカウント状態を書き換えられる</strong>ことになります。</p></section>
+<section id="s7"><h2>書き換えられるのは「管理者が自分に掛けた制限」<span class="b slot">原因・手口</span></h2><p>JVN とベンダ告知で、影響の説明の粒度が違います。</p>
+<p><strong>JVN（出典1）</strong>:</p>
+<blockquote>
+<p>当該製品の有効なログインセッションを保持しているユーザが、<strong>管理者によって自身のアカウントに設定された制限を解除できる可能性があります。</strong>結果として、管理者によって制限されていたページを閲覧されたり、編集されたりする可能性があります。</p>
+</blockquote>
+<p><strong>ベンダ告知（出典2）は、これを3つに分けています</strong>。</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>脅威</th>
+<th>条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><strong>承認待ちまたは停止中のユーザー</strong>が、ログインしたセッションを使って、管理者の操作なしに<strong>自分のアカウントを有効化</strong>できる</td>
+<td>—</td>
+</tr>
+<tr>
+<td>2</td>
+<td><strong>閲覧専用のユーザー</strong>が、<strong>閲覧専用の設定を解除</strong>できる</td>
+<td><strong>v7.4.0 以降、初期設定の場合</strong></td>
+</tr>
+<tr>
+<td>3</td>
+<td><strong>削除されたユーザー</strong>が、ログインしたセッションが残っている場合に、<strong>アカウントを有効に戻せる</strong></td>
+<td>セッションが残存していること</td>
+</tr>
+</tbody>
+</table>
+<p>この3つは、<strong>組織にとっての意味がそれぞれ違います</strong>（本記録の整理）。</p>
+<ul>
+<li><strong>1 は「入口の承認」が無効化される。</strong> 管理者が「この人はまだ承認しない」「このアカウントは止めておく」と決めた判断が、本人によって覆ります。</li>
+<li><strong>2 は「読むだけ」の約束が壊れる。</strong> 業務委託先・監査・一時的な参加者に閲覧専用で渡していた場合、<strong>編集できる状態に変わりうる。</strong></li>
+<li><strong>3 が最も重い。</strong> 退職者・契約終了者のアカウントを削除しても、<strong>セッションが生きていれば本人が復活させられる。</strong>「削除したから大丈夫」という前提が成り立ちません。</li>
+</ul>
+<p>なお <strong>JVN は3に触れていません</strong>（齟齬1）。JVN だけを読むと「制限の解除」という話に見えますが、<strong>ベンダ告知まで読むと「削除済みアカウントの復活」が含まれている</strong>ことが分かります。</p></section>
+<section id="s8"><h2>CVSS の PR:L が意味すること——「社内の誰か」が前提<span class="b slot">評価・解釈</span></h2><p>CVSS ベクタの読みどころは <strong>PR:L / UI:N</strong> です。</p>
+<ul>
+<li><strong>PR:L（低い権限が必要）</strong>: <strong>ログインできる状態が前提</strong>です。未認証の第三者がインターネット越しに突ける脆弱性ではありません。</li>
+<li><strong>UI:N（利用者の操作は不要）</strong>: <strong>他人を騙す手順は要りません。</strong>呼び出す本人だけで完結します。</li>
+</ul>
+<p>つまりこの脆弱性の使い手は、<strong>「アカウントを持っているが、本来は制限されている人」</strong>です。具体的には——</p>
+<ul>
+<li>承認待ち・停止中のアカウント（招待されたが承認されていない人、<strong>問題があって停止された人</strong>）</li>
+<li>閲覧専用で渡したアカウント（委託先・監査・外部協力者）</li>
+<li><strong>削除済みだがセッションが残っているアカウント（退職者・契約終了者）</strong></li>
+</ul>
+<p><strong>内部の人・元内部の人・外部協力者が自力で権限を上げられる</strong>という性格です。外部からの攻撃としての派手さはありませんが、<strong>「誰に何を見せるか」を管理者が決めている前提そのものを崩します</strong>（本記録の評価）。</p>
+<p>それでも <strong>CVSS が 8 点台（JVN の区分は「緊急」）</strong>なのは、機密性と完全性への影響がともに High と評価されているためです。社内Wikiには設計書・手順書・議事録・顧客情報が集まります。<strong>制限されていたページを「閲覧」だけでなく「編集」もされうる</strong>点が、完全性 High の根拠です。</p></section>
+<section id="s9"><h2>更新しても、書き換えられた設定は戻らない<span class="b slot">対策・注意喚起</span></h2><p>この脆弱性の対応で、ほかと違う点がひとつあります。</p>
+<p><strong>JVN（出典1）</strong>:</p>
+<blockquote>
+<p>なお、<strong>すでに本脆弱性が悪用されていた場合、対策を適用してもアカウント設定は当初の状態に戻りません。</strong>そのため、対策適用後には意図しない設定のアカウントがないかを確認してください。</p>
+</blockquote>
+<p><strong>ベンダ告知（出典2）</strong>:</p>
+<blockquote>
+<p>アップデートしても、すでに変更されたアカウントは元に戻りません。ユーザー管理画面で、<strong>承認した覚えのない有効なユーザー</strong>や、<strong>解除した覚えがないのに閲覧専用でなくなったユーザー</strong>がいないかを確認してください。</p>
+</blockquote>
+<p>つまり対応は<strong>2段階</strong>です。</p>
+<ol>
+<li><strong>v8.0.12 以降へ更新する</strong>（入口を塞ぐ）</li>
+<li><strong>既存アカウントの棚卸しをする</strong>（すでに起きたことを戻す）</li>
+</ol>
+<p>2を飛ばすと、<strong>更新したのに権限が上がったままのアカウントが残ります。</strong>「パッチを当てて終わり」にできない型です。</p>
+<p>すぐに更新できない場合の回避策も示されています（出典2）。</p>
+<ul>
+<li>リバースプロキシ等で <strong><code>POST /_api/v3/invited</code></strong> を遮断する</li>
+<li><strong>v6.0.0 より前</strong>は <strong><code>POST /login/activateInvited</code></strong> を遮断する</li>
+<li><strong>副作用</strong>: 遮断している間は、<strong>招待されたユーザーが登録を完了できません</strong></li>
+</ul>
+<p>この回避策は<strong>提供元が明示したもの</strong>です（本記録が導いたものではありません）。エンドポイントのパスまで示されているため、<strong>その日のうちに適用できます。</strong></p></section>
+<section id="s10"><h2>同じ製品で3か月に2件目——選定ではなく運用の問題として扱う<span class="b slot">背景・過去事例</span></h2><p>GROWI については、<strong>2026年10月5日にも別の脆弱性が公表されています</strong>（CVE-2026-100727 / JVN#24352487。本DB では INC-2026-0362）。非公開ページに添付したファイルが<strong>未認証で読める</strong>というもので、CVSS v3.0 は 5.3 でした。</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>2026年10月（INC-2026-0362）</th>
+<th>2026年12月（本件）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>識別子</td>
+<td>CVE-2026-100727 / JVN#24352487</td>
+<td><strong>CVE-2026-158844 / JVNVU#91629745</strong></td>
+</tr>
+<tr>
+<td>分類</td>
+<td>CWE-552（外部からアクセス可能なファイル）</td>
+<td><strong>CWE-862（権限チェックの欠如）</strong></td>
+</tr>
+<tr>
+<td>前提</td>
+<td><strong>未認証</strong>（PR:N）</td>
+<td><strong>要ログイン</strong>（PR:L）</td>
+</tr>
+<tr>
+<td>CVSS</td>
+<td>v4.0 6.9 / v3.0 5.3</td>
+<td><strong>v4.0 8.6 / v3.1 8.1</strong></td>
+</tr>
+<tr>
+<td>影響条件</td>
+<td>ファイルアップロード方法が「Local」</td>
+<td><strong>全構成</strong>（v1.0.0〜v8.0.11）</td>
+</tr>
+<tr>
+<td>報告経路</td>
+<td>開発者が自ら JPCERT/CC に報告</td>
+<td><strong>外部の研究者が開発者へ直接報告</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>2件に共通するのは「権限の判定が、守るべき経路を通っていなかった」構図</strong>です。10月は<strong>ファイル配信がページの閲覧権限を通らなかった</strong>、12月は<strong>状態遷移の API が呼び出し元の状態を見なかった</strong>。</p>
+<p>これを「製品の問題」として読むと選定の話になりますが、本記録は<strong>運用の話</strong>として読みます（本記録の評価）。<strong>どの製品にも脆弱性は出ます。</strong> 分かれるのは、①<strong>公表されたときに気づけるか</strong>（JVN / CVE を機械的に拾えているか）、②<strong>自社の版を即答できるか</strong>、③<strong>更新を何日で当てられるか</strong>、の3点です。</p>
+<p>なお GROWI は2件とも <strong>JVN に載せ、自社でも告知し、本件では GitHub Security Advisory（GHSA）まで出しています。</strong> <strong>提供元の運用姿勢としては、追いやすい側に属します</strong>（本記録の評価）。</p></section>
+<div class="blk " id="s11"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>影響を受けたサービス</th><td>GROWI（株式会社GROWI。社内Wiki・ナレッジ共有ソフトウェア。オンプレミス導入が可能）<div class=fn>影響は **v1.0.0 から v8.0.11 までのすべてのバージョン**。 **2026年10月の別件（CVE-2026-100727）と違い、構成による限定が無い**—— ファイルアップロード方法等の条件に関わらず該当する。 修正版は **v8.0.12**（GitHub・Docker Hub から入手）。 **脅威の2つ目（閲覧専用設定の自己解除）のみ「v7.4.0 以降、初期設定の場合」という 条件が付いている。** 影響を受ける組織の数・業種は公表されていない</div></td></tr><tr><th>not_affected</th><td><ul class=cl><li>GROWI v8.0.12 以降</li></ul><span class="b rsn">stated</span><div class=fn>**「影響を受けない構成」は示されていない。** 2026年10月の別件ではオブジェクトストレージ構成が除外されたが、 本件は認可処理の欠落であり、**構成による回避は示されていない**</div></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 公表されていない　<b>時点:</b> 2026年12月29日　<b>補足:</b> **JVN もベンダ告知も、悪用の観測・被害報告に触れていない。** 本記録は「触れていない」ことを記録し、悪用の有無は判定しない。 ただし両者とも**「すでに悪用されていた場合、対策を適用しても アカウント設定は当初の状態に戻らない」**として事後の確認を求めており、 **悪用の可能性を前提にした指示が出ている**点は押さえる</td></tr><tr><th>ログの有無</th><td>**公表されていない。** 利用側で「過去に悪用されたか」を確認する手段として 提供元が示したのは、**リアルタイムの検知ではなく 「ユーザー管理画面での棚卸し」**である—— 承認した覚えのない有効なユーザー、解除した覚えがないのに 閲覧専用でなくなったユーザーを探す、という事後の方法。 **API の呼び出し自体がログに残るかは、 前段の Web サーバ・リバースプロキシの設定に依存する**（本記録の評価）</td></tr><tr><th>緩和策</th><td><div class=sub><b>数え方:</b> GROWI を v8.0.12 以降へ更新する　<b>状況:</b> 提供元が示す対策（JVN の対策欄・ベンダ告知の双方）　<b>副作用:</b> **更新しても、すでに変更されたアカウント設定は元に戻らない。** JVN・ベンダ告知の双方が、更新後に 「意図しない設定のアカウントがないか」の確認を求めている。 **パッチ適用だけでは完結しない**　<b>出典:</b> 1、2</div><div class=sub><b>数え方:</b> リバースプロキシ等で `POST /_api/v3/invited`（v6.0.0 より前は `POST /login/activateInvited`）を遮断する　<b>状況:</b> **提供元が示した回避策**（すぐにアップデートできない場合）　<b>副作用:</b> **遮断している間は、招待されたユーザーが登録を完了できない** （ベンダ告知が明示）。新規メンバーの受け入れが止まるため、 更新までの暫定措置として期間を区切って使う（本記録の補足）　<b>出典:</b> 2</div><div class=sub><b>数え方:</b> 更新後にユーザー管理画面で棚卸しする（承認した覚えのない有効ユーザー／解除した覚えのない閲覧専用の解除）　<b>状況:</b> 提供元が示す対策（JVN・ベンダ告知の双方）　<b>副作用:</b> 棚卸しには「**管理者が承認した覚え**」という記憶・記録が要る。 **管理者の操作記録を残していない組織では、 現在の状態が正しいかを判定できない**（本記録の評価）　<b>出典:</b> 1、2</div><div class=sub><b>数え方:</b> 退職・契約終了時に、アカウント削除に加えてセッションを無効化する　<b>状況:</b> **提供元が示した対策ではない。本記録が脅威の3類型から導いたもの**　<b>副作用:</b> 運用手順の追加が必要になる。 **削除済みユーザーの復活という経路（脅威3）を断つことを狙う**　<b>出典:</b> 2</div></td></tr><tr><th>contact_disclosed</th><td>True</td></tr></tbody></table></div></div>
+<div class="blk " id="s12"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">公表されていない</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**株式会社ベルコア・コンサルティングの高橋 柊 氏が、製品開発者に直接報告した。** **報告日・修正版 v8.0.12 のリリース日はいずれも公表されていない**</td></tr><tr><td class="sm nowrap tw">2026年12月28日</td><td class=nowrap><span class="b kind">公表</span></td><td>**JVNVU#91629745「GROWIにおける権限チェックの欠如の脆弱性」が公表**された （公開日・最終更新日とも2026年12月28日）。区分は「**緊急**」。 CVE-2026-158844 / CWE-862（権限チェックの欠如）。 **CVSS v4.0 基本値 8.6**（AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N）、 **CVSS v3.1 基本値 8.1**（AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N）。 影響は **v1.0.0 から v8.0.11**、修正は **v8.0.12**。 ベンダステータスは「該当製品あり」（最終更新2026年12月28日）</td></tr><tr><td class="sm nowrap tw">2026年12月28日</td><td class=nowrap><span class="b kind">公表</span></td><td>株式会社GROWI が自社サイトの News #54 で告知した。 **原因を「招待されたユーザーを有効化する API において、 リクエストしたユーザーが招待中の状態であるかどうかを確認していませんでした」と明記**し、 脅威を3点（承認待ち・停止中ユーザーの自己有効化／ 閲覧専用設定の自己解除（v7.4.0 以降・初期設定の場合）／ 削除済みユーザーのセッションによるアカウント復活）に整理した。 **回避策として `POST /_api/v3/invited`（v6.0.0 より前は `POST /login/activateInvited`）の遮断**を示し、 **GHSA-fv4h-6phg-fmv2** を自社アドバイザリとして案内している</td></tr><tr><td class="sm nowrap tw">2026年12月29日</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>本記録の作成者が **JVN とベンダ告知の双方を取得して裏を取った。** CVE 番号・CWE・CVSS 値・影響バージョン・修正版・回避策・報告者・ 脅威の3類型・対策後の棚卸しの必要性を確認した一方、 **悪用の有無・影響組織数・報告日・v8.0.12 のリリース日・ GHSA の本文（確認手順の詳細）は確認できなかった**</td></tr></tbody></table></div></div>
+<div id="s13"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">一次資料が沈黙している</span><span class=ui>JVN は「削除済みユーザーがアカウントを復活させられる」という脅威に触れていない</span><div class=sm>JVN の想定される影響は 「**当該製品の有効なログインセッションを保持しているユーザが、 管理者によって自身のアカウントに設定された制限を解除できる可能性があります。 結果として、管理者によって制限されていたページを閲覧されたり、 編集されたりする可能性があります**」である。 一方、ベンダ告知は脅威を3つに分け、 **「削除されたユーザーが、ログインしたセッションが残っている場合に、 アカウントを有効に戻せる可能性があります」**を含めている。 **退職者・契約終了者のアカウント削除が無効化されうるという最も重い局面が、 JVN の記述からは読み取れない。** 本記録は両方を併記し、脅威の3類型はベンダ告知にもとづく</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>「閲覧専用設定の自己解除」の条件（v7.4.0 以降、初期設定の場合）が説明されていない</span><div class=sm>ベンダ告知は脅威2に「（**v7.4.0 以降、初期設定の場合**）」という条件を付しているが、 **v7.4.0 で何が変わったのか、どの設定項目が「初期設定」に当たるのかは 説明されていない。** 利用者は自社の構成がこの条件に当たるかを、 告知の記述だけでは判断できない。 **ベンダは詳しい確認方法を GHSA-fv4h-6phg-fmv2 に委ねている**</div></li><li><span class="b dk">一次資料が沈黙している</span><span class=ui>修正版 v8.0.12 のリリース日・発見者からの報告日がいずれも公表されていない</span><div class=sm>JVN の公開日は2026年12月28日、ベンダ告知も同日付である。 **v8.0.12 のリリース日、および高橋 柊 氏から開発者への報告日は JVN・ベンダ告知のどちらにも記載が無い。** このため「報告から修正まで」「修正から公表まで」の所要を算出できない。 2026年10月の別件（INC-2026-0362）でも同じ情報が欠けていた</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>本記録は GHSA-fv4h-6phg-fmv2 の本文を確認していない</span><div class=sm>裏取りは JVN（出典1）と株式会社GROWI の News #54（出典2）に対して行った。 ベンダ告知は**影響を受けたアカウントを特定する「詳しい確認方法」を GHSA-fv4h-6phg-fmv2 に委ねている**が、 **本記録は GitHub Security Advisory の本文を取得していない。** したがって、棚卸しの具体的な手順・影響条件の詳細 （v7.4.0 以降の初期設定が何を指すか）は本記録では確認できていない。 対応にあたる読者は GHSA を直接参照する必要がある</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s14"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>有効化APIが呼び出し元の状態を見ず、制限されたアカウントが自分で制限を外せた</div><div class=svgwrap><svg viewBox="0 0 1202 282" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,60.0 C193.0,60.0 193.0,60.0 220,60.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,135.0 C193.0,135.0 193.0,60.0 220,60.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,216.0 C193.0,216.0 193.0,60.0 220,60.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,60.0 C397.0,60.0 397.0,110.0 424,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,179.0 C499.0,179.0 499.0,110.0 424,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,110.0 C601.0,110.0 601.0,141.0 628,141.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,148.0 C295.0,148.0 295.0,60.0 220,60.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,229.0 C295.0,229.0 295.0,60.0 220,60.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,110.0 C703.0,110.0 703.0,141.0 832,141.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,222.0 C1111.0,222.0 1111.0,59.0 1036,59.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,59.0 C1111.0,59.0 1111.0,140.0 1036,140.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1186,140.0 C805.0,140.0 805.0,110.0 424,110.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="29.0" width="150" height="62" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="51.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">承認待ち・停止中のアカウ</text><text x="91.0" y="65.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ント</text><text x="91.0" y="78.0" text-anchor="middle" fill="#8892b0" font-size="10">脅威1</text><rect x="16" y="105.0" width="150" height="60" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="127.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">閲覧専用のアカウント</text><text x="91.0" y="140.0" text-anchor="middle" fill="#8892b0" font-size="10">脅威2（v7.4.0 以</text><text x="91.0" y="152.0" text-anchor="middle" fill="#8892b0" font-size="10">降・初期設定）</text><rect x="16" y="179.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#8892b0" stroke-width="1.4"/><text x="91.0" y="201.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">削除済みだがセッションが</text><text x="91.0" y="215.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">残るアカウント</text><text x="91.0" y="228.0" text-anchor="middle" fill="#8892b0" font-size="10">脅威3（退職者・契約終了</text><text x="91.0" y="240.0" text-anchor="middle" fill="#8892b0" font-size="10">者）</text><rect x="220" y="16.0" width="150" height="88" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">招待ユーザー有効化API</text><text x="295.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（POST /_api/</text><text x="295.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">v3/invited）</text><text x="295.0" y="79.0" text-anchor="middle" fill="#f48fb1" font-size="10">呼び出し元が招待中かを確</text><text x="295.0" y="91.0" text-anchor="middle" fill="#f48fb1" font-size="10">認していない</text><rect x="424" y="79.0" width="150" height="62" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="499.0" y="101.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GROWI（v1.0.0</text><text x="499.0" y="115.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">〜v8.0.11）</text><text x="499.0" y="128.0" text-anchor="middle" fill="#64b5f6" font-size="10">構成による除外は無い</text><rect x="628" y="104.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="126.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">管理者が制限していたペー</text><text x="703.0" y="140.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ジ</text><text x="703.0" y="153.0" text-anchor="middle" fill="#ffcc80" font-size="10">閲覧・編集されうる（VC</text><text x="703.0" y="165.0" text-anchor="middle" fill="#ffcc80" font-size="10">:H / VI:H）</text><rect x="424" y="155.0" width="150" height="48" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="499.0" y="177.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">管理者の承認・制限</text><text x="499.0" y="190.0" text-anchor="middle" fill="#80cbc4" font-size="10">本人によって覆される</text><rect x="220" y="118.0" width="150" height="60" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="140.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正版 v8.0.12</text><text x="295.0" y="153.0" text-anchor="middle" fill="#f48fb1" font-size="10">GitHub・Docke</text><text x="295.0" y="165.0" text-anchor="middle" fill="#f48fb1" font-size="10">r Hub から入手</text><rect x="220" y="192.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="214.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">リバースプロキシでの遮断</text><text x="295.0" y="228.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（回避策）</text><text x="295.0" y="241.0" text-anchor="middle" fill="#f48fb1" font-size="10">遮断中は招待ユーザーが登</text><text x="295.0" y="253.0" text-anchor="middle" fill="#f48fb1" font-size="10">録を完了できない</text><rect x="832" y="117.0" width="150" height="48" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="139.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">更新後のユーザー棚卸し</text><text x="907.0" y="152.0" text-anchor="middle" fill="#f48fb1" font-size="10">設定は自動では戻らない</text><rect x="1036" y="29.0" width="150" height="60" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1111.0" y="51.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">株式会社GROWI</text><text x="1111.0" y="64.0" text-anchor="middle" fill="#80cbc4" font-size="10">News #54 / G</text><text x="1111.0" y="76.0" text-anchor="middle" fill="#80cbc4" font-size="10">HSA-fv4h-6ph</text><rect x="1036" y="103.0" width="150" height="74" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="1111.0" y="125.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">JPCERT/CC（JV</text><text x="1111.0" y="139.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">N）</text><text x="1111.0" y="152.0" text-anchor="middle" fill="#b0bec5" font-size="10">2026/12/28 に</text><text x="1111.0" y="164.0" text-anchor="middle" fill="#b0bec5" font-size="10"> JVNVU#91629</text><rect x="1036" y="191.0" width="150" height="62" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1111.0" y="213.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">高橋 柊 氏（ベルコア・</text><text x="1111.0" y="227.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">コンサルティング）</text><text x="1111.0" y="240.0" text-anchor="middle" fill="#80cbc4" font-size="10">開発者へ直接報告</text></svg></div><div class=fn>JVNVU#91629745（2026年12月28日）と株式会社GROWI の告知（News #54）にもとづく。 **招待ユーザー有効化 API（`POST /_api/v3/invited`。v6.0.0 より前は `POST /login/activateInvited`）が、リクエスト元が招待中の状態かを確認していなかった** （CVE-2026-158844 / CWE-862）。 影響は **v1.0.0 から v8.0.11 までのすべてのバージョン**、修正版は **v8.0.12**。 **対策を適用しても、すでに変更されたアカウント設定は元に戻らない。** **悪用の有無・影響組織数はいずれも公表されていない。** 図中の破線は「公表されていない部分」を示す。</div></div></div>
+<div class="blk " id="s15"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない。** 一般に、ログイン済みのセッションからの 正規のリクエストであるため、**認証の失敗としては記録に残らない。** 社内Wikiは「内部からしか見えない」前提でアクセスログの監視対象から 外れていることがある（本記録の評価）</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>GROWI を v8.0.12 以降へ更新する<span class=sm>　**提供元が示した対策。** JVN の対策欄・ベンダ告知ともに v8.0.12 以降への更新を示す</span></div><div class=ctl><span class="b eff">侵入を防げた</span>退職・契約終了時に、アカウントの削除だけでなく**セッションの無効化**まで行う<span class=sm>　**本記録の評価による。** ベンダ告知の脅威3は 「削除されたユーザーが、**ログインしたセッションが残っている場合に**、 アカウントを有効に戻せる」とする。 **セッションを切っていれば、この経路は成立しない**</span></div><div class=ctl><span class="b eff">影響を限定できた</span>社内Wikiをインターネットから到達できない位置に置く<span class=sm>　**本記録の評価による。** 本件は要ログインのため 到達制限の効果は限定的だが、 **退職者が社外からセッションを使うことは防げる**</span></div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない。** ただしベンダ告知と JVN の双方が **「対策適用後に、承認した覚えのない有効なユーザーや、 解除した覚えがないのに閲覧専用でなくなったユーザーがいないかを確認する」**よう 指示している。 これは**「後からユーザー管理画面で気づく」ことが現実的な検知手段である**ことを 意味する（本記録の読み）—— **リアルタイムに気づく仕組みは示されていない**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>前段（リバースプロキシ等）で `POST /_api/v3/invited`（v6.0.0 より前は `POST /login/activateInvited`）を遮断する<span class=sm>　**提供元が示した回避策。** すぐに更新できない場合の措置として ベンダ告知が明示している。 **副作用も明示されており、遮断中は招待されたユーザーが 登録を完了できない**</span></div><div class=ctl><span class="b eff">検知できた</span>ユーザーの状態変更（有効化・権限変更）を監査ログに残し、管理者の操作と突き合わせる<span class=sm>　**本記録の評価による。** 本件の変化は 「管理者が承認していないのに有効になっている」という形で現れる。 **管理者の操作記録と、アカウントの現在の状態を突き合わせれば検出できる**</span></div></td></tr><tr><td class=nowrap><span class="b stage">内部探索</span></td><td><span class="b do">公表されていない</span><div class=sm>**公表されていない。** 権限が上がった後の閲覧・編集は **正規の操作として記録される**ため、 「権限が上がったこと自体」に気づかないかぎり異常として見えない（本記録の評価）。 **編集はページの更新履歴に残る**ため、事後の追跡は可能性がある</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>社内Wikiに認証情報・接続情報を置かない運用にし、すでに置かれているものを棚卸しする<span class=sm>　**本記録の評価による。** 本件で読まれうるのは 「管理者が制限していたページ」である。 **アクセス制限を機微情報の保管の根拠にしている組織ほど影響が大きい**</span></div><div class=ctl><span class="b eff">検知できた</span>更新後に、承認した覚えのない有効ユーザー・閲覧専用でなくなったユーザーを棚卸しする<span class=sm>　**提供元が示した指示。** JVN・ベンダ告知の双方が、 **対策を適用してもアカウント設定は元に戻らない**ことを理由に 事後の確認を求めている</span></div></td></tr></tbody></table></div></div>
+<div class="blk " id="s16"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**提供元は、JVN（JVNVU#91629745）・自社サイトの News #54・ GitHub Security Advisory（GHSA-fv4h-6phg-fmv2）の3経路で公表した。** 自社告知では**原因（API が呼び出し元の状態を確認していなかったこと）・ 脅威の3類型・回避策のエンドポイント・対策後の棚卸しの必要性**まで記載している</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録の作成者の評価である。** 評価できる点は3つ。 ①**原因を1文で説明している**（API が呼び出し元の状態を確認していなかった）ため、 利用者は自社の構成に当てはまるかを考えられる。 ②**脅威を3つに分けた**ことで、 「承認待ちの人」「閲覧専用の人」「削除した人」という **自社の運用上の区分で影響を判断できる。** ③**対策を適用しても設定が戻らないことを明記し、事後の棚卸しを指示している。** パッチ適用で完結しない型であることを隠していない。 一方で欠けているのは、**JVN 側の記述が脅威3（削除済みユーザーの復活）に 触れていない**こと（齟齬1）と、 **「v7.4.0 以降、初期設定の場合」という条件の中身が説明されていない**ことである</td></tr></tbody></table></div></div>
+<div id="s17"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>「アカウントを削除した」は、セッションを切るまで完了していない</div><div class=lw>ベンダ告知の脅威3は、**削除されたユーザーが、 ログインしたセッションが残っていればアカウントを有効に戻せる**というものである。 退職・契約終了の処理で「ユーザーを削除した」ことを完了の証跡にしていると、 **本人の手元に生きたセッションが残っている間は、処理が効いていない。** これは GROWI 固有ではなく、**セッションを持つあらゆるシステムに共通する** （本記録の評価）。</div><div class=la><b>取るべき行動</b> 退職・契約終了時のチェックリストに**「セッションの無効化」を アカウント削除とは別の項目として追加**する。 対象システムごとに、管理者側から全セッションを切る手段があるかを確認し、 **無いシステムは棚卸ししてリスクとして記録**する。</div></li><li><div class=lp>閲覧専用で外部に渡した権限は、「製品が守ってくれる」前提を置かない</div><div class=lw>本件の脅威2は、**閲覧専用のユーザーが自分で閲覧専用の設定を解除できる** （v7.4.0 以降・初期設定の場合）というものである。 委託先・監査・一時参加者に「読むだけ」で渡した権限が、 **製品側の実装ミスで編集可能に変わりうる。** 権限の区分は契約や約束ではなく、**実装に依存している。**</div><div class=la><b>取るべき行動</b> 外部に権限を渡しているシステムを棚卸しし、 **「読むだけ」で渡している範囲に、見られて困るもの・ 書き換えられて困るものが含まれていないか**を確認する。 含まれる場合は、権限区分ではなく**領域の分離**（別スペース・別インスタンス）で守る。</div></li><li><div class=lp>パッチを当てても戻らない事象があることを、脆弱性対応の手順に織り込む</div><div class=lw>JVN・ベンダ告知の双方が 「**対策を適用してもアカウント設定は当初の状態に戻りません**」と明記し、 事後の棚卸しを求めている。 **「パッチ適用＝対応完了」として管理している組織は、 ここで対応を打ち切る。** 権限や設定を書き換える型の脆弱性では、適用後の確認が本体である。</div><div class=la><b>取るべき行動</b> 脆弱性対応の管理表に**「適用後の確認作業」の欄を設け、 公表資料に事後確認の指示があるかを必ず転記**する。 完了の判定を「適用済み」ではなく **「適用＋確認済み」**に変える。</div></li><li><div class=lp>棚卸しの指示に「承認した覚え」が出てくるなら、管理者の操作記録が要る</div><div class=lw>ベンダ告知が求める確認は、 「**承認した覚えのない**有効なユーザー」「**解除した覚えがない**のに 閲覧専用でなくなったユーザー」を探すことである。 **記憶に頼る指示になっているのは、 製品側が「正しい状態」を保持していないため**である。 管理者の操作記録が無い組織では、**現在の状態が正しいかを判定できない。**</div><div class=la><b>取るべき行動</b> 権限を扱うシステムについて、**管理者操作（承認・権限変更・停止・削除）の 記録を残す設定**を確認し、残っていないなら有効化する。 **記録の保存期間を、脆弱性の公表から遡れる長さ（最低1年）に設定**する。</div></li></ul></div></div>
+<div id="s18"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>状態遷移の API は、「誰が呼べるか」を必ず実装側で確認する</div><div class=lw>本件の原因は、**招待ユーザー有効化 API が 「リクエストしたユーザーが招待中の状態か」を確認していなかった**ことである。 この種の API は「招待メールのリンクから来る人しか呼ばない」という **画面遷移上の前提**で設計されがちだが、 **API は画面を経由せずに呼べる。** 同じ型は自社開発でも再現する—— 「本人確認済みの人しか来ない前提の更新 API」「初回登録専用のエンドポイント」。</div><div class=la><b>取るべき行動</b> 自社の API のうち、**アカウントの状態・権限・ロールを変更するもの**を列挙し、 **呼び出し元の現在の状態を実装側で検証しているか**をコードで確認する。 「画面上そこへ行けないから安全」という前提を**テストで潰す** （状態を満たさないユーザーで直接叩くテストを追加する）。</div></li><li><div class=lp>自分の権限を自分で変えられる操作が無いかを洗い出す</div><div class=lw>本件の本質は、**「管理者が決めた制限を、対象本人が解除できた」**ことである。 権限の設計では「操作の主体」と「操作の対象」が同じになる経路を 見落としやすい——自己申告の有効化、自己解除、自己昇格。</div><div class=la><b>取るべき行動</b> 権限に関わるエンドポイントを **「主体 ≠ 対象」であるべきものと「主体 = 対象」でよいもの**に分類する。 前者に該当するのに主体と対象が同じでも通るものを、 **修正対象として洗い出す。**</div></li><li><div class=lp>回避策としてエンドポイントを塞げるかは、前段に何があるかで決まる</div><div class=lw>ベンダ告知の回避策は「リバースプロキシなどで `POST /_api/v3/invited` を遮断する」である。 **前段にリバースプロキシや WAF を置いていない構成 （コンテナを直接公開している等）では、この回避策が使えない。** 更新までの窓を埋める手段が無いということになる。</div><div class=la><b>取るべき行動</b> 自社の公開アプリケーションについて、 **「特定のパス・メソッドを即日で塞げるか」を確認**する。 塞げないなら、前段に制御点（リバースプロキシ・WAF・Ingress）を 用意する。**平常時に1本のパスを塞ぐ訓練を1回やって、所要時間を測る。**</div></li><li><div class=lp>社内Wikiは「内部からしか見えない」前提でログ監視から外れやすい</div><div class=lw>本件は**有効なログインセッションからの正規のリクエスト**で成立する。 認証の失敗としては記録に残らず、 提供元が示した確認方法も**事後のユーザー管理画面の棚卸し**である。 **リアルタイムに気づく手段は示されていない。**</div><div class=la><b>取るべき行動</b> 社内Wiki・ナレッジ基盤のアクセスログを**監視の対象に入れる。** 最低限、**ユーザーの状態変更（有効化・権限変更）をイベントとして拾い、 管理者の操作と突き合わせる**仕組みを作る。 難しければ、**週次でユーザー一覧を出力して差分を見る**だけでも機能する。</div></li><li><div class=lp>同じ製品で2件目が出たら、「拾えているか」を点検する機会にする</div><div class=lw>GROWI は2026年10月（CVE-2026-100727）に続き、 **3か月で2件目の脆弱性公表**である。 どの製品にも脆弱性は出るため、問われるのは **公表に気づく仕組みがあるか**と、**自社の版を即答できるか**である。 本件は影響範囲が v1.0.0 から v8.0.11 までと広く、 **「古いまま動いている」構成ほど該当する。**</div><div class=la><b>取るべき行動</b> 社内で使っている OSS・パッケージの**版を資産台帳に記録**し、 **JVN / CVE / GitHub Security Advisory を機械的に拾う経路** （RSS・依存関係スキャン）を設ける。 **前回の脆弱性公表（2026年10月）のときに更新したかを確認**し、 更新が止まっていた理由を潰す。</div></li></ul></div></div>
+<div class="blk " id="s19"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> GROWI を自社で運用しており、バージョンが v8.0.12 より前である</td><td class=sm>影響は **v1.0.0 から v8.0.11 までのすべてのバージョン**で、 **構成による除外が無い。** まず版で切り分かる。</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> GROWI に「承認待ち」「停止中」のアカウントが存在する</td><td class=sm>脅威1は、これらのアカウントが**管理者の操作なしに自分を有効化できる**ことである。 停止中のアカウントがあるほど影響が直接的になる。</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> 閲覧専用の権限で、委託先・監査・外部協力者にアクセスを渡している</td><td class=sm>脅威2は**閲覧専用設定の自己解除**（v7.4.0 以降・初期設定の場合）である。 「読むだけ」の約束が実装に依存している。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 退職・契約終了時に、アカウント削除は行うがセッションの無効化は行っていない</td><td class=sm>脅威3は**削除済みユーザーがセッションでアカウントを復活させる**ことである。 削除の処理だけでは断てない。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 管理者の操作（承認・権限変更）の記録を残していない</td><td class=sm>提供元が求める事後の棚卸しは「**承認した覚えのない**有効ユーザー」を 探すものである。**記録が無ければ現在の状態の正否を判定できない。**</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> 公開アプリケーションの前段にリバースプロキシ・WAF が無い</td><td class=sm>提供元の回避策は特定パスの遮断である。 **前段に制御点が無いと、更新までの窓を埋める手段が無い。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s20"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月28日 株式会社GROWI</span> <a href="https://growi.co.jp/news/54/" target="_blank" rel="noreferrer noopener nofollow">GROWI 脆弱性対応のお知らせ (JVNVU#91629745)（News #54）</a> <span class="b kind">お知らせ・告知ページ</span><span class=sm>（(日本語。**提供元の告知。本記録の作成者が2026年12月29日に取得して本文を確認した。** **脆弱性の種類が「認可欠如の脆弱性」であること、 該当バージョンが GROWI v1.0.0 から v8.0.11 までであること、 原因が「招待されたユーザーを有効化する API において、 リクエストしたユーザーが招待中の状態であるかどうかを確認していなかった」ことであること、 脅威の3類型（①承認待ちまたは停止中のユーザーがログインしたセッションを使って 管理者の操作なしに自分のアカウントを有効化できる、 ②閲覧専用のユーザーが閲覧専用の設定を解除できる（v7.4.0 以降、初期設定の場合）、 ③削除されたユーザーがログインしたセッションが残っている場合にアカウントを 有効に戻せる）、 自社アドバイザリが GHSA-fv4h-6phg-fmv2 であること、 対策が v8.0.12 以降へのアップデートであること、 アップデートしてもすでに変更されたアカウントは元に戻らず、 ユーザー管理画面で承認した覚えのない有効なユーザーや 解除した覚えがないのに閲覧専用でなくなったユーザーがいないかを確認する必要があること、 詳しい確認方法は GHSA を参照するよう案内していること、 回避策がリバースプロキシなどで POST /_api/v3/invited （v6.0.0 より前は POST /login/activateInvited）を遮断することであること、 遮断している間は招待されたユーザーが登録を完了できないこと、 報告者が株式会社ベルコア・コンサルティングの高橋 柊 氏であること、 アップデート版が GitHub と Docker Hub から入手できること**の出典。 **v7.4.0 以降の「初期設定」が何を指すか・v8.0.12 のリリース日・ 報告日・悪用の有無・影響組織数についての記載は確認できなかった。** 取得した本文は output/incidents_work/primary/20261228/INC-2026-1950__1.txt に保存)）</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月28日（最終更新日も同日） JPCERTコーディネーションセンター / IPA（JVN）</span> <a href="https://jvn.jp/vu/JVNVU91629745/" target="_blank" rel="noreferrer noopener nofollow">JVNVU#91629745 GROWIにおける権限チェックの欠如の脆弱性</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（(日本語・英語。**本記録の作成者が2026年12月29日に取得して本文を確認した。** **区分が「緊急」であること、CVE-2026-158844、 CWE-862（招待ユーザー有効化APIにおける権限チェックの欠如）、 CVSS v4.0 基本値 8.6（AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N）、 CVSS v3.1 基本値 8.1（AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N）、 影響が GROWI v1.0.0 から v8.0.11 までのバージョンであること、 有効なログインセッションを保持しているユーザが管理者によって自身のアカウントに 設定された制限を解除できる可能性があり、結果として制限されていたページを 閲覧・編集されうること、修正版が v8.0.12 であること、 修正版にアップデートできない場合は招待ユーザー有効化APIへのアクセスを 遮断することで影響を回避できること、 すでに悪用されていた場合は対策を適用してもアカウント設定が当初の状態に戻らず 対策適用後に意図しない設定のアカウントがないかを確認する必要があること、 ベンダステータスが「該当製品あり」（2026/12/28 更新）であること、 株式会社ベルコア・コンサルティング 高橋 柊 氏が製品開発者に直接報告し 製品開発者との調整を経て JVN での公表に至ったこと**の出典。 **削除済みユーザーによるアカウント復活という脅威・ 回避策のエンドポイント名・v8.0.12 のリリース日・報告日・ 悪用の有無・影響組織数についての記載は無い。** 取得した本文は output/incidents_work/primary/20261228/INC-2026-1950__2.txt に保存)）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月28日 JPCERT/CC（JVN RSS 経由で取得した記事）</span> <a href="https://jvn.jp/vu/JVNVU91629745/" target="_blank" rel="noreferrer noopener nofollow">GROWIにおける権限チェックの欠如の脆弱性</a> <span class="b kind">記事</span><span class=sm>（(日本語。本記録の起点となった収集記事 output/articles/20261228/0012_jpcertcc-jvn-japan-vulner_growi.md に相当する。 内容は出典1と同一の JVN ページである。 **本記録は出典1として一次資料を直接取得して確認しているため、 このエントリは収集の経路を示す目的で残す)）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s21"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月29日</span> <span class="b rev">新規作成</span> 新規作成。2026年12月28日の JVNVU#91629745 を起点に、 **JVN と株式会社GROWI の告知（growi.co.jp/news/54）の双方を取得して裏を取った** （本文は output/incidents_work/primary/20261228/INC-2026-1950__1.txt および __2.txt に保存）。 確認できたのは、CVE-2026-158844 / CWE-862・CVSS v4.0 8.6・CVSS v3.1 8.1・ 区分「緊急」・影響は v1.0.0 から v8.0.11 まで・修正は v8.0.12・ **有効なログインセッションを持つユーザーが自身に掛けられた制限を解除できる**こと、 および**ベンダ告知側にのみある情報**——原因が 「招待ユーザー有効化 API が呼び出し元の状態を確認していなかった」ことであること、 脅威の3類型、回避策のエンドポイント（`POST /_api/v3/invited`。 v6.0.0 より前は `POST /login/activateInvited`）とその副作用、 GHSA-fv4h-6phg-fmv2——である。 **記録した価値は4点。** ①**JVN の記述がベンダ告知より狭く、 「削除済みユーザーがセッションでアカウントを復活させられる」という 最も重い局面に触れていない**（discrepancies に立てた）。 退職者の処理を「アカウント削除」で完了としている組織に直接刺さる論点である。 ②**対策を適用してもアカウント設定は元に戻らず、事後の棚卸しが要る。** 「パッチ適用＝完了」で管理している運用はここで止まる。 ③棚卸しの指示が「**承認した覚えのない**有効ユーザーを探す」という 記憶に頼る形になっており、**管理者操作の記録が無い組織では判定できない。** ④同じ製品で2026年10月にも脆弱性が公表されており（INC-2026-0362）、 **3か月で2件目**。2件に共通するのは 「権限の判定が、守るべき経路を通っていなかった」構図である。 **悪用の有無・影響組織数・v8.0.12 のリリース日・報告日・ v7.4.0 以降の「初期設定」の中身はいずれも公表されていない**ため unknowns に置いた。 **GHSA-fv4h-6phg-fmv2 の本文は取得していない**ため、 discrepancies（self_unverified）に明示した。</li></ul></div></div>
+<div class="blk " id="s22"><h3>タグ</h3><span class="b tag">GROWI</span><span class="b tag">株式会社GROWI</span><span class="b tag">社内Wiki</span><span class="b tag">ナレッジ共有</span><span class="b tag">CVE-2026-158844</span><span class="b tag">権限チェック欠如</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-29 10:14 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
