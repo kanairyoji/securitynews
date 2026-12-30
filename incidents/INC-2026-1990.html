@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>ByteDance UI-TARS のRCE悪用 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1990</span>ByteDance UI-TARS のRCE悪用</h1>
+<header class="site-header">
+  <p class="subtitle">**ByteDance のオープンソース AI エージェント基盤 UI-TARS-desktop に同梱される MCP サーバが、HTTP モードで起動すると全ネットワークインタフェースに 待ち受けし、認証を一切要求しないため、到達できる者なら誰でも任意の OS コマンドを 実行できる（CVE-2026-81735・CVSS 10.0・CWE-306）**〈重要〉。 **ByteDance は2026年7月1日に GitHub 上のソースコードで既定値を 127.0.0.1 へ戻したが、 この修正を npm へ公開せず、2026年11月9日にリポジトリをアーカイブ（読み取り専用）にした。 2026年12月28日時点で `@latest` を npm からインストールすると、 なお脆弱なコードが入る。** **VulnCheck は自社のカナリアネットワークへの悪用の試みを検知し、 2026年12月26日に本脆弱性を自社の Known Exploited Vulnerabilities カタログへ追加した。** **さらに、Host ヘッダを検証しないため DNS リバインディングで localhost のみに待ち受けるサーバにもコマンドを実行できる第2の問題 （GHSA-h392-jwjc-v348・CVSS 9.6・公開 CVE なし）が、 本記録の作成時点で未修正のまま残っている**〈重要〉。 **報告者である Pluto Security は、2026年6月8日と6月22日に ByteDance へ 非公開で報告したが、一度も返答が無かったとしている。**</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">脆弱性の放置</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年8月27日 14時51分 UTC（CVE-2026-81735 の公開。公開日として示されているのは2026年7月1日）</span>
+  <span>最終更新: 2026年12月30日（本記録による Pluto Security のレポートと CVE レコードの取得）</span>
+</div>
+
+<div class="lead"><p><strong>UI-TARS</strong> は、ByteDance（TikTok の親会社）が公開しているオープンソースの AI エージェント基盤です。画面を見て判断し、GUI を操作してコンピュータを自律的に動かすことを目的としています。</p>
+<p>GitHub では <strong>約4万の star・4,000超の fork</strong> を集めています（出典1・出典3）。</p>
+<p>2026年12月28日、<strong>Pluto Security</strong> が調査結果を公表しました（出典1。原文英語）〈重要〉——</p>
+<blockquote>
+<p><strong>脆弱性</strong> — UI-TARS-desktop に同梱される MCP サーバは、HTTP モードで起動すると<strong>すべてのネットワークインタフェース</strong>に待ち受けし、<strong>認証情報を一切要求しない。</strong>到達できる者なら誰でも、サーバを起動したユーザの権限で<strong>シェルを取るか、ファイルにアクセスできる。</strong></p>
+</blockquote>
+<p><strong>CVE-2026-81735。CVSS 10.0（最高値）。CWE-306（重要な機能に対する認証の欠如）</strong>（出典2）。</p>
+<p>実証は1リクエストで済みます（出典1。Pluto Security が隔離環境で実施）〈重要〉——</p>
+<pre><code>curl -s http://&lt;server&gt;:8089/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1,&quot;method&quot;:&quot;tools/call&quot;,
+       &quot;params&quot;:{&quot;name&quot;:&quot;run_command&quot;,&quot;arguments&quot;:{&quot;command&quot;:&quot;id&quot;}}}'
+</code></pre>
+<p>返ってきたのは、これです——</p>
+<pre><code>{&quot;result&quot;:{&quot;isError&quot;:false,&quot;content&quot;:[{&quot;type&quot;:&quot;text&quot;,
+  &quot;text&quot;:&quot;uid=0(root) gid=0(root) groups=0(root)\n&quot;,&quot;name&quot;:&quot;STDOUT&quot;}]},
+ &quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:1}
+</code></pre>
+<p><strong>ログインも、セッションの確立も、MCP の通常のハンドシェイクも不要でした</strong>（出典1）——サーバが既定でステートレスモードで動くためです。</p>
+<p><strong>そして、更新しても直りません</strong>（出典1）〈重要〉——</p>
+<blockquote>
+<p><strong>ByteDance は GitHub 上でコードを修正したが、その修正を npm へ公開することはなく、その後プロジェクトをアーカイブした。今日インストールする人は、いまなお脆弱なバージョンを受け取る。</strong></p>
+</blockquote>
+<p><strong>悪用は、すでに始まっています</strong>（出典1・出典3）〈重要〉—— <strong>VulnCheck</strong> は、自社のカナリアネットワークへの悪用の試みを検知し、<strong>2026年12月26日</strong>に本脆弱性を自社の<strong>Known Exploited Vulnerabilities（KEV）カタログ</strong>へ追加しました。</p>
+<p>さらに、<strong>第2の問題</strong>があります（出典1）〈重要〉——</p>
+<blockquote>
+<p><strong>DNS リバインディングによるコマンド実行</strong> <strong>GHSA-h392-jwjc-v348（非公開報告）／公開 CVE なし／CVSS 9.6／未修正</strong></p>
+</blockquote>
+<p><strong>localhost のみに待ち受けていても、ブラウザ経由で到達されます。</strong>サーバが <code>Host</code> ヘッダも <code>Origin</code> ヘッダも検証しないためです。</p>
+<p>そして、報告への対応がこうでした（出典1。原文英語）——</p>
+<blockquote>
+<p><strong>ByteDance は我々の報告に一度も返答せず、2026年11月9日にリポジトリを読み取り専用にした。CVE は VulnCheck を通じて取得した。</strong></p>
+</blockquote></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（6件）">公表・報道からわかったこと（6件）</a></li><li><a href="#s12" title="事案の詳細">事案の詳細</a></li><li><a href="#s13" title="経過">経過</a></li><li><a href="#s14" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s15" title="波及の構造">波及の構造</a></li><li><a href="#s16" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s17" title="対応の評価">対応の評価</a></li><li><a href="#s18" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s19" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s20" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s21" title="出典">出典</a></li><li><a href="#s22" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s23" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>6</span></div><ul><li><span class=ui>実際に侵害された環境の数と、具体的な被害</span><span class="b rsn">公表されていない</span></li><li><span class=ui>HTTP モードで実際に起動されている環境の数</span><span class="b rsn">検証できない</span></li><li><span class=ui>ByteDance が報告に返答しなかった理由と、npm へ公開しなかった理由</span><span class="b rsn">公表されていない</span></li><li><span class=ui>攻撃者の帰属</span><span class="b rsn">公表されていない</span></li><li><span class=ui>GHSA-h392-jwjc-v348 の GitHub Security Advisory の原本</span><span class="b rsn">公表されていない</span></li><li><span class=ui>「保存せずに実行」に相当する操作がログに残るかどうか</span><span class="b rsn">公表されていない</span></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>ByteDance（UI-TARS-desktop の開発元）</span><span class="b role">製品・部品の供給元</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Pluto Security（脆弱性の報告者・調査主体）</span><span class="b role">報告したベンダー</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>VulnCheck（CVE 採番機関・KEV カタログ運営）</span><span class="b role">注意喚起主体</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>UI-TARS-desktop の利用者（開発者・開発チーム）</span><span class="b role">波及先（取引先・利用事業者）</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>身元不明の攻撃者</span><span class="b role">推定加害者</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVE-2026-81735 の CVSS 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>10.0<span class=fu>点</span></div><div class=fn>**CVSS 4.0（AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H） と CVSS 3.1（AV:N/AC:L/PR:N/UI:N/S:C、機密性・完全性・可用性いずれも高）の 双方で基本値 10.0 が付いている**（出典2）〈重要〉—— **採番は VulnCheck。分類は CWE-306（重要な機能に対する認証の欠如）。** **本DBの数値分類に指標値を表す区分が無いため、 件数の区分を充てている**（本記録の処理）。</div></div><div class=fig><div class=fh><span class=fl>GHSA-h392-jwjc-v348（DNS リバインディング）の CVSS</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>9.6<span class=fu>点</span></div><div class=fn>**Pluto Security のレポートが示す値（CVSS 3.1）**（出典1）〈重要〉—— **公開 CVE は採番されていない（non-public report）。** **本記録の作成時点で未修正（Unpatched）とされる。** **本記録は GitHub Security Advisory の原本を確認していない** （齟齬3。本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>非公開報告から公表までの日数（コマンド実行の問題）</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>203<span class=fu>日</span></div><div class=fn>**2026年6月8日（T5。報告）から2026年12月28日（T16。公表）までの差** （本記録の算出）〈重要〉—— **Pluto Security は「研究者が公表前にベンダーへ与えるのが通例の 90日の2倍を超える」と述べている（出典1）。** **本記録の算出もこれと整合する（203日は90日の約2.3倍）。**</div></div><div class=fig><div class=fh><span class=fl>GitHub 上の修正から本記録の作成時点までに npm へ修正が出ていない日数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>182<span class=fu>日</span></div><div class=fn>**2026年7月1日（T7。GitHub 上での修正のマージ）から 2026年12月30日（T18。本記録の作成日）までの差** （本記録の算出）〈重要〉—— **Pluto Security は2026年12月28日時点で npm の `@latest` がなお脆弱であることを確認している（出典1）。** **本記録の作成者は npm 上の現況を自ら確認していないため、 12月28日以降に公開された可能性は排除できない** （本記録の留保）—— **ただしリポジトリは11月9日にアーカイブされており、 公開される見込みは薄い**（本記録の読み）。</div></div><div class=fig><div class=fh><span class=fl>全インタフェースに待ち受ける既定値が入っていた期間</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>554<span class=fu>日</span></div><div class=fn>**2025年6月24日（T2。既定値が &#x27;::&#x27; に変わったコミット）から 2026年7月1日（T7。GitHub 上で戻されたマージ）までの差** （本記録の算出）〈重要〉—— **Pluto Security は「既定値はちょうど1年あまりそのままだった」と 述べており、本記録の算出と整合する（出典1）。** **npm 側では、この既定値が本記録の作成時点でも残っている** （本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>公表前30日間の mcp-http-server の npm ダウンロード数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>27,351<span class=fu>回</span></div><div class=fn>**Pluto Security がレポート公表時点で示した値**（出典1）〈重要〉—— **`mcp-http-server` は2つの問題の双方を含む小さなライブラリで、 npm のレジストリにはこれに依存するパッケージが26件 登録されている（出典1）。** **ダウンロード数は利用環境数ではない**（本記録の明示）—— **CI の実行で重複して数えられるため、 実際に稼働しているサーバの数とは別物である。**</div></div><div class=fig><div class=fh><span class=fl>CVE 公開後に記録されたコマンドサーバ・ファイルシステムサーバのダウンロード数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>24,202<span class=fu>回</span></div><div class=fn>**CVE の公開（2026年8月27日）から12月26日までに、 コマンドサーバが11,481回、ファイルシステムサーバが12,721回 ダウンロードされたと Pluto Security が述べており、 本記録がその合計を算出した**（出典1・本記録の算出）〈重要〉—— **脆弱性が公開された後も、脆弱なパッケージが installされ続けていたことを示す値である。** **ダウンロード数は利用環境数ではない**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>UI-TARS-desktop リポジトリの star 数</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>39,600<span class=fu>件</span></div><div class=fn>**Pluto Security がレポート公表時点で示した値（39.6K star・4.1K fork）** （出典1）〈重要〉—— **報道は「40,000 star・4,000超の fork」としている（出典3。齟齬2）。** **star 数は人気の指標であって利用環境数ではない** （本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>全インタフェースに待ち受ける既定値を持つ npm パッケージの数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>3<span class=fu>パッケージ</span></div><div class=fn>**mcp-http-server（1.2.4／2025年7月21日公開）、 @agent-infra/mcp-server-commands（1.2.29／2025年12月15日公開）、 @agent-infra/mcp-server-filesystem（1.2.29／2025年12月15日公開）の3つ** （出典1）〈重要〉—— **後ろの2つは mcp-http-server を 1.2.4 に厳密固定しているため、 仮に修正版 1.2.5 が公開されても、それぞれ新しいリリースが 必要になる（出典1）。** **ブラウザサーバも同じライブラリと同じ既定値を使う（出典1）。**</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**攻撃には2本の経路がある**（出典1・出典2）〈重要〉—— **(1) ネットワークから直接: HTTP モードで起動した MCP サーバが 全インタフェースに待ち受け、認証を要求しないため、 到達できる者が1リクエストで任意のコマンドを実行できる （CVE-2026-81735）。 (2) ブラウザ経由: `Host` ヘッダを検証しないため、 攻撃者のページが DNS リバインディングで localhost のみに待ち受けるサーバへ要求を送れる （GHSA-h392-jwjc-v348。未修正）。 悪性ブラウザ拡張でも同じことができる。** **Pluto Security は隔離環境で両者を連鎖させ、 公開ウェブページから社内サーバへ、 また侵害したサーバから同僚のノート PC へ到達できることを 実証している。** **以下の各段階は、Pluto Security の検証と CVE レコードの記述に基づく。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 偵察</span><span class="b conf">公表・報道に基づく</span><span class=srcs>[1] [3]</span></div><div>**攻撃者は、ネットワーク上で待ち受けている MCP サーバを探す** （本記録の読み）〈重要〉—— **Pluto Security と報道は、VulnCheck が自社のカナリアネットワークへの 悪用の試みを検知したと述べている（出典1・出典3）。 カナリアへの到達は、探索が機械的に行われていることを示す** （本記録の読み）。 **探索の具体的な手法（ポートスキャンの範囲・指紋）は 公表されていない**（本記録の明示）。</div><div class=fn>根拠: Pluto Security のレポート（出典1）／報道（出典3）</div></li><li><div class=stg><span class="b stage">2. 初期侵入</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**攻撃者が、認証なしで MCP サーバの `tools/call` に `run_command` を指定した1リクエストを送る** （出典1）〈重要〉—— **Pluto Security は隔離環境でこれを実証しており、 `id` コマンドの応答として `uid=0(root)` が返っている。** **ログインもセッション確立も MCP の通常のハンドシェイクも 不要だった——サーバが既定でステートレスモードで動くためである （出典1）。** **CVE レコードは、`run_command` ツールが呼び出し元から渡された コマンド文字列を `promisify(child_process.exec)` へ そのまま渡すと記述している（出典2）。**</div><div class=fn>根拠: Pluto Security による隔離環境での検証（出典1）／CVE-2026-81735（出典2）</div></li><li><div class=stg><span class="b stage">3. 実行</span><span class="b conf">確認済</span><span class=srcs>[1] [2]</span></div><div>**コマンドは、サーバを起動したユーザの権限で実行される** （出典1・出典2）〈重要〉—— **ファイルシステムサーバについては、認証なしで ファイルの一覧・読み取り・書き込みができるが、 所有者が許可したフォルダ内に限られる （Pluto Security の検証では `/etc/hostname` への要求は 拒否された。出典1）。** **ブラウザサーバも同じライブラリと同じ既定値を使う（出典1）。**</div><div class=fn>根拠: Pluto Security による隔離環境での検証（出典1）／CVE-2026-81735（出典2）</div></li><li><div class=stg><span class="b stage">4. 横展開</span><span class="b conf">確認済</span><span class=srcs>[1]</span></div><div>**Pluto Security は隔離環境で2つの連鎖を実証している** （出典1）〈重要〉—— **①公開ウェブページから社内サーバへ: 攻撃者は社内サーバへの経路を持たない状態から、 公開ウェブページの DNS リバインディングでノート PC 上の サーバにコマンドを実行させ、そのコマンドが CVE-2026-81735 で社内サーバへ到達した。 Firefox 152 で成立。Chrome 159 と Firefox 162 は最初の段階で阻止した。** **②侵害したサーバから同僚のノート PC へ: CVE-2026-81735 でサーバを掌握し、そこにウェブページを置いた。 ノート PC がそのページを開くと、DNS リバインディングで ノート PC 上にコマンドが実行された—— そのノート PC のサーバは 127.0.0.1 のみに待ち受け、 ByteDance の修正も入っていたにもかかわらず。 Chrome 159 と Firefox 162 の既定設定で成立した。 ページが私設ネットワークから配信されたためである。** **Pluto Security は、第1の問題が攻撃を受けており npm に修正が無いことを理由に、 動作する実証コードを公開していないとしている。**</div><div class=fn>根拠: Pluto Security による隔離環境での検証（出典1）</div></li><li><div class=stg><span class="b stage">5. 認証情報アクセス</span><span class="b conf">公表・報道に基づく</span><span class=srcs>[1] [3]</span></div><div>**サーバを動かしていたユーザが読める範囲の認証情報が 到達可能になる**（出典3・本記録の読み）〈重要〉—— **報道は、露出していた可能性のあるシステムについて 不正な活動の調査を行い、到達可能だった SSH 鍵・クラウドの認証情報・認証トークンを 差し替えるよう促している（出典3）。** **実際に認証情報が取得された事例は公表されていない** （本記録の明示）。</div><div class=fn>根拠: 報道（出典3）／Pluto Security のレポート（出典1）</div></li></ol></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**Pluto Security は、非公開報告から203日後の 2026年12月28日に公表した**（出典1・本記録の算出）〈重要〉—— **第1の問題の CVE が公開されたのは2026年8月27日で、 レポートの公表はその4か月後である。**</div><div class=fn><b>トレードオフ:</b> **公表すれば、未修正の第2の問題の存在を攻撃者に知らせることになる** （本記録の評価）〈重要〉—— **一方、待っても直らない以上、黙っていることは 利用者が対処する機会を奪うだけになる。** **Pluto Security は、公表する側を選びつつ、 動作する実証コードは公開しないという中間の形を取っている （出典1。第1の問題が攻撃を受けており npm に修正が無いことを理由）。**</div></li><li><div class=ui>**Pluto Security と報道は、一度でもネットワークから 到達可能だったサーバがあれば、その端末を侵害されたものとして扱い、 想定外の子プロセスの痕跡を調査し、 そのユーザが読める認証情報——SSH 鍵・クラウドの認証情報・ 認証トークン——を差し替えるよう求めている** （出典1・出典3）〈重要〉。</div><div class=fn><b>トレードオフ:</b> **認証情報の一斉差し替えは、開発作業を一時的に止める** （本記録の評価）〈重要〉—— **一方、差し替えなければ、サーバを止めても鍵は生き続ける。**</div></li><li><div class=ui>**ByteDance は、GitHub 上のソースコードだけを修正し、 プルリクエストの説明を空のままにし、 セキュリティアドバイザリを公表せず、 バージョン番号も変えず、npm へ修正を公開しなかった** （出典1・出典2）〈重要〉—— **その後、リポジトリをアーカイブした。**</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **ベンダーの立場からは、アーカイブするプロジェクトに リリース作業の工数を割かない判断はありうる** （本記録の読み）〈重要〉—— **一方、利用者の側から見れば、 「GitHub では直っているのに npm では直っていない」 「バージョン番号が同じなので区別できない」 「リポジトリがアーカイブされたので今後も直らない」という、 もっとも対処しにくい状態が残る**（本記録の評価）。</div></li></ul></div>
+<section id="s6"><h2>ヘルプは localhost と言い、コードは全インタフェースだった<span class="b slot">原因・手口</span></h2><p>README が示していた起動例は、これです（出典1）——</p>
+<pre><code>npx @agent-infra/mcp-server-commands --port 8089
+</code></pre>
+<p>README のクライアント例は <strong>127.0.0.1</strong> に接続します。コマンド自身のヘルプテキストも、こう表示していました（出典1。原文英語）〈重要〉——</p>
+<blockquote>
+<p><strong><code>--host &lt;host&gt;</code> サーバをバインドするホスト。既定は localhost。すべてのインタフェースにバインドするには 0.0.0.0 を使う。</strong></p>
+</blockquote>
+<p>しかし、修正前の <code>startServer.ts</code> はこうでした（出典1）——</p>
+<pre><code>const HOST = host || '::';
+const PORT = Number(port || process.env.PORT || 8080);
+</code></pre>
+<p><strong><code>::</code> は IPv6 で「すべてのインタフェース」を意味します。</strong>既定では IPv4 の接続も受け付けます。</p>
+<p>つまり、<strong>README のとおりに起動した人は、自分の端末が置かれているネットワーク——オフィスの LAN や公衆 Wi-Fi——に、サーバを晒していました</strong>（出典1）〈重要〉。</p>
+<p>そして、認証がありません（出典1）——</p>
+<pre><code>if (middlewares) {
+  middlewares.forEach((middleware) =&gt; app.use(middleware));
+}
+</code></pre>
+<p>ミドルウェアを<strong>渡された場合だけ</strong>動きます。コマンドサーバとファイルシステムサーバは、<strong>何も渡していません</strong>——</p>
+<pre><code>await startSseAndStreamableHttpMcpServer({
+  host: options.host,
+  port: options.port,
+  createMcpServer: async () =&gt; createMcpServer(),
+});
+</code></pre>
+<p><strong>警告も出ません。トークンを追加するフラグもありません</strong>（出典1）。</p>
+<p>そして、公開されているツールが <code>run_command</code> です（出典1）——</p>
+<pre><code>const execAsync = promisify(exec);
+// ...
+const command = String(args?.command);
+const result = await execAsync(command, options);
+</code></pre>
+<p><strong>入力をそのままシェルへ渡します。</strong></p>
+<p>Pluto Security の整理は、こうです（出典1。原文英語）〈重要〉——</p>
+<blockquote>
+<p><strong>コマンドを実行することが、このサーバの目的である。問題は、接続できる者なら誰のためにでも実行することだ。</strong></p>
+</blockquote></section>
+<section id="s7"><h2>GitHub では直った。npm には、出ていない<span class="b slot">原因・手口</span></h2><p>修正の経緯を並べます（出典1）〈重要〉——</p>
+<ul>
+<li><strong>2025年5月</strong> — 最初のバージョンは <strong>127.0.0.1</strong> に待ち受けていた</li>
+<li><strong>2025年6月24日</strong> — コミット <strong>7bbc77b6</strong> で既定値が <code>'::'</code> に変わった（コミットのタイトルはブラウザの修正・ファイルダウンロード機能・リファクタリング。<strong>既定値の変更には触れていない</strong>）</li>
+<li><strong>2026年6月8日</strong> — Pluto Security が非公開で報告</li>
+<li><strong>2026年7月1日</strong> — <strong>PR #1918</strong> がマージされ、既定値が 127.0.0.1 に戻る</li>
+</ul>
+<pre><code>- const HOST = host || '::';
++ const HOST = host || '127.0.0.1';
+</code></pre>
+<p><strong>既定値が誤っていた期間は、554日です</strong>（本記録の算出）。</p>
+<p>ここからが本件の核心です（出典1）〈重要〉——</p>
+<p><strong>npm のパッケージは、2025年から更新されていません。</strong></p>
+<table>
+<thead>
+<tr>
+<th>パッケージ</th>
+<th>npm の最新版</th>
+<th>公開日</th>
+<th>既定値</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>mcp-http-server</td>
+<td>1.2.4</td>
+<td>2025年7月21日</td>
+<td><strong>全インタフェース</strong></td>
+</tr>
+<tr>
+<td>@agent-infra/mcp-server-commands</td>
+<td>1.2.29</td>
+<td>2025年12月15日</td>
+<td><strong>全インタフェース</strong></td>
+</tr>
+<tr>
+<td>@agent-infra/mcp-server-filesystem</td>
+<td>1.2.29</td>
+<td>2025年12月15日</td>
+<td><strong>全インタフェース</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Pluto Security の確認（出典1。原文英語）——</p>
+<blockquote>
+<p><strong>2026年12月28日、<code>@latest</code> をインストールしてもなお脆弱なコードが手に入った。</strong></p>
+</blockquote>
+<p><strong>さらに悪いことがあります</strong>（出典1・出典2）〈重要〉——</p>
+<blockquote>
+<p><strong>修正はバージョン番号も変えなかった。ソースはなお 1.2.4 を名乗っており、脆弱なパッケージと同じである。したがって、バージョンを比較するスキャナは両者を区別できない。</strong></p>
+</blockquote>
+<p>CVE レコードも、この点を明記しています（出典2。原文英語）——</p>
+<blockquote>
+<p><strong>待ち受けの既定値はコミットc2ad42e3eb9b27830db41a3e6f51ca7179d9b168 で 127.0.0.1 になった。パッケージのバージョンはその変更をまたいで 1.2.4 のままであり、したがって境界はリリースではなくコミットである。</strong></p>
+</blockquote>
+<p><strong>バージョンではなく、コミットが境界です。</strong> SBOM も SCA ツールも、ここでは役に立ちません（本記録の評価）〈重要〉。</p>
+<p>そして、依存の固定がとどめになります（出典1）——コマンドサーバとファイルシステムサーバは、<strong><code>mcp-http-server</code> を 1.2.4 に厳密固定</strong>しています。仮に修正版 1.2.5 が公開されても、<strong>この2つにも新しいリリースが必要です。</strong></p>
+<p><strong>2026年11月9日、リポジトリはアーカイブされました</strong>（出典1・出典3）。読み取り専用です。<strong>ベンダーからの修正は、もう出ません。</strong></p>
+<p>なお、<strong>10月に v0.3.1 というリリースがあり、セキュリティ修正が含まれていました</strong>（出典1）〈重要〉——ただしその修正は <strong>Agent TARS サーバという別のコンポーネント向け</strong>で、本件の npm パッケージには触れていません。<strong>「10月に修正が出ているから対処済み」は誤りです。</strong></p></section>
+<section id="s8"><h2>VulnCheck のカナリアが、悪用を捕まえた<span class="b slot">発覚の端緒</span></h2><p>悪用の根拠は、はっきりしています（出典1・出典3）〈重要〉——</p>
+<p><strong>2026年12月26日</strong>、VulnCheck が本脆弱性を自社の <strong>Known Exploited Vulnerabilities（KEV）カタログ</strong>へ追加しました。</p>
+<p>理由は、<strong>自社のカナリアネットワークを狙う悪用の試みを検知した</strong>ためです（出典3）。</p>
+<p>時系列を並べます（出典1）〈重要〉——</p>
+<ul>
+<li><strong>2026年8月27日</strong> — VulnCheck が CVE-2026-81735 を公開</li>
+<li><strong>2026年9月25日</strong> — VulnCheck が悪用を報告</li>
+<li><strong>2026年12月23日</strong> — <strong>CISA の KEV カタログには、未収載</strong></li>
+<li><strong>2026年12月26日</strong> — VulnCheck が自社 KEV へ追加</li>
+<li><strong>2026年12月28日</strong> — Pluto Security がレポートを公表</li>
+</ul>
+<p>ここで、<strong>2つの KEV の違い</strong>に注意が要ります（本記録の明示）〈重要〉——</p>
+<table>
+<thead>
+<tr>
+<th>カタログ</th>
+<th>本脆弱性の扱い</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>VulnCheck KEV</strong></td>
+<td><strong>収載（12月26日）</strong></td>
+</tr>
+<tr>
+<td><strong>CISA KEV</strong></td>
+<td><strong>未収載（12月23日リリース時点）</strong></td>
+</tr>
+</tbody>
+</table>
+<p>CVE レコードの CISA-ADP による SSVC 評価も、<strong>「Exploitation: none」</strong> のままです（出典2）。</p>
+<p><strong>これは矛盾ではありません</strong>（本記録の立場）〈重要〉——収載の基準も、観測の経路も、更新の頻度も違います。ただし、<strong>「CISA KEV に無いから対処不要」という判断は、本件では誤ります。</strong></p>
+<p>そして、公開後も入り続けています（出典1）〈重要〉——</p>
+<blockquote>
+<p><strong>人々はなおパッケージをインストールし続けている。CVE が公開された8月27日から12月26日までの間に、npm はコマンドサーバを11,481回、ファイルシステムサーバを12,721回ダウンロードしたと記録している。</strong></p>
+</blockquote>
+<p><strong>合計24,202回</strong>（本記録の算出）。</p>
+<p>ただし、<strong>ダウンロード数は利用環境数ではありません</strong>（本記録の明示）〈重要〉—— CI の実行で重複して数えられますし、<strong>影響を受けるのは HTTP モードで起動した環境だけ</strong>です。<strong>実際に稼働している脆弱なサーバの数は、公表されていません。</strong></p></section>
+<section id="s9"><h2>localhost に絞っても、ブラウザ経由で届く<span class="b slot">評価・解釈</span></h2><p>本件でもっとも誤解されやすいのが、ここです（本記録の評価）〈重要〉——</p>
+<p><strong>「127.0.0.1 にバインドしたから安全」は、成り立ちません。</strong></p>
+<p>Pluto Security の見出しがそのまま答えです（出典1。原文英語）——</p>
+<blockquote>
+<p><strong>Bug #2: loopback is not a boundary</strong>（第2の問題: ループバックは境界ではない）</p>
+</blockquote>
+<p><strong>GHSA-h392-jwjc-v348。CVSS 9.6。公開 CVE なし。未修正</strong>（出典1）。</p>
+<p><strong>仕組み</strong>（出典1）〈重要〉——</p>
+<p>ブラウザはサイトを <strong>オリジン</strong>（スキーム・ホスト名・ポート）で区別します。<strong>オリジンに IP アドレスは含まれません。</strong></p>
+<p>DNS リバインディングは、ここを突きます——</p>
+<ol>
+<li>攻撃者が自分の管理するドメインからページを配信する</li>
+<li>そのドメインの DNS レコードを <strong>127.0.0.1</strong> に向け直す</li>
+<li>ブラウザから見れば<strong>同じサイト</strong>なので、ページのスクリプトは要求を送り、応答を読める</li>
+<li><strong>その要求は、開発者自身の端末に届く</strong></li>
+</ol>
+<p>標準的な防御は、サーバが <strong><code>Host</code> ヘッダを確認する</strong>ことです——攻撃者のドメイン名が残っているので、知らないものは拒否できます。</p>
+<p><strong><code>mcp-http-server</code> は、<code>Host</code> を一切見ません</strong>（出典1）〈重要〉—— Pluto Security が修正済みのコードに見知らぬ <code>Host</code> と <code>Origin</code> を付けた要求を送ったところ、<strong>コマンドは実行されました。</strong></p>
+<p><strong>MCP の公式 SDK には、この保護があります</strong>（出典1）〈重要〉—— 2025年12月、SDK の保守者が <strong>CVE-2025-66414</strong> を公開し、「DNS リバインディング保護が既定で無効」と警告しました。このサーバが使うバージョンにも保護はありますが、<strong>開発者が有効にした場合に限られます。</strong></p>
+<pre><code>transport = new StreamableHTTPServerTransport({
+  enableJsonResponse: true,
+  sessionIdGenerator: undefined, // ステートレスサーバでは undefined
+});
+</code></pre>
+<p><strong>有効にしていません。</strong> これがリポジトリ最終版のコードです（出典1）。</p>
+<p>SDK を上げても塞がりません（出典1）—— 1.24.0 でも、1.32.3（2026年12月27日時点の最新）でも、見知らぬ <code>Host</code> の要求でコマンドが実行されました。<strong>同梱のバージョンで保護を有効にすると、同じ要求は拒否されました。</strong></p>
+<p><strong>ブラウザ側の保護の状況</strong>（出典1。Pluto Security がヘッドレス・既定設定で検証）〈重要〉——</p>
+<table>
+<thead>
+<tr>
+<th>ブラウザ</th>
+<th>公開インターネット上のページ</th>
+<th>同じ私設ネットワーク上のページ</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chrome 159</td>
+<td><strong>阻止</strong></td>
+<td><strong>コマンドが実行された</strong></td>
+</tr>
+<tr>
+<td>Firefox 162／153 ESR</td>
+<td><strong>阻止</strong></td>
+<td><strong>コマンドが実行された</strong></td>
+</tr>
+<tr>
+<td>Firefox 152</td>
+<td><strong>実行された</strong></td>
+<td><strong>実行された</strong></td>
+</tr>
+<tr>
+<td>WebKitGTK 2.52（Safari のエンジンの Linux ビルド）</td>
+<td><strong>実行された</strong></td>
+<td><strong>実行された</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Chrome の保護は <strong>Local Network Access</strong> と呼ばれます。Firefox も独自の版を持ち、153 で回避を塞ぎました。<strong>WebKit には同等のものがなく、追跡課題は未解決です</strong>（出典1）。</p>
+<p><strong>要点はこれです</strong>（本記録の評価）〈重要〉——ブラウザの保護は、<strong>公開インターネット上のページ</strong>からしか守りません。<strong>同じオフィスやゲスト Wi-Fi 上の別の端末から配信されたページ</strong>は、<strong>検証したすべてのブラウザで通りました。</strong></p>
+<p><strong>悪性ブラウザ拡張なら、DNS リバインディングすら不要です</strong>（出典1）—— Pluto Security は、127.0.0.1 へ1つ要求を送るだけの最小限の Chrome 拡張を作り、<strong>Chrome 159 の既定設定でコマンドを実行させました</strong>——公開ウェブページを阻止した、同じブラウザでです。多くの拡張が要求する「すべてのウェブサイト」権限でも十分でした。</p></section>
+<section id="s10"><h2>2つを連鎖させると、ノート PC と社内サーバを行き来できる<span class="b slot">評価・解釈</span></h2><p>Pluto Security は、隔離した実験環境（攻撃者・ノート PC・サーバを別々のネットワークに置いた構成）で、2通りの連鎖を検証しています（出典1）〈重要〉——</p>
+<p><strong>① 公開ウェブページから社内サーバへ</strong></p>
+<p>攻撃者は、社内サーバへの経路を<strong>持っていません。</strong></p>
+<ol>
+<li>公開ウェブページが、DNS リバインディングで<strong>ノート PC 上</strong>にコマンドを実行させる</li>
+<li>そのコマンドが、<strong>CVE-2026-81735</strong> で<strong>社内サーバ</strong>にもう1つコマンドを実行させる</li>
+</ol>
+<p><strong>Firefox 152 で成立しました。</strong> Chrome 159 と Firefox 162 は、最初の段階で止めました（出典1）。</p>
+<p><strong>② 侵害したサーバから、同僚のノート PC へ</strong></p>
+<ol>
+<li><strong>CVE-2026-81735</strong> でサーバを掌握し、そこにウェブページを置く</li>
+<li>ノート PC がそのページを開く</li>
+<li>DNS リバインディングで、<strong>ノート PC 上</strong>にコマンドが実行される</li>
+</ol>
+<p>そのノート PC のサーバは——</p>
+<ul>
+<li><strong>127.0.0.1 のみ</strong>に待ち受けていた</li>
+<li><strong>ByteDance の修正が入っていた</strong></li>
+</ul>
+<p><strong>それでも通りました</strong>（出典1）〈重要〉—— <strong>Chrome 159 と Firefox 162 の既定設定で。</strong></p>
+<p>理由は、<strong>ページが私設ネットワークから配信されたため</strong>です。ブラウザの保護は、公開インターネットからのページしか止めません。</p>
+<p>Pluto Security の総括（出典1。原文英語）——</p>
+<blockquote>
+<p><strong>第2の例では、ノート PC のサーバには ByteDance の修正が入っていたのに、露出した1台のサーバを経由して我々は入り込めた。</strong></p>
+</blockquote>
+<p><strong>実証コードは公開されていません</strong>（出典1）——第1の問題が攻撃を受けており、npm に修正が無いことが理由です。</p>
+<p><strong>本記録が読者に持ち帰ってほしいのは、この一点です</strong>（本記録の評価）〈重要〉——</p>
+<p><strong>社内 LAN は、信頼境界ではありません。</strong></p>
+<p>1台でも HTTP モードで露出した MCP サーバがあれば、そこを起点に、<strong>localhost に絞った他の端末まで</strong>届きます。</p></section>
+<section id="s11"><h2>いま確認すべきこと<span class="b slot">対策・注意喚起</span></h2><p><strong>UI-TARS-desktop の MCP サーバを使っている場合</strong>（出典1・出典3）〈重要〉——</p>
+<p><strong>1. stdio モードに切り替える、または削除する</strong></p>
+<p><code>--port</code> も <code>--host</code> も付けずに起動します。これが、2つの問題の両方を塞ぐ唯一の方法です。使っていないなら、削除します。</p>
+<p><strong>2. HTTP モードがどうしても必要なら、明示的に 127.0.0.1 へバインドする</strong></p>
+<pre><code>--host 127.0.0.1
+</code></pre>
+<p><strong>ネットワークからの直接の到達は塞がります。</strong> <strong>DNS リバインディングと悪性ブラウザ拡張は、塞がりません</strong>（出典1）〈重要〉。</p>
+<p><strong>3. バージョンではなく、ディスク上の実体を確認する</strong></p>
+<p>修正でバージョン番号が変わっていません（出典1・出典2）。<strong>1.2.4 と表示されていても、脆弱かどうかは分かりません。</strong> <code>startServer.ts</code> の既定値を、実際に見に行く必要があります。</p>
+<p><strong>4. 一度でもネットワークから到達可能だったなら、侵害されたものとして扱う</strong></p>
+<p>報道の助言はこうです（出典3）——</p>
+<ul>
+<li><strong>露出していた可能性のあるシステム</strong>について、不正な活動を調査する</li>
+<li><strong>想定外の子プロセス</strong>の痕跡を探す（出典1）</li>
+<li><strong>到達可能だった認証情報を差し替える</strong>—— <strong>SSH 鍵・クラウドの認証情報・認証トークン</strong></li>
+</ul>
+<p>サーバ側のログには「誰が」を示す情報がありません（本記録の読み）〈重要〉—— <strong>「侵害されていない」ことを示す材料は、手元に残っていません。</strong>だから、予防的に差し替えます。</p>
+<hr />
+<p><strong>UI-TARS を使っていない組織</strong>にも、持ち帰るものがあります（本記録の評価）〈重要〉——</p>
+<p><strong>社内で立てられている MCP サーバの棚卸しです。</strong></p>
+<p>2026年を通じて、MCP サーバを開発環境に立てる動きは広がりました。導入するのは<strong>開発者個人</strong>であり、<strong>情報システム部門の資産台帳には載りません。</strong></p>
+<p>確認すべきは3点——</p>
+<ul>
+<li><strong>どのポートで待ち受けているか</strong> — 資産台帳ではなく、<strong>実際にスキャンして</strong>確認する</li>
+<li><strong>認証があるか</strong> — MCP サーバの多くは、認証を前提に設計されていない</li>
+<li><strong>何ができるか</strong> — シェル実行・ファイル操作・ブラウザ操作が公開されていないか</li>
+</ul>
+<p>Pluto Security は、同種の DNS リバインディングの問題を<strong>CircleCI の MCP サーバ</strong>や <strong>jupyter-mcp-server</strong> でも見つけたとしています（出典1）〈重要〉—— <strong>UI-TARS は孤立した事例ではありません。</strong></p></section>
+<div class="blk " id="s12"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>affected_products</th><td><div class=sub><b>product:</b> **mcp-http-server（npm。最新版 1.2.4・2025年7月21日公開）**　<b>補足:</b> **2つの問題の双方を含む小さなライブラリ**（出典1）〈重要〉—— **`startServer.ts` が host 未指定時の既定値を `&#x27;::&#x27;` （全インタフェース）にしていた。 GitHub 上では2026年7月1日に 127.0.0.1 へ戻されたが、 バージョン番号は 1.2.4 のまま変わっておらず、npm には出ていない。** **npm のレジストリには、これに依存するパッケージが26件ある。**</div><div class=sub><b>product:</b> **@agent-infra/mcp-server-commands（npm。最新版 1.2.29・2025年12月15日公開）**　<b>補足:</b> **`run_command` と `run_script` の2つのツールを公開する** （出典1）〈重要〉—— **`run_command` は入力をそのままシェルへ渡す （`promisify(child_process.exec)`）。 認証ミドルウェアを渡していないため、認証を要求しない。** **`mcp-http-server` を 1.2.4 に厳密固定している。**</div><div class=sub><b>product:</b> **@agent-infra/mcp-server-filesystem（npm。最新版 1.2.29・2025年12月15日公開）**　<b>補足:</b> **認証なしでファイルの一覧・読み取り・書き込みができる** （出典1）〈重要〉—— **ただし所有者が許可したフォルダ内に限られる。 Pluto Security の検証では `/etc/hostname` への要求は拒否された。**</div><div class=sub><b>product:</b> **bytedance/UI-TARS-desktop（GitHub。c2ad42e3eb9b27830db41a3e6f51ca7179d9b168 より前のコミット）**　<b>補足:</b> **CVE レコードが示す影響範囲**（出典2）〈重要〉—— **バージョンではなくコミットが境界になっている理由は、 修正でバージョン番号が変わらなかったためである（出典2 の明記）。** **ブラウザサーバも同じライブラリと同じ既定値を使う（出典1）。**</div><div class=sub><b>product:</b> **影響を受けないとされるもの: v0.3.1（2026年10月）のセキュリティ修正の対象**　<b>補足:</b> **v0.3.1 のセキュリティ修正は Agent TARS サーバという 別のコンポーネント向けであり、本件の npm パッケージには 触れていない**（出典1）〈重要〉—— **「10月にセキュリティ修正が出ているから対処済み」という 読み違いを招きやすい**（本記録の評価）。</div><span class="b rsn">stated</span></td></tr><tr><th>緩和策</th><td><div class=sub><b>mitigation:</b> **これらの MCP サーバを stdio モードで動かす （`--port` も `--host` も付けない）、または削除する**　<b>補足:</b> **Pluto Security と報道の双方が第一に挙げる対処** （出典1・出典3）〈重要〉—— **HTTP モードをやめれば、ネットワークからの到達も DNS リバインディングも成立しない。**　<b>副作用:</b> **stdio モードでは、別ホストのクライアントから 同じサーバへ接続する使い方ができなくなる** （本記録の評価）—— **複数の開発者やコンテナから1つの MCP サーバを 共有していた場合、構成の変更が要る。**</div><div class=sub><b>mitigation:</b> **HTTP モードがどうしても必要なら、明示的に 127.0.0.1 へ バインドする（`--host 127.0.0.1`）**　<b>補足:</b> **ネットワークからの露出は閉じられる**（出典1）〈重要〉—— **ただし、DNS リバインディング（GHSA-h392-jwjc-v348）と 悪性ブラウザ拡張は塞がらない**（出典1。Pluto Security の明記）—— **これが本件でもっとも誤解されやすい点である**（本記録の評価）。　<b>副作用:</b> **「localhost に絞ったから安全」という誤った安心を生む** （本記録の評価）〈重要〉—— **Pluto Security の検証では、ByteDance の修正を含む 最終版のコードでも、私設ネットワーク上のページからの DNS リバインディングでコマンドが実行された。**</div><div class=sub><b>mitigation:</b> **ライブラリを使って開発している側は、`Host` ヘッダを検証し、 `Origin` ヘッダを伴う要求を拒否する**　<b>補足:</b> **Pluto Security が開発者向けに挙げる対処**（出典1）〈重要〉—— **`mcp-http-server` は `Host` を一切見ない。 MCP の公式 SDK は2025年12月に CVE-2025-66414 で 「DNS リバインディング保護が既定で無効」と警告しており、 このサーバが使うバージョンにも保護はあるが、 開発者が有効にした場合に限られる。 このサーバは有効にしていない（出典1）。**　<b>副作用:</b> **正規のクライアントが想定外の `Host` を送る構成 （リバースプロキシ・コンテナのホスト名）では、 検証の追加で接続できなくなることがある** （本記録の評価）。</div><div class=sub><b>mitigation:</b> **一度でもネットワークから到達可能だったサーバがあれば、 その端末を侵害されたものとして扱う**　<b>補足:</b> **Pluto Security と報道の双方が求めている** （出典1・出典3）〈重要〉—— **具体的には、想定外の子プロセスの痕跡を調査し、 そのサーバを動かしていたユーザが読める範囲の認証情報 ——SSH 鍵・クラウドの認証情報・認証トークン——を 差し替える（出典3）。**　<b>副作用:</b> **認証情報の一斉差し替えは、開発作業を一時的に止める** （本記録の評価）—— **一方、差し替えなければ、経路を塞いでも鍵は生き続ける。**</div><div class=sub><b>mitigation:</b> **バージョン番号ではなく、ディスク上に入っている実体を確認する**　<b>補足:</b> **修正でバージョン番号が変わっていないため、 バージョンを比較するスキャナでは脆弱なコードと 修正済みのコードを区別できない**（出典1・出典2）〈重要〉—— **Pluto Security は「インストール済みのコピーをディスク上で 確認せよ」としている。**　<b>副作用:</b> **SBOM・SCA ツールによる自動判定が使えず、 手作業の確認が必要になる**（本記録の評価）〈重要〉—— **大規模な環境では、確認そのものが負担になる。**</div><span class="b rsn">stated</span></td></tr><tr><th>悪用の有無</th><td><b>状況:</b> 確認済み　<b>時点:</b> 2026年12月26日（VulnCheck による KEV 追加の時点）　<b>補足:</b> **VulnCheck は、自社のカナリアネットワークを狙う悪用の試みを 検知したことを受けて、2026年12月26日に本脆弱性を 自社の KEV カタログへ追加した**（出典1・出典3）〈重要〉—— **「悪用の試みが検知された」ことは公表されているが、 実際に侵害された環境・被害の内容は公表されていない** （本記録の明示）。 **CISA の KEV カタログは12月23日のリリース時点で未収載であり、 CVE レコードの CISA-ADP による SSVC 評価も 「Exploitation: none」のままである（出典1・出典2。齟齬1）。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s13"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2025年5月（mcp-http-server の最初のバージョン。127.0.0.1 に待ち受けていた）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**サーバの最初のバージョンは 127.0.0.1 に待ち受けていた** （出典1）〈重要〉—— **既定値は当初は安全だった**（本記録の注記）。</td></tr><tr><td class="sm nowrap tw">2025年6月24日（commit 7bbc77b6 で既定値が &#x27;::&#x27; に変わった）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**コミット 7bbc77b6 で、host を指定しなかったときの既定値が `&#x27;::&#x27;`（全インタフェース）に変わった**（出典1）〈重要〉—— **コミットのタイトルはブラウザの修正・ファイルダウンロード機能・ リファクタリングを述べるもので、既定値の変更には触れていない。 ヘルプテキストは「既定は localhost」のままだった。**</td></tr><tr><td class="sm nowrap tw">2025年7月21日（npm で mcp-http-server 1.2.4 が公開された日）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**npm に `mcp-http-server` 1.2.4 が公開された**（出典1）〈重要〉—— **これが2026年12月28日時点でもなお最新版であり、 全インタフェースに待ち受ける既定値を持つ。**</td></tr><tr><td class="sm nowrap tw">2025年12月15日（npm で @agent-infra/mcp-server-commands・mcp-server-filesystem 1.2.29 が公開された日）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**npm に `@agent-infra/mcp-server-commands` 1.2.29 と `@agent-infra/mcp-server-filesystem` 1.2.29 が公開された** （出典1）〈重要〉—— **いずれも `mcp-http-server` を 1.2.4 に厳密固定しており、 全インタフェースに待ち受ける既定値を引き継ぐ。**</td></tr><tr><td class="sm nowrap tw">2026年6月8日（Pluto Security による非公開報告。コマンド実行の問題）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Pluto Security が、認証なしのコマンド実行の問題を ByteDance へ非公開で報告した**（出典1）〈重要〉—— **返答は無かったとされる。**</td></tr><tr><td class="sm nowrap tw">2026年6月22日（Pluto Security による非公開報告。DNS リバインディングの問題）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Pluto Security が、DNS リバインディングの問題 （後の GHSA-h392-jwjc-v348）を ByteDance へ非公開で報告した** （出典1）〈重要〉—— **このとき「localhost のみに待ち受けるだけでは不十分である」ことも 説明したとされる。**</td></tr><tr><td class="sm nowrap tw">2026年7月1日（PR #1918 のマージ。GitHub 上で既定値が 127.0.0.1 に戻った）</td><td class=nowrap><span class="b kind">対策の実施</span></td><td>**ByteDance が PR #1918 をマージし、 `const HOST = host || &#x27;::&#x27;` を `const HOST = host || &#x27;127.0.0.1&#x27;` に戻した** （出典1・出典2）〈重要〉—— **プルリクエストの説明は空で、セキュリティアドバイザリは 公表されなかった。報告者への返答も無かった（出典1）。** **バージョン番号は 1.2.4 のまま変わっていない。** **CVE レコードはこの日を datePublic（公開日）としている（出典2）。** **なお、コミュニティの貢献者が同様の変更と任意の API キー認証を 提案した PR #1882 は、リポジトリがアーカイブされた時点でも 未解決のままだった（出典1）。**</td></tr><tr><td class="sm nowrap tw">2026年8月27日 14時51分 UTC（CVE-2026-81735 の公開）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**VulnCheck が CVE-2026-81735 を公開した**（出典2）〈重要〉—— **ByteDance が返答しなかったため、Pluto Security は VulnCheck を通じて CVE を取得した（出典1）。** **CVSS 4.0・CVSS 3.1 とも基本値 10.0、CWE-306。**</td></tr><tr><td class="sm nowrap tw">2026年9月25日（VulnCheck が悪用を報告）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**VulnCheck が本脆弱性の悪用を報告した**（出典1）〈重要〉—— **Pluto Security のレポートが時系列として示す日付であり、 本記録は VulnCheck 側の一次資料を確認していない** （齟齬3。本記録の明示）。</td></tr><tr><td class="sm nowrap tw">2026年10月（v0.3.1 のリリース。別コンポーネントのセキュリティ修正）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**リポジトリで v0.3.1 がリリースされ、セキュリティ修正が 含まれていた**（出典1）〈重要〉—— **ただしその修正は Agent TARS サーバという別のコンポーネント向けで、 本件の npm パッケージには触れていない**（出典1）。</td></tr><tr><td class="sm nowrap tw">2026年11月9日（ByteDance がリポジトリをアーカイブ）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**ByteDance が bytedance/UI-TARS-desktop リポジトリを アーカイブ（読み取り専用）にした**（出典1・出典3）〈重要〉—— **以後、ベンダーからの修正は出ない。** **コミュニティの貢献者による PR #1882 は未解決のまま残った。**</td></tr><tr><td class="sm nowrap tw">2026年11月（Pluto Security が BSidesTLV で MCP の DNS リバインディング研究を発表）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**Pluto Security が BSidesTLV で 「One Page to Rule Them All: Hijacking MCP Servers Using DNS Rebinding」として研究を発表した**（出典1）—— **CircleCI の MCP サーバや jupyter-mcp-server でも 同種の問題を見つけているとしている。**</td></tr><tr><td class="sm nowrap tw">2026年11月19日（GitHub 上の非公開報告の状態が triage から draft へ）</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**DNS リバインディングの非公開報告の状態が、GitHub 上で 「triage」から「draft」へ変わった**（出典1）〈重要〉—— **6回の追跡メッセージのいずれにも返答は無かったとされる。**</td></tr><tr><td class="sm nowrap tw">2026年12月23日（CISA KEV カタログのリリース時点で本脆弱性は未収載）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**CISA の KEV カタログは、12月23日のリリース時点で 本脆弱性を収載していなかった**（出典1）〈重要〉—— **CVE レコードの CISA-ADP による SSVC 評価も 「Exploitation: none」のままである（出典2）。**</td></tr><tr><td class="sm nowrap tw">2026年12月26日（VulnCheck が自社の KEV カタログへ追加）</td><td class=nowrap><span class="b kind">注意喚起</span></td><td>**VulnCheck が、自社のカナリアネットワークを狙う悪用の試みを 検知したことを受けて、CVE-2026-81735 を自社の Known Exploited Vulnerabilities カタログへ追加した** （出典1・出典3）〈重要〉—— **これが「実際に攻撃されている」ことの公表された根拠である。**</td></tr><tr><td class="sm nowrap tw">2026年12月28日（Pluto Security がレポートを公表。@latest がなお脆弱であることを確認）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**Pluto Security が「TARS Wars」と題したレポートを公表し、 同日時点で npm から `@latest` をインストールすると なお脆弱なコードが入ることを確認したと述べた** （出典1）〈重要〉—— **第2の問題（GHSA-h392-jwjc-v348）は、 GitHub 上のソースコードでも npm でも未修正であるとしている。**</td></tr><tr><td class="sm nowrap tw">2026年12月29日 19時17分 UTC（報道）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**BleepingComputer が本件を報じ、 stdio モードへの切り替え・削除・隔離を推奨し、 露出していた可能性のあるシステムの調査と、 到達可能だった SSH 鍵・クラウド認証情報・認証トークンの 差し替えを促した**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年12月30日（本記録の作成者による一次資料の取得）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の作成者が Pluto Security のレポート本文と CVE-2026-81735 のレコードを取得し、 output/incidents_work/primary/20261230/ に保存した** （本記録の作業）—— **npm 上のパッケージの現況は本記録では確認していない** （本記録の明示）。</td></tr></tbody></table></div></div>
+<div id="s14"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**VulnCheck は、自社のカナリアネットワークを狙う悪用の試みを 検知したことを受けて、2026年12月26日に CVE-2026-81735 を 自社の Known Exploited Vulnerabilities カタログへ追加した** （出典1・出典3）〈重要〉—— **一方、CISA の KEV カタログは12月23日のリリース時点で 本脆弱性を収載しておらず（出典1）、 CVE レコードの CISA-ADP による SSVC 評価も 「Exploitation: none（悪用なし）」のままである（出典2）。**</div></li><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**Pluto Security は、レポート公表時点で 「リポジトリは 39.6K の star と 4.1K の fork を持っていた」と 述べている**（出典1）〈重要〉—— **一方、報道は「GitHub で40,000 の star と4,000超の fork を持つ 人気のツール」としている**（出典3）。</div></li><li><span class="b dk">裏取りできていない</span><div class=sm>**本記録の作成者が本文を取得して確認したのは、 Pluto Security のレポート（出典1）と CVE-2026-81735 のレコード（出典2）である** （本記録の作業）〈重要〉—— **VulnCheck の KEV エントリ、VulnCheck のアドバイザリ （CVE レコードが third-party-advisory として参照している URL）、 GHSA-h392-jwjc-v348 の GitHub Security Advisory の原本、 PR #1918・PR #1882・コミット 7bbc77b6 の内容、 npm 上のパッケージの現況については、 いずれも自ら確認していない。** **これらに関する記述は、Pluto Security のレポートおよび CVE レコードの記述に依拠している。**</div></li><li><span class="b dk">一次資料が沈黙している</span><div class=sm>**ByteDance は、本件について一切の説明を公表していない** （出典1）〈重要〉—— **Pluto Security によれば、2026年6月8日・6月22日の非公開報告に 一度も返答せず、2026年7月1日の PR #1918 の説明は空で、 セキュリティアドバイザリも公表していない。 DNS リバインディングの報告については、 6回の追跡メッセージのいずれにも返答が無かったとされる。** **報道も「Pluto は2026年6月8日と6月22日に この中国のソフトウェアベンダーへ脆弱性を報告したが、 ByteDance は一度も応答しなかったと述べている」と伝えている** （出典3）。</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s15"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>認証なしの MCP サーバと、未修正の DNS リバインディングを連鎖させる2つの経路</div><div class=svgwrap><svg viewBox="0 0 1814 252" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,126.0 C193.0,126.0 193.0,48.0 220,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C193.0,126.0 193.0,126.0 220,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,126.0 C397.0,126.0 397.0,165.0 628,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,48.0 C397.0,48.0 397.0,165.0 424,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,126.0 C499.0,126.0 499.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,165.0 C601.0,165.0 601.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,87.0 C601.0,87.0 601.0,165.0 628,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C703.0,87.0 703.0,165.0 628,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,165.0 C703.0,165.0 703.0,87.0 628,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,165.0 C805.0,165.0 805.0,87.0 832,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,87.0 C805.0,87.0 805.0,87.0 832,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,165.0 C805.0,165.0 805.0,165.0 832,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,87.0 C1009.0,87.0 1009.0,126.0 1036,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,204.0 C805.0,204.0 805.0,48.0 1240,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,48.0 C1417.0,48.0 1417.0,87.0 1444,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1594,87.0 C1519.0,87.0 1519.0,165.0 1444,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1594,165.0 C1009.0,165.0 1009.0,87.0 424,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,48.0 C1519.0,48.0 1519.0,126.0 1648,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,204.0 C805.0,204.0 805.0,126.0 1240,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,126.0 C703.0,126.0 703.0,126.0 16,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M1390,126.0 C1315.0,126.0 1315.0,204.0 1240,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">身元不明の攻撃者（帰属は</text><text x="91.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">非公表。VulnChec</text><text x="91.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">k のカナリアへの試行…</text><rect x="220" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者が配信するウェブペ</text><text x="295.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ージ（DNS を 127</text><text x="295.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.0.0.1 に向け直…</text><rect x="220" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">悪性ブラウザ拡張（127</text><text x="295.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.0.0.1 へのアクセ</text><text x="295.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ス権限で足りる）</text><rect x="424" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CVE-2026-817</text><text x="499.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">35 / CWE-306</text><text x="499.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（CVSS 10.0・…</text><rect x="424" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GHSA-h392-jw</text><text x="499.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">jc-v348（CVSS</text><text x="499.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> 9.6・Host 未…</text><rect x="628" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">開発者のノート PC（1</text><text x="703.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">27.0.0.1 のみに</text><text x="703.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">待ち受け・修正済みでも…</text><rect x="628" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">社内サーバ（HTTP モ</text><text x="703.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ードで全インタフェースに</text><text x="703.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">待ち受け）</text><rect x="832" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">run_command </text><text x="907.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ツール（入力をそのままシ</text><text x="907.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ェルへ渡す）</text><rect x="832" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ファイルシステムツール（</text><text x="907.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">認証なしで許可フォルダ内</text><text x="907.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">を読み書き）</text><rect x="1036" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="1111.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">そのユーザが読める認証情</text><text x="1111.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">報: SSH 鍵／クラウ</text><text x="1111.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ド認証情報／認証トークン</text><rect x="220" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="295.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">Pluto Securi</text><text x="295.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ty（2026/6/8・</text><text x="295.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">6/22 に非公開で報…</text><rect x="1240" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#80cbc4" stroke-width="1.4"/><text x="1315.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ByteDance（PR</text><text x="1315.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> #1918 を 7/1</text><text x="1315.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> マージ・説明は空・ア…</text><rect x="1444" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1519.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">GitHub のソースコ</text><text x="1519.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ード（2026/7/1 </text><text x="1519.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">に既定値を 127.0…</text><rect x="1444" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1519.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">npm の配布物（mcp</text><text x="1519.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">-http-server</text><text x="1519.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> 1.2.4・comm…</text><rect x="1648" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="1723.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">リポジトリのアーカイブ（</text><text x="1723.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2026/11/9・読み</text><text x="1723.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">取り専用・PR #18…</text><rect x="1240" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="1315.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">VulnCheck（CV</text><text x="1315.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">E を 8/27 公開・</text><text x="1315.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">12/26 に自社 K…</text><rect x="1240" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#b0bec5" stroke-width="1.4"/><text x="1315.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">CISA KEV（12/</text><text x="1315.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">23 リリース時点で未収</text><text x="1315.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">載・SSVC は Ex…</text></svg></div><div class=fn>**実線で示した事実は Pluto Security の検証レポート（出典1）と CVE-2026-81735 のレコード（出典2）に基づく**〈重要〉—— **Pluto Security は隔離した実験環境（攻撃者・ノート PC・サーバを 別ネットワークに配置）で両経路を実証しており、 動作する実証コードは公開していない。** **実際に侵害された環境の数・具体的な被害は公表されていない** （本記録の明示）。 **図の下段に、修正が npm へ届いていない経路を示した。**</div></div></div>
+<div class="blk " id="s16"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">偵察</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**MCP サーバのポートへの外部からの接続は、 本来あるべきでない通信である**（本記録の評価）〈重要〉—— **しかし、開発者が個人の判断で立てたサーバは 資産台帳にも監視対象にも載っていないことが多い** （本記録の評価）—— **実際に検知したのは、監視を目的に置かれた VulnCheck のカナリアであって、利用者側ではない。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>**開発端末・開発用サーバについて、 外部から到達可能な待ち受けポートを定期的に棚卸しする （資産台帳ではなく、実際のスキャンで確認する）**</div><div class=ctl><span class="b eff">侵入を防げた</span>**開発セグメントへの外部からの着信を既定で拒否し、 必要なものだけを明示的に開ける**</div></td></tr><tr><td class=nowrap><span class="b stage">初期侵入</span></td><td><span class="b do">公表されていない</span><div class=sm>**サーバ側でコマンド実行がどうログに残るかは、 レポートにも CVE レコードにも記述が無い** （本記録の確認）〈重要〉—— **ステートレスでハンドシェイクも不要な構成では、 「誰が」を示す情報がそもそも無い**（本記録の読み）—— **侵害の有無を後から確認できるかに直結する。**</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**これらの MCP サーバを stdio モードで動かす （`--port` も `--host` も付けない）、または削除する**</div><div class=ctl><span class="b eff">影響を限定できた</span>**HTTP モードが必要なら、明示的に 127.0.0.1 へバインドする （ネットワークからの直接の到達は塞がるが、 DNS リバインディングと悪性拡張は塞がらない）**</div></td></tr><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**アプリケーション層のログが期待できない以上、 検知はプロセスの側で成立させるしかない** （本記録の評価）〈重要〉—— **Node.js のプロセスからシェルや ネットワークツールが起動されることは、 平常時にはまず起きない**（本記録の評価）—— **ただし、開発端末に EDR が入っていない組織では この機会も無い。**</div></td><td><div class=ctl><span class="b eff">検知できた</span>**開発端末・開発用サーバでも、 Node.js プロセスからの子プロセス起動を記録し、 シェル・ネットワークツール・パッケージマネージャの起動で 警報を出す**</div><div class=ctl><span class="b eff">影響を限定できた</span>**MCP サーバを、ホストのユーザ権限ではなく 最小権限の専用ユーザまたはコンテナで動かす**</div></td></tr><tr><td class=nowrap><span class="b stage">横展開</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**②の経路は、「localhost に絞ったから安全」という前提を 破っている点で重い**（本記録の評価）〈重要〉—— **検知の機会は、社内ネットワーク上のホストから 他のホストの非標準ポートへ向かう通信にある** （本記録の評価）—— **ただし開発セグメントでは、そうした通信が 平常時にも多く、しきい値を立てにくい。**</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**私設ネットワーク上のページからのローカルアクセスを 前提に、ブラウザの保護（Chrome の Local Network Access 等）に 依存しない設計にする**</div><div class=ctl><span class="b eff">侵入を防げた</span>**開発端末から社内サーバの非標準ポートへの通信を 既定で拒否し、必要なものだけを開ける**</div></td></tr><tr><td class=nowrap><span class="b stage">認証情報アクセス</span></td><td><span class="b do">公表されていない</span><div class=sm>**認証情報ファイルの読み出しに対する監視の有無は、 個々の環境による**（本記録の評価）〈重要〉—— **開発端末では、`~/.ssh`・`~/.aws`・ 環境変数へのアクセスが平常時にも頻繁であり、 区別が難しい**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">影響を限定できた</span>**開発端末の長期認証情報を、短期の資格情報 （SSO 経由の一時クレデンシャル・ハードウェアキー）へ 置き換える**</div><div class=ctl><span class="b eff">影響を限定できた</span>**一度でもネットワークから到達可能だったサーバがあれば、 そのユーザが読める認証情報を予防的に差し替える**</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s17"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**Pluto Security は、非公開報告から203日後の 2026年12月28日に公表した**（出典1・本記録の算出）〈重要〉—— **第1の問題の CVE が公開されたのは2026年8月27日で、 レポートの公表はその4か月後である。**</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**本記録は、この判断を機能したものと評価する** （本記録の評価）〈重要〉—— **理由は3つある。第一に、ベンダーがアーカイブした以上、 待っても修正は出ない。 第二に、第1の問題はすでに悪用されており、 利用者が対処できる状態にすることのほうが優先する。 第三に、実証コードを公開しないことで、 悪用の裾野を広げずに警告だけを届けている。** **留保として、公表が年末（12月28日）であったため、 対処に動ける要員が薄い時期と重なった点は挙げられる** （本記録の留保）—— **ただしこれは VulnCheck の KEV 追加（12月26日）に 続くものであり、時期を選べる状況ではなかったと読める。**</td></tr><tr><td>**Pluto Security と報道は、一度でもネットワークから 到達可能だったサーバがあれば、その端末を侵害されたものとして扱い、 想定外の子プロセスの痕跡を調査し、 そのユーザが読める認証情報——SSH 鍵・クラウドの認証情報・ 認証トークン——を差し替えるよう求めている** （出典1・出典3）〈重要〉。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**侵害の確認を待たずに差し替えるという助言は、 本件の構成では妥当である**（本記録の評価）〈重要〉—— **ステートレスでハンドシェイクも不要なサーバでは、 「侵害されていないこと」を示す材料が手元に残らない。** **ただし、どの範囲まで差し替えるべきかの線引き （そのユーザが読めるもの全部か、業務上重要なものだけか）は 示されておらず、現場の判断に委ねられている** （本記録の留保）。</td></tr><tr><td>**ByteDance は、GitHub 上のソースコードだけを修正し、 プルリクエストの説明を空のままにし、 セキュリティアドバイザリを公表せず、 バージョン番号も変えず、npm へ修正を公開しなかった** （出典1・出典2）〈重要〉—— **その後、リポジトリをアーカイブした。**</td><td class=nowrap><span class="b assess">不十分</span></td><td class=sm>**本記録は、これを不十分と評価する**（本記録の評価）〈重要〉—— **理由は、修正を出さなかったことそのものよりも、 「修正したが配布しなかった」ことにある。 GitHub 上の修正が同じバージョン番号 1.2.4 を保っているため、 バージョンを比較するスキャナは脆弱なコードと 修正済みのコードを区別できない（出典1・出典2）。 さらに、コマンドサーバとファイルシステムサーバは `mcp-http-server` を 1.2.4 に厳密固定しているため、 仮に 1.2.5 が公開されても、それぞれ新しいリリースが必要になる。** **加えて、2026年10月の v0.3.1 に「セキュリティ修正」が 含まれていたことが、対処済みという誤解を招きやすい—— その修正は別コンポーネント向けである（出典1）。** **コミュニティの貢献者が同様の変更と任意の API キー認証を 提案した PR #1882 が未解決のまま残ったことも、 外部からの修正の道が閉じられたことを意味する。**</td></tr></tbody></table></div></div>
+<div id="s18"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>社内で立てられている MCP サーバを、資産として把握する</div><div class=lw>**UI-TARS-desktop は GitHub で約4万の star を集めた人気プロジェクトで、 導入するのは開発者個人である**（出典1・出典3）〈重要〉—— **影響を受けるのは開発者の端末と社内サーバであり、 情報システム部門の資産台帳には載らない**（本記録の評価）—— **実際に悪用を検知したのは、監視を目的に置かれた VulnCheck のカナリアであって、利用者側ではない。**</div><div class=la><b>取るべき行動</b> **開発セグメント・開発端末に対して、 待ち受けポートの実スキャンを定期的に行い、 結果を資産台帳と突き合わせる（台帳の自己申告に頼らない）。 AI エージェント基盤・MCP サーバ・ローカル LLM の 導入について、個人の判断で立てられる範囲と 申請を要する範囲を線引きした規程を作る。 少なくとも「シェル実行・ファイル操作・ブラウザ操作を ネットワークへ公開するもの」は申請対象にする。**</div></li><li><div class=lp>「GitHub で直っている」と「配布物が直っている」を区別する</div><div class=lw>**ByteDance は2026年7月1日に GitHub 上のソースコードを修正したが、 npm へは公開せず、2026年11月9日にリポジトリをアーカイブした** （出典1）〈重要〉—— **2026年12月28日時点で `@latest` をインストールすると なお脆弱なコードが入る。** **さらに、修正でバージョン番号が変わっていないため、 バージョンを比較するスキャナは両者を区別できない** （出典1・出典2）。</div><div class=la><b>取るべき行動</b> **脆弱性管理の手順に、「修正コミットの存在」と 「修正版の配布」を別の確認項目として置く。 CVE やアドバイザリが『修正済み』と述べていても、 自組織が取得している配布経路（npm・PyPI・コンテナイメージ・ ディストリビューションのパッケージ）に 修正が届いているかを個別に確認する。 届いていない場合の暫定対処（設定変更・隔離・削除）を 判断する責任者をあらかじめ決めておく。**</div></li><li><div class=lp>アーカイブされたリポジトリへの依存を、期限付きのリスクとして管理する</div><div class=lw>**リポジトリは2026年11月9日にアーカイブされ、 ベンダーからの修正は今後出ない**（出典1・出典3）〈重要〉—— **第2の問題（GHSA-h392-jwjc-v348）は、 GitHub 上でも npm でも未修正のままである。** **コミュニティの貢献者が同様の修正と任意の API キー認証を 提案した PR #1882 も、未解決のまま残った**（出典1）—— **外部からの修正の道も閉じられた。**</div><div class=la><b>取るべき行動</b> **自組織の依存関係のうち、アーカイブ済み・ 最終コミットから12か月以上経過しているリポジトリを 洗い出し、一覧にする。 それぞれについて、①代替の有無、②自社で保守する場合の工数、 ③当面の隔離策、を評価し、期限を切って判断する。 新規に依存を追加する際の審査項目に 「最終リリースからの経過・保守の継続性」を加える。**</div></li><li><div class=lp>「社内ネットワークだから安全」を設計の前提から外す</div><div class=lw>**Pluto Security の検証では、ブラウザの保護 （Chrome の Local Network Access・Firefox の同等機能）は 公開インターネット上のページからしか守らず、 同じ私設ネットワーク上のページからの攻撃は 検証したすべてのブラウザで成立した**（出典1）〈重要〉—— **127.0.0.1 のみに待ち受け、ByteDance の修正が入った ノート PC へも、侵害された社内サーバのページ経由で コマンドが実行された（Chrome 159・Firefox 162 の既定設定で）。** **悪性ブラウザ拡張なら DNS リバインディングすら不要である。**</div><div class=la><b>取るべき行動</b> **「社内 LAN からのアクセスだから認証は不要」という 設計判断が残っていないかを洗い出す （管理画面・内部 API・開発支援ツール・監視ダッシュボード）。 該当するものには、ネットワーク位置に依存しない認証を加える。 ブラウザから到達されうるローカルの待ち受けについては、 `Host` ヘッダの検証を要件にする。 ブラウザ拡張の導入ポリシーを定め、 「すべてのウェブサイト」権限を要求する拡張の 許可プロセスを設ける。**</div></li></ul></div></div>
+<div id="s19"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>UI-TARS の MCP サーバを stdio モードへ切り替えるか、削除する</div><div class=lw>**HTTP モードで起動すると全インタフェースに待ち受け、 認証を要求しない（CVE-2026-81735・CVSS 10.0）** （出典1・出典2）〈重要〉—— **VulnCheck は2026年12月26日に悪用の試みを検知して 自社 KEV へ追加しており、現に攻撃されている**（出典1・出典3）—— **npm には修正が出ておらず、リポジトリはアーカイブ済みである。**</div><div class=la><b>取るべき行動</b> **`@agent-infra/mcp-server-commands`・ `@agent-infra/mcp-server-filesystem`・ブラウザサーバを `--port` も `--host` も付けずに stdio モードで起動するよう 構成を変える。使っていないものは削除する。 HTTP モードが必要な場合は明示的に `--host 127.0.0.1` を付け、 それでも DNS リバインディングと悪性拡張は塞がらないことを 前提に、ネットワーク面での隔離を併用する。 `mcp-http-server` に依存する他のパッケージ（npm 上で26件）も 同じ既定値を引き継いでいないか確認する。**</div></li><li><div class=lp>バージョン番号ではなく、ディスク上の実体を確認する</div><div class=lw>**ByteDance は修正でバージョン番号を変えなかった。 GitHub 上の修正済みソースも 1.2.4 を名乗っており、 npm 上の脆弱なパッケージと同じ番号である** （出典1・出典2）〈重要〉—— **CVE レコードは「境界はリリースではなくコミットである」と 明記している（出典2）。** **コマンドサーバとファイルシステムサーバは `mcp-http-server` を 1.2.4 に厳密固定している。**</div><div class=la><b>取るべき行動</b> **`node_modules` 以下の `mcp-http-server/dist` または `src/startServer.ts` を実際に開き、 待ち受けの既定値が `&#x27;::&#x27;` か `127.0.0.1` かを確認する。 SBOM・SCA ツールの結果だけで『対処済み』と判定しない。 同様に、バージョン番号を変えずに修正されたケースに備えて、 重要な依存については取得元のコミットハッシュまで 記録する仕組みを検討する。**</div></li><li><div class=lp>ローカルに待ち受ける HTTP サーバでは、Host ヘッダを検証する</div><div class=lw>**`mcp-http-server` は `Host` を一切見ないため、 DNS リバインディングで localhost のみに待ち受けるサーバへも 要求が届く（GHSA-h392-jwjc-v348・CVSS 9.6・未修正）** （出典1）〈重要〉—— **MCP の公式 SDK は2025年12月の CVE-2025-66414 で 「DNS リバインディング保護が既定で無効」と警告しているが、 このサーバは有効にしていない。 SDK を 1.32.3（2026年12月27日時点の最新）へ上げても、 開発者が有効にしなければ塞がらない（出典1）。**</div><div class=la><b>取るべき行動</b> **自社で MCP サーバやローカルの開発用 HTTP サーバを 書いている場合、`Host` ヘッダを許可リストで検証し、 `Origin` ヘッダを伴う要求を拒否する。 MCP の公式 SDK を使っている場合は、 DNS リバインディング保護を明示的に有効にする （`StreamableHTTPServerTransport` を自分で組み立てている場合、 既定では有効にならない）。 既存のローカルサーバについて、 見知らぬ `Host` を付けた要求が通らないことを実際に試験する。**</div></li><li><div class=lp>開発端末でも、Node.js プロセスからの子プロセス起動を監視する</div><div class=lw>**コマンドはサーバを起動したユーザの権限で実行され、 `run_command` は入力をそのままシェルへ渡す （`promisify(child_process.exec)`）**（出典1・出典2）〈重要〉—— **サーバは既定でステートレスモードで動き、 MCP の通常のハンドシェイクも不要なため、 アプリケーション層に「誰が」を示す記録が期待できない** （本記録の読み）—— **検知はプロセスの側でしか成立しない。**</div><div class=la><b>取るべき行動</b> **開発端末・開発用サーバにも、 Node.js プロセスからの子プロセス起動を記録する仕組みを入れる。 シェル・ネットワークツール・パッケージマネージャの起動で 警報を出す。 コンテナで動かす場合は、イメージに含まれないバイナリの 実行を検知対象にする。 MCP サーバは最小権限の専用ユーザまたはコンテナで動かし、 開発者自身の権限で常用しない。**</div></li><li><div class=lp>一度でも露出していたなら、認証情報を予防的に差し替える</div><div class=lw>**Pluto Security と報道は、一度でもネットワークから 到達可能だったサーバがあれば、その端末を侵害されたものとして 扱うよう求めている**（出典1・出典3）〈重要〉—— **差し替えの対象として、そのユーザが読める SSH 鍵・クラウドの認証情報・認証トークンが挙げられている （出典3）。** **サーバ側のログに「誰が」を示す情報が無い以上、 「侵害されていない」ことを示す材料は手元に残らない** （本記録の読み）。</div><div class=la><b>取るべき行動</b> **HTTP モードで MCP サーバを起動していた端末・サーバを 特定し、そのユーザが読める範囲の認証情報を差し替える—— `~/.ssh` の鍵、クラウドの長期アクセスキー、 各種サービスの API トークン、`.env` に置かれた秘密。 あわせて、想定外の子プロセス・永続化の痕跡 （cron・systemd ユニット・シェルの初期化ファイル）を調査する。 今後に備えて、開発端末の長期認証情報を 短期の資格情報（SSO 経由の一時クレデンシャル・ ハードウェアキー）へ置き換える。**</div></li></ul></div></div>
+<div class="blk " id="s20"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **UI-TARS-desktop の MCP サーバ （`mcp-http-server`・`@agent-infra/mcp-server-commands`・ `@agent-infra/mcp-server-filesystem`・ブラウザサーバ）を 直接または間接に依存に含んでいる**</td><td class=sm>**npm 上の最新版は2026年12月28日時点でなお脆弱であり、 リポジトリはアーカイブ済みでベンダーからの修正は出ない** （出典1）〈重要〉—— **`mcp-http-server` に依存するパッケージは npm 上に26件ある （出典1）——間接依存でも影響を受ける。**</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **開発者が個人の判断で立てたサーバ・ツールが、 資産台帳にも監視対象にも載っていない**</td><td class=sm>**影響を受けるのは開発者の端末と社内サーバであり、 導入するのは開発者個人である**（出典1・本記録の評価）〈重要〉—— **実際に悪用を検知したのは、監視を目的に置かれた VulnCheck のカナリアであって、利用者側ではない。**</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **「社内 LAN からのアクセスだから認証は不要」という設計判断を 持つ内部サービス（管理画面・内部 API・開発支援ツール）がある**</td><td class=sm>**Pluto Security の検証では、ブラウザの保護は 公開インターネット上のページからしか守らず、 同じ私設ネットワーク上のページからの攻撃は 検証したすべてのブラウザで成立した**（出典1）〈重要〉—— **127.0.0.1 のみに待ち受け、修正も入っていたノート PC へも コマンドが実行された**（本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **脆弱性管理が、CVE やアドバイザリの「修正済み」表記と バージョン番号の比較だけに依拠している**</td><td class=sm>**本件は修正でバージョン番号が変わっておらず、 GitHub 上の修正済みソースも npm 上の脆弱なパッケージも 同じ 1.2.4 を名乗る**（出典1・出典2）〈重要〉—— **CVE レコードは「境界はリリースではなくコミットである」と 明記している**（出典2）—— **バージョン比較型のスキャナでは判定できない。**</td></tr><tr><td class=nowrap><span class="b axis">委託・第三者部品</span></td><td><span class=chk>□</span> **依存関係のうち、アーカイブ済みまたは最終リリースから 長期間経過しているリポジトリを把握していない**</td><td class=sm>**リポジトリは2026年11月9日にアーカイブされ、 第2の問題は未修正のまま残った**（出典1）〈重要〉—— **コミュニティの貢献者による修正提案（PR #1882）も 未解決のまま閉じられており、外部からの修正の道も無い** （本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **開発端末に、長期の認証情報（SSH 鍵・クラウドの長期アクセスキー・ API トークン）が平文または復号可能な形で置かれている**</td><td class=sm>**コマンドはサーバを起動したユーザの権限で実行されるため、 そのユーザが読める認証情報はすべて到達可能になる** （出典1・出典2）〈重要〉—— **報道は SSH 鍵・クラウド認証情報・認証トークンの 差し替えを促している**（出典3）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s21"><h3>出典</h3><div class=rg><div class=rgt>ベンダー分析</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年8月27日 14時51分 UTC（公開日として示されているのは2026年7月1日。最終更新は2026年9月24日） VulnCheck（CNA）／MITRE CVE Services</span> <a href="https://cveawg.mitre.org/api/cve/CVE-2026-81735" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-81735 — UI-TARS-desktop @agent-infra MCP Servers Bind Every Interface Without Authentication, Exposing Arbitrary Command Execution</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**脆弱性の一次資料**〈重要〉—— **本記録の作成者が2026年12月30日にレコードを取得し、 output/incidents_work/primary/20261230/INC-2026-1990__02.txt に そのまま保存している（原文英語・JSON）。** **含まれる事実: CWE-306（重要な機能に対する認証の欠如）、 CVSS 4.0（AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H） および CVSS 3.1（AV:N/AC:L/PR:N/UI:N/S:C）とも基本値 10.0、 `startServer.ts` の既定値が `&#x27;::&#x27;` だったこと、 認証ミドルウェアが任意であること、 コマンドサーバとファイルシステムサーバがミドルウェアを 渡していないこと、 `run_command` が `promisify(child_process.exec)` へ そのまま渡すこと、 影響範囲がコミット c2ad42e3eb9b27830db41a3e6f51ca7179d9b168 より前 であること、 「パッケージのバージョンはその変更をまたいで 1.2.4 のままであり、 境界はリリースではなくコミットである」という明記、 credits の finder に Avishai Gonen（Pluto Security）、 参照先として PR #1918・パッチコミット・リポジトリ・ 脆弱なソース行・VulnCheck のアドバイザリ。** **CISA-ADP による SSVC 評価（2026年8月31日付）は Exploitation: none、Automatable: yes、 Technical Impact: total（齟齬1）。**）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月28日 Pluto Security（著者: Yotam Perkal、Avishai Gonen）</span> <a href="https://pluto.security/blog/cvss-10-in-bytedance/" target="_blank" rel="noreferrer noopener nofollow">TARS Wars: Exploited CVSS 10 Vulnerability in ByteDance&#x27;s AI Agent Exposes Hundreds of Thousands</a> <span class="b kind">調査レポート</span><span class=sm>（**報告者による一次資料であり、本記録が依拠する主たる資料**〈重要〉—— **本記録の作成者が2026年12月30日に本文を取得し、 output/incidents_work/primary/20261230/INC-2026-1990__01.txt に そのまま保存している（原文英語）。** **含まれる事実: 修正前後の `startServer.ts` のコード、 認証ミドルウェアが任意扱いであること、 `run_command` の実装、隔離環境での1リクエストによる実証と その応答（`uid=0(root)`）、 既定値が変わったコミット（2025年6月24日・7bbc77b6）、 PR #1918（2026年7月1日マージ・説明は空）、 未解決のまま残った PR #1882、 npm 上の3パッケージのバージョンと公開日と既定値、 依存の厳密固定、2026年12月28日時点で `@latest` が なお脆弱であること、2026年11月9日のアーカイブ、 v0.3.1 のセキュリティ修正が別コンポーネント向けであること、 ダウンロード数（30日で27,351回／CVE公開後に11,481回・12,721回）、 star・fork 数（39.6K・4.1K）、 DNS リバインディングの仕組みと GHSA-h392-jwjc-v348、 MCP 公式 SDK の CVE-2025-66414 との関係、 ブラウザ別の検証結果（Chrome 159・Firefox 162/153 ESR/152・ WebKitGTK 2.52）、悪性 Chrome 拡張による実証、 2通りの連鎖の実証、非公開報告の日付と無回答の経緯、 VulnCheck KEV への追加（12月26日）と CISA KEV の未収載（12月23日）、 対処の推奨（stdio モード・明示的な 127.0.0.1・ `Host` の検証・侵害前提の調査と認証情報の差し替え・ ディスク上の実体の確認）。** **動作する実証コードは公開していないと明記している。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月29日 19時17分 UTC BleepingComputer</span> <a href="https://www.bleepingcomputer.com/news/security/hackers-exploit-critical-rce-flaw-in-bytedance-ai-agent/" target="_blank" rel="noreferrer noopener nofollow">Hackers exploit critical RCE flaw in ByteDance AI agent</a> <span class="b kind">記事</span><span class=sm>（**本記録が収集の起点とした報道**〈重要〉—— **VulnCheck が2026年12月26日に自社のカナリアネットワークを狙う 悪用の試みを検知して KEV へ追加したこと、 ByteDance が2026年7月1日に修正したが npm には出ていないこと、 2026年11月9日にアーカイブしたこと、 star 4万・fork 4,000超、 ドキュメントが localhost 既定と述べているのに 全インタフェースに待ち受けること、 ファイルシステムサーバが設定ディレクトリ内の読み書きを 許すこと、 第2の問題（GHSA-h392-jwjc-v348。DNS リバインディング）が 2026年12月28日時点で GitHub でも npm でも未対処であること、 Chrome と Firefox の最新版が公開サイトからの攻撃を ブロックできること、 同一私設ネットワーク上のサイトや十分な権限を持つ 悪性ブラウザ拡張からの経路が残ること、 Pluto が両方の不具合を使って侵害サーバから開発者のノート PC へ 横展開する連鎖を実証したこと、 2026年6月8日・6月22日に報告したが ByteDance が応答しなかったこと、 stdio モードへの切り替え・削除・隔離の推奨、 露出していた可能性のあるシステムの調査と 到達可能だった SSH 鍵・クラウド認証情報・認証トークンの 差し替えの推奨を伝えている。** **本記録の作成者が2026年12月30日に本文を確認している。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s22"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月30日</span> <span class="b rev">新規作成</span> **2026年12月30日取得の BleepingComputer の記事（出典3）を起点に、 報告者である Pluto Security のレポート本文（出典1）と CVE-2026-81735 のレコード（出典2）を取得して作成した**〈重要〉—— **一次資料の本文は output/incidents_work/primary/20261230/INC-2026-1990__01.txt （Pluto Security のレポート）および同 __02.txt（CVE レコード）に そのまま保存した。** **VulnCheck の KEV エントリ・アドバイザリ、 GHSA-h392-jwjc-v348 の GitHub Security Advisory の原本、 PR #1918／#1882／コミット 7bbc77b6 の内容、 npm 上のパッケージの現況は自ら確認しておらず、 依拠の範囲を齟齬3 に明示した。** **VulnCheck KEV（12月26日に収載）と CISA KEV（12月23日時点で未収載）・ CISA-ADP の SSVC（Exploitation: none）の食い違いは 矛盾として扱わず、齟齬1 に記録したうえで、 悪用の根拠を VulnCheck の検知に置いた （detail.misuse.status: confirmed・as_of 2026年12月26日）。** **star 数の食い違い（39.6K と 40,000）は齟齬2 に記録し、 いずれも影響範囲の推定には使えないことを明示した。** **「修正したが配布しなかった」「バージョン番号が変わらなかった」 ことが本件の核心であるため、figures に GitHub 修正から npm 未公開までの日数と 誤った既定値が入っていた期間を置き、 本文でも独立した節を立てた。**</li></ul></div></div>
+<div class="blk " id="s23"><h3>タグ</h3><span class="b tag">ByteDance</span><span class="b tag">UI-TARS</span><span class="b tag">UI-TARS-desktop</span><span class="b tag">MCP サーバ</span><span class="b tag">Model Context Protocol</span><span class="b tag">CVE-2026-81735</span><span class="b tag">GHSA-h392-jwjc-v348</span><span class="b tag">CWE-306</span><span class="b tag">CVSS 10.0</span><span class="b tag">認証の欠如</span><span class="b tag">DNS リバインディング</span><span class="b tag">Host ヘッダ検証</span><span class="b tag">npm 未修正</span><span class="b tag">アーカイブ済みリポジトリ</span><span class="b tag">VulnCheck KEV</span><span class="b tag">Pluto Security</span><span class="b tag">AI エージェント</span><span class="b tag">開発端末</span><span class="b tag">ローカルネットワークアクセス</span><span class="b tag">悪性ブラウザ拡張</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-30 14:26 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>

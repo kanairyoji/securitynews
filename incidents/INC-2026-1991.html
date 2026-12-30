@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>glibc に26年潜んだ権限昇格の欠陥 — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1991</span>glibc に26年潜んだ権限昇格の欠陥</h1>
+<header class="site-header">
+  <p class="subtitle">**glibc の環境変数 `OUTPUT_CHARSET` が setuid プログラムに素通りしていたため、 ローカルの一般利用者がパスワード入力前に root 権限を取得できた** （CVE-2026-136270 / GLIBC-SA-2026-0033・CVSS v3.1 7.8）〈重要〉—— **原因は1999年8月に `OUTPUT_CHARSET` が導入されたとき、 1998年に `LANGUAGE` へ入れたのと同じ setuid 時の検査を付けなかったこと、 および2000年9月に作られた「setuid 前に削除する環境変数の一覧」にも 入れ忘れたことである。** **2000年9月に追加された UTF-7 変換器がメッセージ終端のヌル文字を `+AA` という印字可能な3文字に変換してしまうため、 `printf` が翻訳文の末尾を越えて読み進む**〈重要〉—— **さらに2020年の2つの修正（iconv の文字集合名パーサの書き換えと、 gettext がそのパーサを `OUTPUT_CHARSET` に使うようにした変更）によって、 攻撃者が与えた文字集合名が解放済みヒープ経由で翻訳文の直後に居座るようになり、 26年間潜在していた欠陥が「glibc 自身の書式文字列脆弱性」として 悪用可能になった**（出典1）。 **発見は2026年11月、Wakefield の AI エージェントが Debian 12 上で `su` の不正オプション時のエラー表示を `LANGUAGE=de`・`OUTPUT_CHARSET=UTF-7` で 試していたときである。調査開始から約2時間で root シェルを得た** （出典1）〈重要〉—— **修正は2026年12月8日に glibc と各ディストリビューションが協調して公開されたが、 Wakefield は「大半のシステムは依然として脆弱なままだ」としている**（出典1）。</p>
+  <div><span class="b type">脆弱性</span><span class="b type2">脅威・攻撃キャンペーン</span><span class="b st">続報が続いている</span><span class="b jr">有名事象として記録（日本と直接の関係は薄い）</span><span class="b cause">設計・実装上の不備</span><span class="b cause">権限管理の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月8日（glibc 勧告の公開）</span>
+  <span>最終更新: 2026年12月29日（Wakefield の研究ページの更新日）／本記録の確認は12月30日</span>
+</div>
+
+<div class="lead"><p><strong>GNU C ライブラリ（glibc）の開発チームは2026年12月8日、 環境変数 <code>OUTPUT_CHARSET</code> が AT_SECURE（setuid/setgid）プログラムに対して 無害化されずに渡されていた脆弱性 CVE-2026-136270（GLIBC-SA-2026-0033・CVSS v3.1 7.8 High）を公表しました</strong> （出典2）。<strong>影響は glibc 2.2 から 2.44 までで、2.45 で修正されています。</strong> <strong>報告者は「ozgun kultekin, wakefield (wakefield.co)」と記載されています</strong> （出典2）。<strong>発見の経緯を公開したのは、報告者である Wakefield の研究ページです</strong>（出典1）。 <strong>同社のエージェントが2026年11月、Debian 12 上で <code>su</code> に不正なオプションを渡し、 <code>LANGUAGE=de</code>・<code>OUTPUT_CHARSET=UTF-7</code> を設定してエラー表示を調べていたところ、 本来エラーメッセージに現れるはずのない印（<code>OUTPUT_CHARSET</code> に埋めた目印）が 出力に混ざっていることに気づきました</strong>〈重要〉—— <strong>追跡の結果、glibc の中で攻撃者の制御下にある文字列が <code>fprintf</code> の第2引数（書式文字列）として使われていることが判明しました。</strong> <strong>「調査開始から約2時間後には、<code>su</code> がパスワードを尋ねる前に Debian 12 上で root シェルを得ていた」と同社は書いています</strong>（出典1。訳・原文英語）。<strong>欠陥の素地は1999年8月22日に作られています。</strong> <strong>Ulrich Drepper が gettext を glibc 自身の文字変換（gconv）に切り替えた際、 <code>OUTPUT_CHARSET</code> に setuid 時の検査を付けませんでした</strong>（出典1）〈重要〉—— <strong>その1年前の1998年5月19日に、<code>LANGUAGE</code> には同種の検査が入っていました。</strong> <strong>2000年9月26日に作られた「setuid 前に削除する環境変数の一覧」にも <code>OUTPUT_CHARSET</code> は入らず、同月に Bruno Haible が追加した UTF-7 変換器が ヌル文字を印字可能な <code>+AA</code> に変換する性質と組み合わさりました。</strong> <strong>さらに2020年の2つの修正——7月の iconv パーサ書き換え（glibc 2.32）と 9月の「gettext も そのパーサで <code>OUTPUT_CHARSET</code> を解釈する」変更（glibc 2.33）—— によって、攻撃者が与えた文字集合名が解放済みヒープ経由で翻訳文の直後に置かれるようになり、 単なる領域外読み出しが書き込み可能な書式文字列脆弱性へ変わりました</strong>（出典1）。<strong>Wakefield は2026年11月11日、全ての保守対象ブランチ向けのパッチを添えて glibc セキュリティチームへ報告し、glibc チームは各ディストリビューションと協調して 12月8日に修正を公開しました</strong>（出典1・2）。 <strong>修正は2点です。①<code>unsecvars.h</code> の削除対象一覧に <code>OUTPUT_CHARSET</code> を加える。 ②<code>intl/dcigettext.c</code> で <code>getenv</code> を <code>__libc_secure_getenv</code> に置き換え、 secure mode では <code>OUTPUT_CHARSET</code> を無視する</strong>（出典1）。<strong>Wakefield は Debian・Ubuntu・RHEL・Fedora・Amazon Linux・Arch・openSUSE の 計12構成で root 取得を再現したとしています</strong>（出典1）〈重要〉—— <strong>成立条件は「glibc 2.32 と 2.33 の2つの変更が入っていること」 「少なくとも1言語の翻訳が導入されていること」の2つで、 Alpine など musl 系、言語パックを入れていない Ubuntu サーバー／クラウドイメージ、 翻訳を削った大半のコンテナイメージは影響しません。</strong> <strong>ただし公式 <code>postgres</code>・<code>postgis</code> の Docker イメージは翻訳を同梱しており、 そこではデータベース利用者がコンテナ内で root になれる、と同社は指摘しています</strong> （出典1）。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="攻撃の経過">攻撃の経過</a></li><li><a href="#s5" title="被害組織の対応">被害組織の対応</a></li><li><a href="#s6" title="公表・報道からわかったこと（7件）">公表・報道からわかったこと（7件）</a></li><li><a href="#s13" title="事案の詳細">事案の詳細</a></li><li><a href="#s14" title="経過">経過</a></li><li><a href="#s15" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s16" title="波及の構造">波及の構造</a></li><li><a href="#s17" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s18" title="対応の評価">対応の評価</a></li><li><a href="#s19" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s20" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s21" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s22" title="出典">出典</a></li><li><a href="#s23" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s24" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>5</span></div><ul><li><span class=ui>修正が未適用のまま残っているシステムの台数・割合</span><span class="b rsn">検証できない</span><div class=sm>**Wakefield は「大半のシステムは依然として脆弱なままだ」としているが、 根拠となる測定値は示していない**（出典1）〈重要〉—— **glibc 側にも各ディストリビューション側にも、 適用状況を集計した公表は無い**（本記録の確認）。</div></li><li><span class=ui>実環境での悪用の有無</span><span class="b rsn">公表されていない</span><div class=sm>**glibc 勧告（出典2）・Wakefield の研究ページ（出典1）のいずれにも in-the-wild の記載は無い**（本記録の確認）〈重要〉—— **悪用コードは公開されていないが、成立条件・対象プログラム名・ 各構成での成功率は公開されている。**</div></li><li><span class=ui>発見に用いた AI エージェントの構成・モデル・作業の内訳</span><span class="b rsn">公表されていない</span><div class=sm>**「our agents」「a couple of cents」という記述はあるが、 どのモデルをどう組んだかは示されていない**（出典1。本記録の確認）〈重要〉—— **1999年・2020年のコミットまで遡る原因追跡が エージェントの仕事だったのか人の仕事だったのかも、 研究ページからは区別できない**（本記録の明示）。</div></li><li><span class=ui>日本国内の注意喚起（JPCERT/CC・IPA 等）の有無</span><span class="b rsn">探索したが未発見</span><div class=sm>**本記録は、日本語の注意喚起を確認していない**（本記録の明示）〈重要〉—— **本件を伝えた収集記事も台湾の iThome であり、 国内メディア・公的機関の発信を本記録は取得していない**（出典3）。</div></li><li><span class=ui>glibc 2.45 の公開時期と、各ディストリビューションの修正版の網羅</span><span class="b rsn">探索したが未発見</span><div class=sm>**勧告は「Fixed in 2.45」と記すのみで、2.45 自体の公開日は示していない** （出典2。本記録の確認）—— **本記録は、各ディストリビューションの修正パッケージの版番号を 一次資料で網羅的に確認していない**（本記録の明示）。</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>GNU C Library（glibc）プロジェクト</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span><span class="b lc">判明 2026年12月8日</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**脆弱性を抱えていたライブラリの開発主体**（出典1・2）。 **勧告の公表は Siddhesh Poyarekar 名義で oss-security へ投稿された**（出典2）。</p><p class=org-p><span class=org-l>影響</span>**`OUTPUT_CHARSET` の無害化漏れが glibc 2.2 から 2.44 まで 26年にわたり残っていた**（出典1・2）〈重要〉—— **2026年11月11日の報告を受け、各ディストリビューションと協調して 12月8日に修正（コミット 360590d3）を公開し、glibc 2.45 に取り込んだ。** **同日には他に3件の勧告（GLIBC-SA-2026-0034／0035／0036）も公表している** （出典2）。</p></div></div><div class=org><div class=org-h><span class=org-n>Wakefield（wakefield.co）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span><span class="b lc">判明 2026年12月8日</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**脆弱性を発見し、パッチを添えて報告した主体**（出典1・2）〈重要〉—— **勧告の報告者欄は「ozgun kultekin, wakefield (wakefield.co)」**（出典2）。 **研究ページの著者は Yigit Colakoglu・Toon Kling・Ozgun Kultekin・Taha Biyikli の 4名である**（出典1）。 **「米国の AI セキュリティのスタートアップ」という紹介は報道によるもので、 本記録は一次資料で確認していない**（出典3。齟齬2）。</p><p class=org-p><span class=org-l>影響</span>**2026年11月に発見、約2時間で Debian 12 の root シェルを取得し、 11月11日に全保守ブランチ向けのパッチとともに報告した**（出典1）〈重要〉—— **12構成で再現し、悪用コードの作成にかかった費用は「数セント」だったとしている** （出典1）。</p></div></div><div class=org><div class=org-h><span class=org-n>Debian・Ubuntu（Canonical）・Red Hat・Fedora・Amazon Linux・Arch・openSUSE</span><span class="b role">波及先（取引先・利用事業者）</span><span class="b lc">確認済</span></div><div class=org-b><p class=org-p><span class=org-l>関係</span>**glibc を同梱し、協調して修正を配布したディストリビューション群**（出典1・2）。</p><p class=org-p><span class=org-l>影響</span>**Wakefield は Debian 11/12/13、Ubuntu 20.04/22.04/24.04/26.04 デスクトップ、 Amazon Linux 2023、RHEL 8 系／9 系、Fedora 45 Workstation、Arch、 openSUSE Leap 15.6（glibc-lang 導入時）の計12構成で root 取得を再現したとしている** （出典1）〈重要〉—— **RHEL 系では glibc 自身の翻訳が無くても、`su` と `umount` が 署名済み `util-linux` パッケージに自前の翻訳を同梱しているため成立する。** **Amazon Linux 2 と CentOS 7 は glibc が古く本手法では成立しないが、 Amazon は Amazon Linux 2 にも修正を提供している**（出典1）。</p></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>CVE-2026-136270 の CVSS v3.1 基本値</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>7.8<span class=fu>点（High）</span></div><div class=fn>**glibc 勧告が示す値**（出典2）〈重要〉—— **同日公表の他の3件は GLIBC-SA-2026-0034 が 3.7（Low）、 0035 が 7.0（High）、0036 が 7.4（High）で、本件が最も高い**（出典2）。 **なお公開情報の一部には AC:H・7.0 とするものがあるが、 本記録が取得した oss-security の投稿本文は 7.8 である**（本記録の確認）。</div></div><div class=fig><div class=fh><span class=fl>`OUTPUT_CHARSET` の導入から修正公開まで</span><span class="b conf">約</span><span class="b org">本記録の算出</span></div><div class=fv>27<span class=fu>年</span></div><div class=fn>**1999年8月22日から2026年12月8日までを本記録の作成者が算出した値**〈重要〉—— **Wakefield と報道が掲げる「26年」は、 影響範囲の起点である glibc 2.2（2000年11月9日公開）から数えた値だとみられる** （本記録の読み）—— **勧告の影響範囲も「2.2 から」であり、 「26年」と「27年」は数え始めが違うだけである**（本記録の整理）。</div></div><div class=fig><div class=fh><span class=fl>Wakefield の報告から修正公開まで</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>27<span class=fu>日</span></div><div class=fn>**2026年11月11日から12月8日までを本記録の作成者が算出した値**〈重要〉—— **報告の時点で全保守ブランチ向けのパッチが添えられていたことが、 この期間に効いているとみられる**（出典1。本記録の読み）。</div></div><div class=fig><div class=fh><span class=fl>調査開始から Debian 12 で root シェルを得るまで</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>2<span class=fu>時間</span></div><div class=fn>**Wakefield が示す値**（出典1）〈重要〉—— **「調査開始から約2時間後には、`su` がパスワードを尋ねる前に Debian 12 上で root シェルを得ていた」**（訳・原文英語）—— **この2時間には、1999年と2020年のコミットまで遡る原因追跡は含まれない （研究ページはそれを別の節として書いている）**（本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>Wakefield が root 取得を再現したと示す構成の数</span><span class="b conf">確定</span><span class="b org">第三者調査</span></div><div class=fv>12<span class=fu>構成</span></div><div class=fn>**研究ページの一覧表の行数を本記録の作成者が数えた値**（出典1）〈重要〉—— **Debian 12／Debian 11／Debian 13（C 以外のロケール）／ Ubuntu 20.04 デスクトップ／Ubuntu 22.04 デスクトップ／ Ubuntu 24.04・26.04 デスクトップ／Amazon Linux 2023／ RHEL 8 系（英語インストール）／RHEL 9 系／Fedora 45 Workstation／ Arch／openSUSE Leap 15.6（glibc-lang 導入）。** **「特記が無い限り公式イメージを既定設定のまま使った」としている** （訳・原文英語）。 **数えているのは構成であって、ディストリビューションの数ではない** （本記録の明示）。</div></div><div class=fig><div class=fh><span class=fl>最も成功率が低い構成（実 VM 上の RHEL 9 系）で root を取るまでの試行回数</span><span class="b conf">約</span><span class="b org">第三者調査</span></div><div class=fv>1,500<span class=fu>回に1回（約）</span></div><div class=fn>**Wakefield が示す値**（出典1）〈重要〉—— **「失敗した試行はプログラムが落ちるだけで、攻撃者はもう一度実行する」** （訳・原文英語）—— **つまり試行回数は障壁にならない。 Ubuntu では1回あたり数十ミリ秒であり、250回に1回でも数秒で root に至る。 最も遅い実 VM 上の RHEL 9 系でも平均30分程度である**（出典1）。 **逆に最も成功率が高いのは Debian 12・Ubuntu 22.04・Amazon Linux 2023（コンテナ）・ RHEL 8 系で、いずれも約2回に1回である**（出典1）。</div></div><div class=fig><div class=fh><span class=fl>2026年12月8日に glibc が同時公表した勧告の数</span><span class="b conf">確定</span><span class="b org">公表値</span></div><div class=fv>4<span class=fu>件</span></div><div class=fn>**GLIBC-SA-2026-0033（本件）・0034（CVE-2026-145112・regcomp/regexec の二重解放）・ 0035（CVE-2026-146837・LANG を使った catopen のディレクトリトラバーサル）・ 0036（CVE-2026-146838・CP1255 での wcrtomb/wcsrtombs のバッファオーバーフロー）** （出典2）〈重要〉—— **報告者はそれぞれ別人であり、本件の報告者だけが Wakefield である** （本記録の明示。齟齬1）。</div></div></div></div>
+<div class="blk " id="s4"><h3>攻撃の経過</h3><div class="blknote">公表された範囲の事実のみ。公表されていない段階は補完せず明示しています。</div><p>**ローカルの一般利用者が環境変数 `OUTPUT_CHARSET` に細工した文字集合名を設定し、 翻訳メッセージを出す setuid プログラム（`su`・`sudo`・`chfn`・`passwd`・`umount` 等）を 起動するだけで、root として `printf` の書式文字列を制御できる**（出典1）〈重要〉—— **ネットワーク越しの侵入は不要で、必要なのはシェルとローカルアカウント、 または「コンテナ内でコマンドを実行できる」ことだけである。**</p><ol class=chain><li><div class=stg><span class="b stage">1. 実行</span><span class="b conf">disclosed</span><span class=srcs>[1]</span></div><div>**攻撃者が `OUTPUT_CHARSET` に、UTF-7 を指定しつつ 後続に自分のバイト列を並べた文字集合名を設定し、 `LANGUAGE` で翻訳が存在する言語を選んで setuid プログラムを起動する** （出典1）〈重要〉—— **公開された実演では `OUTPUT_CHARSET=&#x27;UTF-7//...02656.02657...&#x27; LANGUAGE=de su -Z` という形で、`su` に不正なオプション `-Z` を渡している。** **glibc 2.33 以降は文字集合名の解析がヒープ上に一時コピーを作るため、 その領域が解放されたあとに翻訳文が同じ場所へ置かれる**（出典1）。</div><div class=fn>根拠: Wakefield の研究ページ（出典1）「$ OUTPUT_CHARSET=&#x27;UTF-7//...02656.02657...&#x27; LANGUAGE=de su -Z」／「the parser copies the character set name → free() → the translation lands in the same memory」</div></li><li><div class=stg><span class="b stage">2. 権限昇格</span><span class="b conf">disclosed</span><span class=srcs>[1]</span></div><div>**gettext が翻訳文を `OUTPUT_CHARSET` の文字集合へ変換する際、 UTF-7 変換器が終端のヌル文字を Base64 の `+AA` として書き出し、 残る4ビットを閉じないまま終わる**（出典1）〈重要〉—— **終端のあるべき場所に印字可能な3文字が残るため、 `printf` は止まらず次のバイト——攻撃者が `OUTPUT_CHARSET` に置いたバイト列——へ 読み進む。** **`getopt` は翻訳文を `fprintf` の第2引数（書式文字列）として渡すため、 これは領域外読み出しにとどまらず、`%n` による書き込みの足がかりになる** （出典1）—— **公開された実演では `OUTPUT_CHARSET=&quot;$(python exploit.py)&quot; LANGUAGE=de su -Z` の実行後に `id` が `uid=0(root)` を返している。**</div><div class=fn>根拠: Wakefield の研究ページ（出典1）「%n stores the number of bytes written so far through a pointer taken from the argument list. With the format string under our control, that&#x27;s a write primitive inside su.」／「About two hours into the investigation, we had a root shell on Debian 12, before su ever asked for a password.」</div></li></ol><div class="box unk" style="margin:14px 0"><div class=bt>公表されていない攻撃段階<span class=bc>1</span></div><ul><li><span class=ui>偵察・初期侵入・永続化・検知回避・横展開・持ち出し</span><div class=sm>**本件はローカル権限昇格の脆弱性であり、 これらの段階は本件の射程外である**（本記録の明示）—— **実環境での悪用が観測されていないため、 昇格後に何が行われるかを示す資料も存在しない。**</div></li></ul></div></div>
+<div class="blk " id="s5"><h3>被害組織の対応</h3><div class="blknote">所要日数は経過（タイムライン）の各時点から算出しています。</div><div class=mets><div class=met><div class=ml></div><div class=mv></div><div class=fn>**報告（11月11日）から勧告・修正の公開（12月8日）まで**（本記録の算出）〈重要〉—— **「検知から公表まで」ではなく「報告から協調公開まで」である （被害組織が存在しないため）**（本記録の明示）。</div></div><div class=met><div class=ml></div><div class=mv></div><div class=fn>**「全面復旧」に相当するのは「脆弱なシステムが無くなること」だが、 Wakefield は公表の21日後にあたる12月29日の時点でも 「大半のシステムは依然として脆弱なままだ」としている**（出典1）〈重要〉—— **本記録は到達していないものとして 0 を置き、 未達であることを単位欄に明記した**（本記録の明示）。</div></div></div><div class=sub><b>この事案で下された判断</b></div><ul class=dec><li><div class=ui>**Wakefield は発見（2026年11月）から約1か月後の12月8日まで公表を待ち、 glibc と各ディストリビューションの修正公開に合わせた**（出典1・2）。</div><div class=fn><b>トレードオフ:</b> **協調のあいだ、脆弱性は未修正のまま残る**（本記録の評価）〈重要〉—— **一方、修正が無い状態で公表すれば、 26年分の全ディストリビューションが同時に無防備になる。**</div></li><li><div class=ui>**Wakefield は、原因となったコミット、各構成での成功率、 対象となる setuid プログラム名、影響しない構成まで公開した一方、 悪用コード（`exploit.py`）そのものは公開していない**（出典1。本記録の確認）。</div><span class="b rsn">理由は公表されていない</span><div class=fn><b>トレードオフ:</b> **成功率と対象プログラム名が公開されているため、 防御側は「自組織のどの構成が危ないか」を判断できる**（本記録の評価）〈重要〉—— **同時に、攻撃側にとっても再現の手がかりが揃う。**</div></li></ul></div>
+<section id="s6"><h2>1999年の「検査の付け忘れ」が、2020年の善意の修正2つで初めて武器になった<span class="b slot">原因・手口</span><span class=srcs>出典 [1]</span></h2><p><strong>glibc は1998年5月19日の時点で、setuid バイナリにおける <code>LANGUAGE</code> の危険性を認識していた</strong>（出典1）〈重要〉—— <strong>「SUID バイナリでは、専用ディレクトリの外のファイルへのアクセスを許してはならない」というコメントとともに、言語名にスラッシュを含む項目を飛ばす検査が入っている</strong>（訳・原文英語）。</p>
+<p><strong>ところが、その1年3か月後の1999年8月22日に導入された <code>OUTPUT_CHARSET</code> には、同等の検査が付かなかった</strong>（出典1）〈重要〉—— <strong>Wakefield はこう書いている。「Drepper は1年前に <code>LANGUAGE</code> の検査を加えていたが、ここには同等のものが無い。setuid プログラムの中でさえ、glibc は単に <code>getenv()</code> を呼んでいた。これが glibc チームが勧告で指し示しているコミットである」</strong>（訳・原文英語）。</p>
+<p><strong>取り逃がす機会は2度あった。</strong> <strong>2000年9月26日、glibc は「setuid プログラムの起動前に削除する環境変数の一覧」を作ったが、<code>OUTPUT_CHARSET</code> はそこにも載らなかった</strong>（出典1）—— <strong>glibc 2.44 の時点で同じ一覧は34個に増えているが、やはり <code>OUTPUT_CHARSET</code> は無い。</strong></p>
+<p><strong>ここで重要なのは、2000年までに出揃った部品だけではこの攻撃が成立しなかったという点である</strong>（出典1）〈重要〉—— <strong>Wakefield は「なぜ CentOS 7 と Amazon Linux 2 では同じ試験が失敗したのか」という疑問から、2020年の2つのコミットに行き着いている。</strong> <strong>2020年7月、Arjun Shankar が iconv の古いバグを直すために文字集合名のパーサを書き換え、名前の一時コピーをヒープ上に作るようにした（glibc 2.32）。その2か月後、<code>UTF-8//TRANSLIT</code> のような指定を使えるようにするため、gettext も <code>OUTPUT_CHARSET</code> の解釈にそのパーサを使うようになった（glibc 2.33）。</strong></p>
+<p><strong>「どちらのバグ報告も、翻訳がバッファの末尾を越えて走ることについてのものではなかった。しかし我々の試験では、翻訳されたメッセージがパーサの使ったばかりのメモリに収まることがあった」</strong>（出典1。訳・原文英語）〈重要〉—— <strong>攻撃者が与えた文字集合名が、解放されたあとに翻訳文の直後へ居座る。これが「不正なオプション」のエラーに目印が現れた理由である。</strong></p>
+<p><strong>Wakefield は結びでこう書いている。「<code>OUTPUT_CHARSET</code> を無検査で読んだ1999年のコミットと、2020年のパーサ書き換えは、21年離れていた。それぞれは単体では筋が通っていた」</strong>（訳・原文英語）—— <strong>本記録はこれを、依存関係の離れた2つの変更が後から噛み合って脆弱性になる型の実例として読む</strong>（本記録の評価）。</p></section>
+<section id="s7"><h2>終端のヌル文字が `+AA` という3文字になり、printf が止まらなくなった<span class="b slot">原因・手口</span><span class=srcs>出典 [1]</span></h2><p><strong>UTF-7 は、7ビット ASCII しか通せないメール系のための回避策として作られ、2000年9月に Bruno Haible が glibc に追加した</strong>（出典1）。<strong>そのまま通る文字は限られ、他の多くは Base64 で書かれる。ドイツ語の <code>ü</code> は <code>+APw-</code> になる</strong>（出典1）。</p>
+<p><strong>問題は、文字列の終わりにあるヌル文字（16ビットの0）である</strong>（出典1）〈重要〉—— <strong>Base64 は6ビットごとに1文字を割り当てるため、0が6個並べば <code>A</code> になる。16ビットの0は <code>A</code> 2文字と、余りの4ビットになる。</strong> <strong>この余りは、呼び出し側が「文字列はここで終わり」と告げたときに3つ目の <code>A</code> へ詰められ、<code>-</code> で閉じられる。しかし gettext はそれを告げない</strong>（出典1）。</p>
+<p><strong>結果として、メッセージが終わるべき場所に <code>+AA</code> という印字可能な3文字が残る</strong>（出典1）〈重要〉—— <strong><code>printf</code> はそこで止まらない。<code>+AA</code> を印字し、さらにメモリ上の次のバイトへ——攻撃者が <code>OUTPUT_CHARSET</code> に置いた目印へ——読み進む。</strong></p>
+<p><strong>公開された実演はこうである</strong>（出典1）。</p>
+<pre><code>$ su -Z
+su: invalid option -- 'Z'
+
+$ LANGUAGE=de su -Z
+su: Ungültige Option -- Z
+
+$ OUTPUT_CHARSET='UTF-7//...02656.02657...' LANGUAGE=de su -Z
++ACU-s: Ung+APw-ltige Option -- +ACU-c
++AA56.02657.02658.02659.02660...
+</code></pre>
+<p><strong>2行目に現れた <code>+AA</code> のあとに続く数字の列が、<code>OUTPUT_CHARSET</code> に埋めた目印である</strong>（出典1）〈重要〉—— <strong>「これ単体では領域外読み出しにすぎない。<code>su</code> は、メモリ上でメッセージの後に偶然並んでいたものを印字するだけである」</strong>（訳・原文英語）。</p>
+<p><strong>それが権限昇格になるのは、<code>getopt</code> が翻訳された文字列を<code>fprintf</code> の第2引数、すなわち書式文字列として渡すためである</strong>（出典1）〈重要〉—— <strong>「<code>%n</code> は、それまでに書き込んだバイト数を、引数リストから取ったポインタ経由で格納する。書式文字列が我々の制御下にあるなら、それは <code>su</code> の内側での書き込みの足がかりになる」</strong>（訳・原文英語）。</p>
+<p><strong>Wakefield は、2000年9月4日に Iván Arce が Bugtraq で報告した類似のバグにも触れている</strong>（出典1）—— <strong>「その報告では、利用者が翻訳カタログそのものを与えられた。報告が出たころには、glibc はすでに <code>catopen</code> によるカタログ読み込みを締めていた」</strong>（訳・原文英語）〈重要〉—— <strong>「我々の翻訳は Debian のパッケージからそのまま来ている。変換が終端を失わせ、<code>fprintf</code> がその末尾を越えて読んだのだ」</strong>（訳・原文英語）—— <strong>つまり、攻撃者が用意するのは翻訳文ではなく「文字集合の指定」だけである</strong>（本記録の整理）。</p></section>
+<section id="s8"><h2>影響するかどうかを決めるのは OS の名前ではなく「言語パックが入っているか」<span class="b slot">被害規模・影響範囲</span><span class=srcs>出典 [1]</span></h2><p><strong>Wakefield は成立条件を3つ挙げている</strong>（出典1）〈重要〉—— <strong>①システムが glibc を使っていること（Debian・Ubuntu・RHEL・Fedora・Amazon Linux・SUSE・Arch はいずれも該当）。②その glibc が、攻撃の前提になる2020年の2つの変更（glibc 2.32 と 2.33）を含んでいること（RHEL 8 と Debian 11 はバックポートで含む。試験した現行サポート対象のディストリビューションは全て含んでいた）。③少なくとも1言語の翻訳が導入されていること。</strong></p>
+<p><strong>3つ目が本件の肝である</strong>（本記録の評価）〈重要〉—— <strong>「デスクトップのインストールには入っているし、多くのサーバーにも入っている」</strong>（出典1。訳・原文英語）。</p>
+<p><strong>再現された12構成と、root を取るまでの試行回数はこうである</strong>（出典1）。</p>
+<table>
+<thead>
+<tr>
+<th>構成</th>
+<th>使ったプログラム</th>
+<th>root までの試行</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Debian 12</td>
+<td><code>su</code></td>
+<td>約2回に1回</td>
+</tr>
+<tr>
+<td>Debian 11</td>
+<td><code>chfn</code></td>
+<td>約9回に1回</td>
+</tr>
+<tr>
+<td>Debian 13（C 以外のロケール）</td>
+<td><code>su</code></td>
+<td>約13回に1回</td>
+</tr>
+<tr>
+<td>Ubuntu 20.04 デスクトップ</td>
+<td><code>chfn</code></td>
+<td>約5回に1回</td>
+</tr>
+<tr>
+<td>Ubuntu 22.04 デスクトップ</td>
+<td><code>sudo</code></td>
+<td>約2回に1回</td>
+</tr>
+<tr>
+<td>Ubuntu 24.04・26.04 デスクトップ</td>
+<td><code>su</code></td>
+<td>約170〜260回に1回（数秒）</td>
+</tr>
+<tr>
+<td>Amazon Linux 2023</td>
+<td><code>su</code>・<code>umount</code></td>
+<td>コンテナで約2回に1回／実 VM で約150〜500回に1回</td>
+</tr>
+<tr>
+<td>RHEL 8 系（英語インストール）</td>
+<td><code>su</code></td>
+<td>約2回に1回</td>
+</tr>
+<tr>
+<td>RHEL 9 系</td>
+<td><code>umount</code></td>
+<td>コンテナで約2回に1回／実 VM で約1,500回に1回</td>
+</tr>
+<tr>
+<td>Fedora 45 Workstation</td>
+<td><code>su</code>・<code>passwd</code></td>
+<td>約25回に1回</td>
+</tr>
+<tr>
+<td>Arch</td>
+<td><code>su</code>・<code>passwd</code></td>
+<td>約35回に1回</td>
+</tr>
+<tr>
+<td>openSUSE Leap 15.6（glibc-lang 導入）</td>
+<td><code>su</code></td>
+<td>約20回に1回</td>
+</tr>
+</tbody>
+</table>
+<p><strong>「失敗した試行はプログラムが落ちるだけで、攻撃者はもう一度実行する。Ubuntu では1回あたり数十ミリ秒なので、250回に1回でも数秒で root に至る。最も遅い実 VM 上の RHEL 9 でも、平均で30分程度である」</strong>（出典1。訳・原文英語）〈重要〉—— <strong>成功率の低さは防御にならない</strong>（本記録の評価）。</p>
+<p><strong>RHEL 系については補足がある</strong>（出典1）〈重要〉—— <strong>「RHEL とその派生では、glibc 自身の翻訳は要らない。<code>su</code> と <code>umount</code> は署名済みの <code>util-linux</code> パッケージの中に自前の翻訳を同梱しており、それで十分である」</strong>（訳・原文英語）—— <strong>「glibc の言語パックを入れていないから安全」という判断がそのままでは通らないことを示している</strong>（本記録の読み）。</p></section>
+<section id="s9"><h2>コンテナは原則として安全だが、公式 postgres イメージだけは別である<span class="b slot">波及・関係先</span><span class=srcs>出典 [1]</span></h2><p><strong>Wakefield は「影響しない」側も明示している</strong>（出典1）〈重要〉—— <strong>①Alpine など musl 系のシステム。②言語パックを誰も入れていない Ubuntu のサーバー／クラウドイメージ。③翻訳を削ってある大半のコンテナイメージ。④Amazon Linux 2 と CentOS 7（glibc が本手法には古すぎる。ただし Amazon は Amazon Linux 2 にも修正を提供しており、入れるべきだとしている）。</strong></p>
+<p><strong>③に例外がある</strong>（出典1）〈重要〉—— <strong>「我々の試験環境で見つかった例外が1つある。公式の <code>postgres</code> と <code>postgis</code> のDocker イメージは翻訳を導入している。そこでは、データベース利用者、あるいは SQL から <code>COPY ... TO PROGRAM</code> を実行できる者が、コンテナ内で root になる」</strong>（訳・原文英語）。</p>
+<p><strong>これは日本の組織にも直接当てはまる</strong>（本記録の評価）〈重要〉—— <strong>公式 <code>postgres</code> イメージは広く使われており、「コンテナイメージは翻訳を削ってあるから影響しない」という一般論でまとめると、ちょうどこの例外を踏む。</strong> <strong>さらに <code>COPY ... TO PROGRAM</code> は、データベースの運用で正当に使われることがある機能である</strong>（本記録の評価）—— <strong>「コンテナ内の root」は、コンテナが特権付きで動いていればそのままホストへ波及しうる</strong>（本記録の評価）。</p>
+<p><strong>本記録は、対応の優先順位をこう読む</strong>（本記録の評価）〈重要〉—— <strong>①一般利用者が対話シェルを持つサーバー（踏み台・開発機・学内計算機）。②デスクトップ。③翻訳を同梱するコンテナイメージ（<code>postgres</code>・<code>postgis</code> を含む）。④言語パックを入れていないサーバー／クラウドイメージ。</strong></p></section>
+<section id="s10"><h2>発見したのは AI エージェントで、悪用コードの作成費用は数セントだった<span class="b slot">評価・解釈</span><span class=srcs>出典 [1]</span></h2><p><strong>Wakefield は発見の主体を「our agents」と書いている</strong>（出典1）〈重要〉—— <strong>「glibc を最近試験していたとき、Wakefield のエージェントはDebian 12 上で <code>LANGUAGE=de</code> と <code>OUTPUT_CHARSET=UTF-7</code> を設定し、<code>su</code> を不正な引数つきで実行した」</strong>（訳・原文英語）。<strong>「これで、我々のエージェントが Debian、Ubuntu、RHEL、Fedora、Amazon Linux、Arch 上でroot シェルを落とす悪用コードを書くのに、数セントしかかからなかった」</strong>（訳・原文英語）。</p>
+<p><strong>本記録が注目するのは、エージェントが担った作業の内訳である</strong>（本記録の評価）〈重要〉—— <strong>①大量の設定の組み合わせを試して、出力の異常に気づく。②悪用コードを書く。③同じバグを12構成で再現し、成功率を測る。</strong> <strong>一方、1999年・2000年・2020年のコミットまで遡って「なぜ26年間成立しなかったのか」を解いた部分は、研究ページでは別の節として、人の手による調査の体裁で書かれている</strong>（本記録の読み）—— <strong>研究ページはその切り分けを明示していないため、どこまでがエージェントの仕事かは断定できない</strong>（本記録の明示）。</p>
+<p><strong>防御側にとっての含意は、発見の速さではなく「棚卸しの非対称性」である</strong>（本記録の評価）〈重要〉—— <strong>攻撃側は数セントで12構成の成功率表を作れる。防御側が「自組織のどのホストに言語パックが入っていて、どの setuid プログラムが翻訳を出すか」を同じ速さで列挙できるかは、資産台帳の作り次第である。</strong></p>
+<p><strong>なお、Wakefield は過去の類似研究にも触れている</strong>（出典1）—— <strong>2023年の Looney Tunables（CVE-2023-4911・Qualys）は環境変数経由で setuid プログラムから root を取る手法であり、2024年に Charles Fol が見つけた ISO-2022-CN-EXT 変換器のオーバーフロー（CVE-2024-2961）は、同じ iconv 周辺の問題である</strong>（出典1）〈重要〉—— <strong>後者について「どのロケールもその符号化を使わない」というglibc 保守者の指摘があったことに触れたうえで、「しかし <code>OUTPUT_CHARSET</code> の存在意義は、ロケールの選択を上書きできるようにすることだ」と書いている</strong>（訳・原文英語）—— <strong>「使われていないから安全」という論法が、上書き手段の存在で崩れた例である</strong>（本記録の読み）。</p></section>
+<section id="s11"><h2>修正は「変換器」ではなく「setuid が値を受け取ること」のほうを塞いだ<span class="b slot">再発防止</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>Wakefield は、直せる場所が複数あったと述べている</strong>（出典1）〈重要〉—— <strong>「直せる場所はいくつもあった。我々は最も早い場所を選んだ。setuid プログラムは、そもそも利用者から <code>OUTPUT_CHARSET</code> を受け取るべきではなかった。これは UTF-7 変換器に手を触れずに済むことも意味した」</strong>（訳・原文英語）。</p>
+<p><strong>修正は2か所である</strong>（出典1）。</p>
+<p><strong>①起動時。<code>sysdeps/generic/unsecvars.h</code> の削除対象一覧に<code>OUTPUT_CHARSET</code> を加える</strong>—— <strong>2000年9月に作られた、あの一覧である。</strong></p>
+<pre><code> &quot;NIS_PATH\0&quot;
+ &quot;NLSPATH\0&quot;
++&quot;OUTPUT_CHARSET\0&quot;
+ &quot;RESOLV_HOST_CONF\0&quot;
+ &quot;RES_OPTIONS\0&quot;
+</code></pre>
+<p><strong>②参照時。<code>intl/dcigettext.c</code> で <code>getenv</code> を <code>__libc_secure_getenv</code> に置き換える</strong>〈重要〉—— <strong>「起動時の環境を塞ぐだけでは足りない。プログラムは実行中にその変数を設定し直せるからである」</strong>（訳・原文英語）—— <strong>secure mode では <code>OUTPUT_CHARSET</code> は NULL として扱われる。</strong></p>
+<pre><code>-getenv (&quot;OUTPUT_CHARSET&quot;)
++__libc_secure_getenv (&quot;OUTPUT_CHARSET&quot;)
+</code></pre>
+<p><strong>「我々のドイツ語のエラーメッセージは、依然として『Ungültige Option』と読める」</strong>（出典1。訳・原文英語）〈重要〉—— <strong>機能を壊さずに権限境界だけを直した、という主張である。</strong></p>
+<p><strong>glibc チームはパッチをレビューしたうえで、各ディストリビューションと協力して12月8日に公開した</strong>（出典1・2）。<strong>緩和策は glibc の更新のみである</strong>（出典1）〈重要〉—— <strong>「ディストリビューションのパッケージ管理機構で glibc を更新すること。修正は2026年12月8日に公開された」</strong>（訳・原文英語）—— <strong>言語パックを外すことも成立条件を崩すが、Wakefield はそれを緩和策として挙げていない</strong>（本記録の明示）。</p></section>
+<section id="s12"><h2>公表から3週間たっても「大半のシステムは依然として脆弱」とされている<span class="b slot">未確定事項</span><span class=srcs>出典 [1] [2]</span></h2><p><strong>研究ページの冒頭にはこう書かれている</strong>（出典1）〈重要〉—— <strong>「我々は Debian、Ubuntu、RHEL、Fedora、Amazon Linux、Arch で本バグを再現し、glibc がこれを直すのを手伝った。大半のシステムは依然として脆弱なままだ」</strong>（訳・原文英語）。</p>
+<p><strong>この「大半」の根拠となる台数・割合は示されていない</strong>（本記録の確認）〈重要〉—— <strong>修正公開（12月8日）から研究ページの更新（12月29日）まで21日が経っている。</strong> <strong>本記録は、未適用の母数を測る材料が公開情報に無いことを未確定事項として残す</strong>（本記録の明示）。</p>
+<p><strong>実環境での悪用も確認されていない</strong>（本記録の確認）—— <strong>glibc の勧告（出典2）にも研究ページ（出典1）にも in-the-wild の記載は無い。</strong> <strong>ただし「観測されていない」ことは「難しい」ことを意味しない</strong>（本記録の明示）〈重要〉—— <strong>成功率の表が公開されており、最も危ない構成では約2回に1回で成立する。</strong></p>
+<p><strong>もう一つ、本記録が確認できていないのは「26年」という数え方の根拠である</strong>（本記録の確認）〈重要〉—— <strong><code>OUTPUT_CHARSET</code> の導入は1999年8月22日で、修正公開の2026年12月8日までは27年ある。一方、勧告の影響範囲は glibc 2.2 からであり、2.2 の公開は2000年11月9日である（研究ページの記述）。そこから数えれば26年になる。</strong> <strong>どちらの数え方も誤りではないが、「脆弱性が存在した期間」と「利用者に届いていた期間」は別である</strong>（本記録の整理）。</p></section>
+<div class="blk " id="s13"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>悪用の有無</th><td><b>状況:</b> 確認されていない　<b>時点:</b> 2026年12月30日　<b>補足:</b> **実環境での悪用は確認されていない**（本記録の確認）〈重要〉—— **glibc 勧告（出典2）にも Wakefield の研究ページ（出典1）にも in-the-wild の記載は無い。** **一方、Wakefield は動作する悪用手法と各構成での成功率を公開しており、 「大半のシステムは依然として脆弱なままだ」としている**（出典1）—— **悪用が観測されていないことと、悪用が難しいことは別である** （本記録の明示）。</td></tr><tr><th>ログの有無</th><td>**本件は特定の被害組織の事案ではないため、ログの保全は公表の対象ではない** （本記録の明示）〈重要〉—— **導入先で確認すべきは、`OUTPUT_CHARSET` を含む環境で setuid プログラム（`su`・`sudo`・`chfn`・`passwd`・`umount` 等）が 異常終了した記録が残っていないかである**（本記録の評価）—— **Wakefield が「失敗した試行はプログラムが落ちるだけ」と述べているため、 成功までに数十〜数百回のクラッシュが先行する**（出典1）〈重要〉—— **コアダンプや `systemd-coredump` の記録、監査ログの `AVC`／`anom_abend` が残っていれば、試行の痕跡になりうる**（本記録の評価）—— **ただし多くの環境ではコアダンプが無効化されており、 遡れない可能性が高い**（本記録の評価）。</td></tr></tbody></table></div></div>
+<div class="blk " id="s14"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">1998年5月19日</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**Ulrich Drepper が、setuid バイナリでは `LANGUAGE` の値に パス要素を含む項目を飛ばす検査を `intl/dcgettext.c` へ入れた**（出典1）〈重要〉—— **「SUID バイナリでは、専用ディレクトリの外のファイルへのアクセスを 許してはならない」というコメントが添えられている**（訳・原文英語）—— **本件の `OUTPUT_CHARSET` には、この1年後も同等の検査が付かなかった** （本記録の明示）</td></tr><tr><td class="sm nowrap tw">1999年8月22日</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**`OUTPUT_CHARSET` が glibc に入った（コミット c90a2db6）**（出典1）〈重要〉—— **gettext を glibc 自身の文字変換 gconv へ切り替える作業の一部で、 翻訳文を端末の文字集合へ変換する最後の段を上書きする仕組みである。** **setuid プログラムの中でも単に `getenv()` が呼ばれた。** **glibc チームが勧告で指し示しているのは、このコミットである**（出典1）</td></tr><tr><td class="sm nowrap tw">2000年9月26日</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**setuid プログラムの起動前に削除する環境変数の一覧 （`sysdeps/generic/unsecvars.h`）が作られた（コミット 74955460）**（出典1）〈重要〉—— **`OUTPUT_CHARSET` は載らなかった。** **glibc 2.44 の時点で同じ一覧は34個に増えているが、 依然として `OUTPUT_CHARSET` は無い**（出典1）</td></tr><tr><td class="sm nowrap tw">2000年9月</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**Bruno Haible が UTF-7 変換器を glibc に追加した（コミット f6ad4726）**（出典1）〈重要〉—— **ヌル文字（16ビットの0）は Base64 で `A` 2文字になり、 残る4ビットは呼び出し側が「文字列の終わり」を宣言するまで保持される。 gettext はそれを宣言しないため、終端の位置に `+AA` という 印字可能な3文字が残る**（出典1）—— **glibc 2.2 は2000年11月9日に、この新しい変換器とともに公開された**（出典1）</td></tr><tr><td class="sm nowrap tw">2020年7月</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**Arjun Shankar が iconv の文字集合名パーサを書き換えた （コミット 91927b7c・glibc 2.32）**（出典1）〈重要〉—— **新しいパーサは名前の一時コピーをヒープ上に作るようになった**</td></tr><tr><td class="sm nowrap tw">2020年9月</td><td class=nowrap><span class="b kind">事案前のプロジェクト上の出来事（移行計画等）</span></td><td>**gettext が `OUTPUT_CHARSET` の解釈にそのパーサを使うようになった （コミット 7d4ec75e・glibc 2.33）**（出典1）〈重要〉—— **`UTF-8//TRANSLIT` のような指定を使えるようにするための修正だった。** **この2つの変更により、攻撃者が与えた文字集合名が解放済みヒープ経由で 翻訳文の直後に置かれるようになり、領域外読み出しが 「攻撃者の制御下にある書式文字列」に変わった**（出典1）—— **CentOS 7 と Amazon Linux 2 で本手法が成立しないのは、 glibc がこの2つの変更より古いためである**（出典1）</td></tr><tr><td class="sm nowrap tw">2026年2月24日</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**oss-security 上の telnetd が login に渡す環境についての議論で、 Justin Swartz が `LANGUAGE`・`GCONV_PATH`・`OUTPUT_CHARSET` と iconv の 関係にすでに言及していた**（出典1）〈重要〉—— **ただしその例は AT_SECURE が 0 の場合であり、 AT_SECURE が 1 のときに `OUTPUT_CHARSET` が残ることは扱われていなかった** （出典1。本記録の整理）</td></tr><tr><td class="sm nowrap tw">2026年11月</td><td class=nowrap><span class="b kind">判明</span></td><td>**Wakefield のエージェントが Debian 12 上で、`LANGUAGE=de` と `OUTPUT_CHARSET=UTF-7` を設定して `su` に不正なオプションを渡し、 エラーメッセージに `OUTPUT_CHARSET` へ埋めた目印が混ざることに気づいた** （出典1）〈重要〉—— **「調査開始から約2時間後には、`su` がパスワードを尋ねる前に root シェルを得ていた」**（訳・原文英語）—— **悪用コードの作成にエージェントが要した費用は「数セント」だったとしている** （出典1）</td></tr><tr><td class="sm nowrap tw">2026年11月11日</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Wakefield が glibc セキュリティチームへ報告した**（出典1）〈重要〉—— **「全ての保守対象 glibc ブランチ向けのパッチを添えて」報告したとしている** （訳・原文英語）</td></tr><tr><td class="sm nowrap tw">2026年12月8日 12時29分（米東部時間）</td><td class=nowrap><span class="b kind">公表</span></td><td>**glibc が勧告 GLIBC-SA-2026-0033（CVE-2026-136270）を公表し、 修正（コミット 360590d3）を各ディストリビューションと協調して公開した** （出典1・2）〈重要〉—— **「`OUTPUT_CHARSET` 環境変数が無害化されておらず、 AT_SECURE（setuid/setgid）プログラムへ渡される」。 影響は glibc 2.2 から 2.44、修正は 2.45。CVSS v3.1 は 7.8（High）** （出典2。訳・原文英語）。 **同じ投稿で GLIBC-SA-2026-0034／0035／0036 の3件も公表された**（出典2）</td></tr><tr><td class="sm nowrap tw">2026年12月29日</td><td class=nowrap><span class="b kind">調査報告書の公表</span></td><td>**Wakefield が研究ページ「A 26-year-old glibc bug gives you root without a password」を 更新した（ページ記載の更新日）**（出典1）〈重要〉—— **「Debian、Ubuntu、RHEL、Fedora、Amazon Linux、Arch で本バグを再現し、 glibc の修正を手伝った。大半のシステムは依然として脆弱なままだ」** （訳・原文英語）</td></tr><tr><td class="sm nowrap tw">2026年12月30日 11時39分（UTC）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**iThome（台湾）が本件を報じた**（出典3）—— **Wakefield を「米国の AI 資安スタートアップ」とし、 公表日を12月29日（火）としている**（出典3。齟齬2）</td></tr><tr><td class="sm nowrap tw">2026年12月30日（本記録による裏取り）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の作成者が、Wakefield の研究ページ（出典1）と oss-security の glibc 勧告（出典2）を直接取得して本文を確認した**〈重要〉—— **勧告の報告者欄が「ozgun kultekin, wakefield (wakefield.co)」であること、 CVSS v3.1 が 7.8 であること、影響範囲が 2.2〜2.44 であること、 再現した12構成とその試行回数、影響しない構成、 `postgres`／`postgis` の公式 Docker イメージについての指摘を確認した。** **あわせて、同日公表の他の3件の勧告の内容も確認した**（出典2）—— **GLIBC-SA-2026-0035（CVE-2026-146837）の報告者は JangJeongwon（SESEC Lab, Chungnam National University）であり、 本件とは別の脆弱性である**（本記録の明示。齟齬1）。 **両資料の本文を output/incidents_work/primary/20261230/INC-2026-1991__01.txt（Wakefield）、 __02.txt（oss-security）に保存した**</td></tr></tbody></table></div></div>
+<div id="s15"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>4</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><div class=sm>**公開情報の一部には、本件の報告者を JangJeongwon（SESEC Lab, Chungnam National University）とするものがある** （本記録が検索で確認）〈重要〉—— **本記録が取得した oss-security の投稿本文では、 JangJeongwon は GLIBC-SA-2026-0035（CVE-2026-146837・`catopen` の ディレクトリトラバーサル）の報告者であり、 本件 GLIBC-SA-2026-0033 の報告者は 「ozgun kultekin, wakefield (wakefield.co)」である**（出典2。本記録の確認）。 **同じ投稿で4件の勧告が同時に公表されているため、 報告者が混同されやすい形になっている**（本記録の整理）。</div></li><li><span class="b dk">一次資料に裏付けなし</span><div class=sm>**収集記事（出典3）は Wakefield を「美國AI資安新創」 （米国の AI セキュリティのスタートアップ）と紹介している**〈重要〉—— **本記録が取得した Wakefield の研究ページ（出典1）と glibc 勧告（出典2）のいずれにも、 同社の所在地・事業内容・設立に関する記述は無い**（本記録の確認）。 **研究ページで確認できるのは、著者4名の氏名と 「our agents」という記述だけである。**</div></li><li><span class="b dk">単位・母数の曖昧さ</span><div class=sm>**Wakefield の研究ページの題名は 「A 26-year-old glibc bug gives you root without a password」であり、 収集記事も「潛藏26年的漏洞」としている**（出典1・3）〈重要〉—— **一方、本文が示す `OUTPUT_CHARSET` の導入は1999年8月22日であり、 修正公開（2026年12月8日）までは27年ある。** **勧告の影響範囲は glibc 2.2 からで、2.2 の公開は 研究ページの記述では2000年11月9日である**（出典1・2）—— **そこから数えれば26年になる。** **なお、公開情報の一部は glibc 2.2 の公開日を2000年11月10日としており、 日付レベルでも揺れがある**（本記録の確認）。</div></li><li><span class="b dk">裏取りできていない</span><div class=sm>**研究ページは発見・悪用コードの作成・12構成での再現を 「our agents」の仕事として書いている**（出典1）〈重要〉—— **一方、1999年・2000年・2020年のコミットまで遡る原因追跡は、 別の節として人の手による調査の体裁で書かれている。** **どこまでがエージェントの仕事かは明示されていない**（本記録の確認）。 **本記録は Wakefield に確認を取っていない。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s16"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>1999年の検査漏れと2020年の2つの修正が噛み合って root に至るまで</div><div class=svgwrap><svg viewBox="0 0 794 408" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,165.0 C91.0,165.0 91.0,236.0 16,236.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,236.0 C193.0,236.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M166,236.0 C193.0,236.0 193.0,165.0 220,165.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C295.0,87.0 295.0,243.0 220,243.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,165.0 C397.0,165.0 397.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,243.0 C295.0,243.0 295.0,321.0 220,321.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,321.0 C397.0,321.0 397.0,126.0 424,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,126.0 C499.0,126.0 499.0,204.0 424,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,204.0 C499.0,204.0 499.0,282.0 424,282.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,282.0 C601.0,282.0 601.0,48.0 628,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,48.0 C703.0,48.0 703.0,126.0 628,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,48.0 C703.0,48.0 703.0,204.0 628,204.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,282.0 C703.0,282.0 703.0,48.0 628,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,360.0 C499.0,360.0 499.0,243.0 220,243.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,360.0 C499.0,360.0 499.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="140.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="162.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ローカルの一般利用者（コ</text><text x="91.0" y="176.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ンテナ内の実行者を含む）</text><rect x="16" y="204.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="91.0" y="226.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">OUTPUT_CHARS</text><text x="91.0" y="240.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ET=&#x27;UTF-7//&lt;</text><text x="91.0" y="254.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者のバイト列&gt;&#x27; …</text><rect x="220" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">unsecvars.h（</text><text x="295.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2000-09 作成・3</text><text x="295.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">4個／OUTPUT_C…</text><rect x="220" y="133.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="155.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">文字集合名パーサ（202</text><text x="295.0" y="169.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">0-07・glibc 2</text><text x="295.0" y="183.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">.32／ヒープ上に一時…</text><rect x="220" y="211.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="233.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">gettext（1999</text><text x="295.0" y="247.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">-08 から OUTPU</text><text x="295.0" y="261.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">T_CHARSET を…</text><rect x="220" y="289.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="295.0" y="311.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">UTF-7 変換器（20</text><text x="295.0" y="325.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">00-09 追加／終端の</text><text x="295.0" y="339.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ヌル文字を +AA と…</text><rect x="424" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="499.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">解放済みヒープに翻訳文が</text><text x="499.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">着地し、直後に攻撃者のバ</text><text x="499.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">イト列が残る</text><rect x="424" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="499.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">setuid プログラム</text><text x="499.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">（su・sudo・chf</text><text x="499.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">n・passwd・um…</text><rect x="424" y="250.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">fprintf の第2引</text><text x="499.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">数＝書式文字列が攻撃者の</text><text x="499.0" y="300.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">制御下に（%n で書き…</text><rect x="628" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="703.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">パスワード入力前に ro</text><text x="703.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ot シェル（Debia</text><text x="703.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">n 12 で約2回に1…</text><rect x="628" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">影響する: 言語パック入</text><text x="703.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">りの Debian/Ub</text><text x="703.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">untu/RHEL/F…</text><rect x="628" y="172.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="194.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">影響する例外: 公式 p</text><text x="703.0" y="208.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ostgres・post</text><text x="703.0" y="222.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">gis イメージ（CO…</text><rect x="628" y="250.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="703.0" y="272.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">影響しない: musl </text><text x="703.0" y="286.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">系・言語パック無しのサー</text><text x="703.0" y="300.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">バー／クラウドイメージ…</text><rect x="628" y="328.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="350.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正（2026-12-0</text><text x="703.0" y="364.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">8・glibc 2.45</text><text x="703.0" y="378.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">）: unsecvar…</text></svg></div><div class=fn>layer 0 は攻撃者と、攻撃者が与える2つの環境変数。 layer 1 は glibc の中で起きること（文字集合名のヒープ上の一時コピー、 gettext による翻訳文の変換、UTF-7 変換器のヌル文字の扱い）。 layer 2 は setuid プログラムの内側（`fprintf` の書式文字列と `%n` の書き込み）。 layer 3 は結果と、影響する／しない構成。 **成立には「glibc 2.32 と 2.33 の変更を含むこと」と 「少なくとも1言語の翻訳が入っていること」の2つが要る**（出典1）。</div></div></div>
+<div class="blk " id="s17"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class=twrap><table class=g><thead><tr><th>段階</th><th>検知の機会</th><th>効きえた対策</th></tr></thead><tbody><tr><td class=nowrap><span class="b stage">実行</span></td><td><span class="b do">現実的な検知機会なし</span><div class=sm>**環境変数を設定して自分の権限でコマンドを起動する行為は、 通常の操作と区別がつかない**（本記録の評価）〈重要〉—— **検知できるとすれば、この段階ではなく、 後続のクラッシュの連続のほうである**（本記録の評価）。</div></td><td><div class=ctl><span class="b eff">侵入を防げた</span>**glibc を更新する（修正は2026年12月8日公開・glibc 2.45 相当）。 本件で唯一の根本対策である。**</div><div class=ctl><span class="b eff">侵入を防げた</span>**サーバー・コンテナイメージから不要な翻訳メッセージ（言語パック）を外す。 Wakefield は「翻訳を削った大半のコンテナイメージは影響しない」としている。**</div><div class=ctl><span class="b eff">影響を限定できた</span>**不要な setuid ビットを棚卸しして落とす （`find / -perm -4000 -type f` の結果を台帳にする）。**</div></td></tr><tr><td class=nowrap><span class="b stage">権限昇格</span></td><td><span class="b do">機会はあったが検知できず</span><div class=sm>**成功率は構成により約2回に1回から約1,500回に1回まで幅があり、 失敗した試行は setuid プログラムの異常終了として現れる**（出典1）〈重要〉—— **つまり root 取得の前に、同一利用者による `su`／`passwd`／`umount` 等のクラッシュが連続して記録されうる。** **これを拾う監視を置いている組織は多くない**（本記録の評価）—— **なお glibc 側から見れば、26年間この経路に気づく機会は 現実的には無かったに等しい**（本記録の明示）。</div></td><td><div class=ctl><span class="b eff">検知できた</span>**setuid プログラムの異常終了（コアダンプ・`anom_abend`）を 利用者単位で集計し、短時間に繰り返されたら警報を上げる。**</div><div class=ctl><span class="b eff">影響を限定できた</span>**一般利用者が対話シェルを持つ必要があるホストを限定し、 コンテナでは非 root 実行と `no-new-privileges` を既定にする。**</div><div class=ctl><span class="b eff">影響を限定できた</span>**公式 `postgres`／`postgis` イメージのように翻訳を同梱するイメージを 洗い出し、`COPY ... TO PROGRAM` を実行できる権限を絞る。**</div></td></tr></tbody></table></div></div>
+<div class="blk " id="s18"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class=twrap><table class=g><thead><tr><th>判断</th><th>評価</th><th>評価の根拠と留保</th></tr></thead><tbody><tr><td>**Wakefield は発見（2026年11月）から約1か月後の12月8日まで公表を待ち、 glibc と各ディストリビューションの修正公開に合わせた**（出典1・2）。</td><td class=nowrap><span class="b assess">機能した</span></td><td class=sm>**報告にパッチを添えたことが27日という期間に効いているとみられる** （本記録の評価）〈重要〉—— **ただし「2時間で悪用できた」脆弱性が 同じ期間だけ未修正で存在したことも事実である**（本記録の明示）。</td></tr><tr><td>**Wakefield は、原因となったコミット、各構成での成功率、 対象となる setuid プログラム名、影響しない構成まで公開した一方、 悪用コード（`exploit.py`）そのものは公開していない**（出典1。本記録の確認）。</td><td class=nowrap><span class="b assess">部分的に機能</span></td><td class=sm>**防御に使える情報としては十分である**（本記録の評価）—— **一方、「大半のシステムは依然として脆弱」と自ら述べている状況で 成功率の表を出すことは、未適用の環境に対する猶予を縮める** （本記録の評価）〈重要〉。</td></tr></tbody></table></div></div>
+<div id="s19"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>「Linux を使っているか」ではなく「言語パックが入っているか」で棚卸しする</div><div class=lw>**成立条件の3つ目が「少なくとも1言語の翻訳が導入されていること」である** （出典1）〈重要〉—— **言語パックを入れていない Ubuntu サーバーや、翻訳を削った 大半のコンテナイメージは影響しない。一方、デスクトップと 多くのサーバーには入っている。**</div><div class=la><b>取るべき行動</b> **資産台帳に「導入されている言語パック」の列を持つか、 構成管理（Ansible・Chef 等）の事実データから機械的に集計できるようにする。 glibc の更新状況だけでなく、この列で優先順位を付ける。 RHEL 系では `util-linux` が自前の翻訳を同梱しているため、 glibc の言語パック有無だけでは判定できないことも台帳の注記に残す。**</div></li><li><div class=lp>「コンテナだから安全」で止めず、翻訳を同梱する公式イメージを洗い出す</div><div class=lw>**Wakefield は「翻訳を削った大半のコンテナイメージは影響しない」としつつ、 公式 `postgres`・`postgis` イメージは翻訳を導入しており、 そこではデータベース利用者がコンテナ内で root になると明示している** （出典1）〈重要〉—— **一般論の例外のほうが、実運用で広く使われている。**</div><div class=la><b>取るべき行動</b> **自組織が使っているベースイメージ・公式イメージについて、 `/usr/share/locale` の有無を CI で検査する仕組みを入れる。 特権付きで動いているコンテナを列挙し、 「コンテナ内の root」がホストへ波及しうる経路を潰す。**</div></li><li><div class=lp>成功率が低い脆弱性を「実質的に無害」と読まない</div><div class=lw>**成功率は構成により約2回に1回から約1,500回に1回まで幅があるが、 失敗はプログラムが落ちるだけであり、攻撃者は再実行するだけである** （出典1）〈重要〉—— **Ubuntu では1回あたり数十ミリ秒で、 250回に1回でも数秒で root に至る。**</div><div class=la><b>取るべき行動</b> **脆弱性の優先順位付けで「悪用の確実性」を評価するとき、 『試行を繰り返せるか』『失敗の代償があるか』を判定軸に加える。 再試行が自由な前提では、成功率は時間に換算されるだけである。**</div></li><li><div class=lp>攻撃側の棚卸しが数セントで済む前提で、自組織の棚卸しの速さを測る</div><div class=lw>**Wakefield はエージェントに悪用コードを書かせ、 その費用を「数セント」としている。12構成での再現と成功率の測定も エージェントが担っている**（出典1）〈重要〉—— **一方、防御側が「どのホストが該当するか」を列挙する作業は 自動化されているとは限らない。**</div><div class=la><b>取るべき行動</b> **「新しい脆弱性の成立条件が公表されたとき、 該当資産を列挙するまでの時間」を指標として測る。 本件のように条件が『言語パックの有無』のような 台帳に無い属性で決まる場合に、何日かかるかを実測する。**</div></li></ul></div></div>
+<div id="s20"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>setuid プログラムの異常終了を、利用者単位で数える</div><div class=lw>**成功までに数十〜数百回のクラッシュが先行する構成が多い** （出典1）〈重要〉—— **「失敗した試行はプログラムが落ちるだけ」であり、 これが唯一の観測可能な痕跡になりうる**（本記録の評価）。</div><div class=la><b>取るべき行動</b> **`systemd-coredump` または auditd の `anom_abend` を集め、 「同一利用者が短時間に setuid プログラムを繰り返し落としている」ことを 検知条件にする。対象は `su`・`sudo`・`chfn`・`passwd`・`umount` を含む `find / -perm -4000 -type f` の結果。 コアダンプを無効化している環境では、この痕跡自体が残らないことを認識する。**</div></li><li><div class=lp>不要な setuid ビットと不要な言語パックを、同じ棚卸しで落とす</div><div class=lw>**本件は「setuid プログラムが翻訳メッセージを出す」ことで初めて成立する** （出典1）〈重要〉—— **どちらか一方が無ければ成立しない。**</div><div class=la><b>取るべき行動</b> **`find / -perm -4000 -type f` の結果を台帳にし、 業務上不要なものから setuid を落とす。 サーバーとコンテナイメージからは不要な言語パックを外す。 両方を同じ定期作業に載せ、差分を記録する。**</div></li><li><div class=lp>依存ライブラリの「古い変更」と「新しい変更」の噛み合わせを疑う</div><div class=lw>**1999年の検査漏れは2000年の部品と組み合わさっても悪用できず、 2020年の2つの善意の修正で初めて武器になった**（出典1）〈重要〉—— **「それぞれは単体では筋が通っていた」と発見者自身が書いている。**</div><div class=la><b>取るべき行動</b> **自前のコードでも、環境変数・ロケール・文字変換のような 『外から与えられる設定』を扱う箇所を列挙し、 特権境界（setuid・sudo・サービスアカウント）を越える経路で それらが素通りしていないかを点検する。 ヒープ上の一時コピーと解放後の再利用が絡む変更は、 離れた箇所の前提を壊しうる。**</div></li><li><div class=lp>ローカル権限昇格を「ローカルだから後回し」にしない</div><div class=lw>**必要なのはシェルとローカルアカウント、 あるいはコンテナ内でコマンドを実行できることだけである**（出典1）〈重要〉—— **公式 `postgres` イメージでは、SQL から `COPY ... TO PROGRAM` を 実行できる権限がそのまま入口になる。**</div><div class=la><b>取るべき行動</b> **「ローカルアカウントを持つ者」の棚卸しを、 対話シェルを持つホスト・コンテナ・データベースの実行権限まで広げる。 アプリケーション利用者がコマンド実行に到達できる経路 （`COPY ... TO PROGRAM`・`xp_cmdshell` 相当・UDF）を潰す。**</div></li></ul></div></div>
+<div class="blk " id="s21"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **glibc を使う Linux（Debian・Ubuntu・RHEL・Fedora・Amazon Linux・SUSE・Arch 等）を 運用しており、少なくとも1言語の翻訳メッセージ（言語パック）が 導入されているホストがある。**</td><td class=sm>**成立条件そのものである**（出典1）〈重要〉—— **Alpine など musl 系、言語パックを入れていない Ubuntu サーバー／ クラウドイメージ、翻訳を削ったコンテナイメージは影響しない。**</td></tr><tr><td class=nowrap><span class="b axis">認証・認可</span></td><td><span class=chk>□</span> **一般利用者が対話シェルを持てるホスト（踏み台・開発機・共用計算機）がある、 またはアプリケーション利用者がコマンド実行に到達できる経路がある。**</td><td class=sm>**本件はローカル権限昇格であり、 「シェルを取れる者がいるか」が前提になる**（出典1）〈重要〉—— **公式 `postgres` イメージでは、SQL から `COPY ... TO PROGRAM` を 実行できる権限が入口になる**（出典1）。</td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> **公式 `postgres`・`postgis` の Docker イメージを使っている、 または翻訳を同梱するベースイメージを使っている。**</td><td class=sm>**Wakefield が明示した唯一のコンテナ側の例外であり、 そこではデータベース利用者がコンテナ内で root になる**（出典1）〈重要〉—— **コンテナが特権付きで動いていればホストへ波及しうる** （本記録の評価）。</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **setuid が付いた実行ファイルの一覧を把握しておらず、 定期的な棚卸しの対象にしていない。**</td><td class=sm>**攻撃に使われたのは `su`・`sudo`・`chfn`・`passwd`・`umount` といった ありふれた setuid プログラムである**（出典1）〈重要〉—— **不要な setuid を落としてあれば、使える入口が減る。**</td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> **setuid プログラムの異常終了（コアダンプ・`anom_abend`）を 収集・集計していない、またはコアダンプを一律で無効化している。**</td><td class=sm>**成功までに数十〜数百回のクラッシュが先行する構成が多く、 本件で現実的に観測できる痕跡はそこしかない**（出典1。本記録の評価）〈重要〉。</td></tr><tr><td class=nowrap><span class="b axis">体制・契約</span></td><td><span class=chk>□</span> **脆弱性の優先順位付けで、成功率の低さを「実質的に無害」と読む運用になっている。**</td><td class=sm>**本件では失敗の代償が「プログラムが落ちるだけ」であり、 試行回数は時間に換算されるにすぎない**（出典1）〈重要〉—— **最も遅い構成でも平均30分で root に至る。**</td></tr></tbody></table></div></div>
+<div class="blk " id="s22"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[2]</span> <span class=sm>2026年12月8日 12時29分27秒（米東部時間） GNU C Library（投稿者: Siddhesh Poyarekar／oss-security メーリングリスト）</span> <a href="https://www.openwall.com/lists/oss-security/2026/12/08/8" target="_blank" rel="noreferrer noopener nofollow">The GNU C Library security advisories update for 2026-12-08</a> <span class="b kind">注意喚起・勧告</span><span class=sm>（**glibc 側の一次公表**〈重要〉—— **GLIBC-SA-2026-0033（CVE-2026-136270）について、 「`OUTPUT_CHARSET` 環境変数が無害化されておらず AT_SECURE （setuid/setgid）プログラムへ渡される」こと、 影響が glibc 2.2 から 2.44 で 2.45 で修正されたこと、 CVSS v3.1 が 7.8（High）であること、 報告者が「ozgun kultekin, wakefield (wakefield.co)」であることの出典。** **同時公表の GLIBC-SA-2026-0034（CVE-2026-145112・3.7・Tristan Madani）、 0035（CVE-2026-146837・7.0・JangJeongwon／SESEC Lab, Chungnam National University）、 0036（CVE-2026-146838・7.4・Pádraig Brady）も含む**〈齟齬1〉。 **本記録の作成者が2026年12月30日に取得し、本文を output/incidents_work/primary/20261230/INC-2026-1991__02.txt に保存した。**）</span></li></ol></div><div class=rg><div class=rgt>個人研究者</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月29日（ページ記載の更新日） Wakefield（著者: Yigit Colakoglu, Toon Kling, Ozgun Kultekin, Taha Biyikli）</span> <a href="https://wakefield.co/research/glibc-local-privilege-escalation" target="_blank" rel="noreferrer noopener nofollow">A 26-year-old glibc bug gives you root without a password（glibc local root bug, CVE-2026-136270）</a> <span class="b kind">調査レポート</span><span class=sm>（**本件の中核となる一次資料**〈重要〉—— **発見の経緯（2026年11月・Debian 12 上での `LANGUAGE=de`／`OUTPUT_CHARSET=UTF-7` と `su -Z` の試験、約2時間での root シェル取得、悪用コード作成の費用「数セント」）、 原因の系譜（1998-05-19 の `LANGUAGE` 検査、1999-08-22 のコミット c90a2db6、 2000-09-26 の unsecvars.h 作成 74955460、2000-09 の UTF-7 変換器 f6ad4726、 2020-07 の 91927b7c／glibc 2.32、2020-09 の 7d4ec75e／glibc 2.33）、 UTF-7 がヌル文字を `+AA` にする仕組み、 `getopt` が翻訳文を `fprintf` の書式文字列として渡すこと、 報告（2026-11-11・全保守ブランチ向けパッチ添付）と 修正公開（2026-12-08・コミット 360590d3）、 修正の2か所（unsecvars.h への追加と `__libc_secure_getenv`）、 成立条件3つ、再現した12構成と試行回数の表、 影響しない構成（musl 系・言語パック無しの Ubuntu サーバー／クラウドイメージ・ 翻訳を削ったコンテナ・CentOS 7／Amazon Linux 2）、 公式 `postgres`／`postgis` イメージの例外、 先行研究（Bugtraq CORE-090400・Looney Tunables CVE-2023-4911・ iconv CVE-2024-2961・2026-02-24 の oss-security 議論・GLIBC-SA-2026-0025）、 緩和策（glibc の更新）の出典。** **本記録の作成者が2026年12月30日に取得し、本文を output/incidents_work/primary/20261230/INC-2026-1991__01.txt に保存した。**）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月30日 11時39分（UTC） iThome Security（台湾）</span> <a href="https://www.ithome.com.tw/news/181796" target="_blank" rel="noreferrer noopener nofollow">AI代理人發現glibc潛藏26年的漏洞，可免密碼取得Linux最高權限</a> <span class="b kind">記事</span><span class=sm>（**本記録の起点となった収集記事。保存分は output/articles/20261230/0005_ithome-security_aiglibc26linux.md。** **一次資料と突き合わせた範囲で、発見の経緯（11月の Debian 12 上での `su` の試験）・ 約2時間での root 取得・数セントの悪用コード・ 1999年／2000年／2020年の経緯・11月11日の報告・12月8日の修正公開・ 再現したディストリビューション・影響しない構成について食い違いは無かった** （本記録の確認）〈重要〉—— **一方、一次資料に無い記述が2点ある。** **①Wakefield を「美國AI資安新創」（米国の AI セキュリティのスタートアップ）と 紹介していること**〈齟齬2〉、 **②公表日を「周二（12/29）」としていること （勧告の公表は12月8日で、12月29日は研究ページの更新日である）**（本記録の整理）。 **また CVE 識別子・CVSS・影響バージョンには触れていない。**）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s23"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月30日</span> <span class="b rev">新規作成</span> **2026年12月30日収集分の記事 〈output/articles/20261230/0005_ithome-security_aiglibc26linux.md（出典3）〉を 起点に新規作成した。**
+**裏取りとして行ったこと**—— **①記事が名指しした Wakefield の研究ページを探し出して全文を取得した（出典1）。 記事に無い情報——CVE 識別子、修正コミット（360590d3）、 原因となった4つの歴史的コミット、UTF-7 のヌル文字の扱い、 12構成の試行回数の表、影響しない構成、 公式 `postgres`／`postgis` イメージの例外、修正の2か所——はここから取った。 ②glibc 側の一次公表（oss-security の勧告）を取得し、 CVE 番号・影響バージョン（2.2〜2.44／修正 2.45）・CVSS 7.8・ 報告者名を確認した（出典2）。 ③両資料の本文を output/incidents_work/primary/20261230/INC-2026-1991__01.txt（Wakefield）、 __02.txt（oss-security）に保存した。**
+**記録上の判断**—— **①type を vulnerability とした**〈重要〉—— **特定の被害組織が存在せず、製品の脆弱性の公表であるためである。 secondary_types に threat-campaign を置いたのは、 影響が「同じ条件を満たす全ての Linux システム」という群に及ぶためである。** **②root_causes は privilege-management を主、design-flaw を従とした**—— **1998年に `LANGUAGE` へ入れた検査を1999年の `OUTPUT_CHARSET` に付け忘れ、 2000年の削除対象一覧にも入れ忘れたことが主因であり、 UTF-7 変換器の終端の扱いは従である。** **patch-management は付けていない—— 本件は未適用の既知脆弱性ではなく、報告から27日で協調公開された事案である。** **③報告者の齟齬を記録した**〈齟齬1〉—— **公開情報の一部が本件の報告者を JangJeongwon としているが、 oss-security の投稿本文では同氏は GLIBC-SA-2026-0035 の報告者であり、 本件は Wakefield である。同じ投稿で4件が同時公表されたための混同とみられる。** **④「26年」と「27年」を整理した**〈齟齬3〉—— **figures には本記録の算出（1999年8月→2026年12月＝27年）を置き、 note で「26年」は影響範囲の起点 glibc 2.2（2000年11月）から数えた値だと示した。** **⑤Wakefield の企業属性は書かなかった**〈齟齬2〉—— **「米国の AI セキュリティのスタートアップ」は収集記事の記述で、 一次資料に裏づけが無い。** **⑥AI エージェントが担った範囲を限定して書いた**〈齟齬4〉—— **研究ページが「our agents」と明記した作業だけをエージェントの仕事とし、 歴史的コミットまで遡る原因追跡の担い手は断定していない。**</li></ul></div></div>
+<div class="blk " id="s24"><h3>タグ</h3><span class="b tag">glibc</span><span class="b tag">CVE-2026-136270</span><span class="b tag">GLIBC-SA-2026-0033</span><span class="b tag">OUTPUT_CHARSET</span><span class="b tag">gettext</span><span class="b tag">UTF-7</span><span class="b tag">書式文字列脆弱性</span><span class="b tag">ローカル権限昇格</span><span class="b tag">setuid</span><span class="b tag">Linux</span><span class="b tag">Wakefield</span><span class="b tag">AIエージェント</span><span class="b tag">協調的な脆弱性開示</span><span class="b tag">コンテナイメージ</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-30 14:26 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
