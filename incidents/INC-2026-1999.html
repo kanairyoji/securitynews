@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
+<title>Linux カーネルに BunkerBuster — インシデント事例DB</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #21262d;
+  --border: #30363d;
+  --border-2: #21262d;
+  --text: #e6edf3;
+  --dim: #8b949e;
+  --dim-2: #6e7681;
+  --faint: #484f58;
+  --accent: #58a6ff;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --danger: #f85149;
+  --purple: #a371f7;
+  --purple-2: #d2a8ff;
+  --orange: #db6d28;
+  --code: #161b22;
+  --grp-a: #f85149;
+  --grp-b: #3fb950;
+  --grp-c: #d29922;
+  --grp-s: #8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);
+ font-family:-apple-system,'Hiragino Kaku Gothic Pro','Meiryo',sans-serif;
+ font-size:14px;line-height:1.75;overflow-wrap:anywhere}
+/* **長い機械文字列だけを折る。** CVSS ベクタ（69字）・SHA-256（64字）・
+   ウォレットアドレス（42字）は空白が無いので折り返せず、375px では
+   ページ全体が 474px まで横に伸びていた（2026-09-08 の実測）。
+   `word-break:break-all` は日本語の本文まで無条件に切ってしまうので使わない。
+   `overflow-wrap:anywhere` は**入りきらないときだけ**折り、加えて
+   min-content を縮めるのでグリッドの列が押し広げられなくなる
+   （break-word だと min-content が縮まず .figs の列がはみ出したまま）。
+   nowrap を指定したバッジ・表見出しには効かない（そちらが優先される）。 */
+/* **固定するのは h1 だけ。** ヘッダ全体を固定していたため、スクロール中も
+   サブタイトル（3行）とバッジが居座って画面を占有していた（2026-08-29 の指摘）。
+   h1 を header の外に出してあるのは、sticky が親の範囲内でしか効かないため。 */
+h1.stickytitle{position:sticky;top:0;z-index:100;margin:0;
+ background:var(--surface);border-bottom:1px solid var(--border);
+ padding:11px 20px;font-size:18px;font-weight:700;line-height:1.4;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+ overflow:hidden}
+h1.stickytitle .stid{font-family:monospace;font-size:11.5px;color:var(--dim);
+ font-weight:400;margin-right:9px}
+.site-header{background:var(--surface);border-bottom:1px solid var(--border);
+ padding:10px 20px 12px}
+.site-header .id{font-family:monospace;font-size:12px;color:var(--dim)}
+/* サブタイトル。元の長いタイトルを降ろす場所。**主張を弱めて場所を取らせない**
+   （スマホで h1 が6行・画面の22%を占めていた。2026-08-29） */
+.site-header .subtitle{font-size:12.5px;line-height:1.65;color:var(--dim);
+  margin:0 0 8px;font-weight:400}
+@media(max-width:600px){
+  h1.stickytitle{font-size:16px;padding:9px 12px;line-height:1.38}
+  .site-header{padding:8px 12px 10px}
+  /* 狭い画面ではサブタイトルを3行で切る。全文は本文冒頭の要約で読める */
+  .site-header .subtitle{font-size:12px;line-height:1.6;
+    display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;
+    overflow:hidden}
+}
+.wrap{max-width:1100px;margin:0 auto;padding:20px}
+/* **本文の行長は保つ。** 幅を広げても段落まで広げると読みにくくなる。
+   1440px で測ると本文はすでに1行60字あり、日本語の適正（40〜50字）を
+   超えていた（2026-08-31）。広げた分は表・図・年表に使わせる。 */
+.wrap p,.wrap li,.lead,.absent,.ctl{max-width:900px}
+.twrap,.figs,table.g,.tl,.part{max-width:none}
+.b{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;
+ border-radius:4px;margin:0 4px 3px 0;white-space:nowrap;vertical-align:middle}
+.b.type{background:#64b5f626;color:var(--accent);border:1px solid var(--accent)}
+.b.type2{color:var(--accent);border:1px solid #64b5f655}
+.b.st,.b.jr{color:var(--dim);border:1px solid var(--border)}
+.b.cause{color:var(--warn);border:1px solid #ffcc8055}
+.b.role{background:var(--surface2);color:var(--text)}
+.b.lc{color:var(--dim);border:1px solid var(--border)}
+.b.conf{background:#64b5f626;color:var(--accent)}
+.b.org{color:var(--dim);border:1px solid var(--border)}
+.b.sub{color:var(--warn);border:1px solid #ffcc8055}
+.b.rsn{color:var(--warn);border:1px solid #ffcc8055}
+.b.dk{color:var(--danger);border:1px solid #f48fb155}
+.b.kind{color:var(--dim);border:1px solid var(--border)}
+.b.slot{color:var(--dim);border:1px solid var(--border);font-weight:400}
+.b.tag{background:var(--surface2);color:var(--dim)}
+.b.rev,.b.ind,.b.refl{color:var(--ok);border:1px solid #80cbc455}
+.b.fu,.b.dead{color:var(--danger);border:1px solid #f48fb155}
+.lead{background:var(--surface);border-left:3px solid var(--accent);
+ padding:14px 16px;border-radius:0 6px 6px 0;margin:16px 0}
+.upd{background:var(--surface);border-left:3px solid var(--warn, #d29922);
+ padding:10px 16px;border-radius:0 6px 6px 0;margin:0 0 16px;font-size:13px}
+.upd-h{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
+.upd-d{font-weight:600;color:var(--warn, #d29922)}
+.upd a{margin-left:auto}
+.meta{display:flex;gap:20px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0 4px}
+section{margin:26px 0}
+section h2{font-size:15.5px;color:var(--accent);border-bottom:1px solid var(--border);
+ padding-bottom:6px;margin-bottom:10px;line-height:1.55}
+section p{margin:9px 0}
+.srcs{font-size:11px;color:var(--dim);font-weight:400;margin-left:6px;white-space:nowrap}
+.blk{margin:26px 0}
+.blk h3{font-size:13px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;
+ margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:5px}
+/* 関係した組織（B79）——表ではなく1組織1ブロック。
+   画面が広いときだけ 名前｜説明 の2段組にする。説明は中央値72字の文章なので、
+   狭い画面では幅を全部使わせる */
+.orgs{margin:6px 0}
+.org{display:grid;grid-template-columns:minmax(150px,210px) 1fr;gap:3px 16px;
+ padding:10px 0;border-top:1px solid var(--border)}
+.org:first-child{border-top:none;padding-top:2px}
+.org-h{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.org-n{font-weight:600;font-size:13px;line-height:1.5}
+.org-b{font-size:13px;line-height:1.75}
+.org-p{margin:0 0 4px}
+.org-p:last-child{margin-bottom:0}
+.org-l{display:inline-block;min-width:2.6em;margin-right:8px;font-size:11px;
+ color:var(--dim);font-weight:600}
+@media(max-width:600px){
+ .org{grid-template-columns:1fr;gap:5px}
+ .org-b{font-size:12.5px}
+}
+table.g{border-collapse:collapse;width:100%;font-size:13px;margin:6px 0}
+/* 表は自分の中で横に流す。ページ全体が横スクロールすると本文が読めなくなる
+   （スマホで 811px の表がはみ出していた。2026-08-29） */
+.twrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:6px 0}
+.twrap table.g{margin:0}
+table.g th{background:var(--surface2);padding:7px 9px;text-align:left;
+ border:1px solid var(--border);font-weight:600;white-space:nowrap}
+table.g td{padding:7px 9px;border:1px solid var(--border);vertical-align:top}
+table.g tr:nth-child(even) td{background:rgba(255,255,255,.02)}
+table.dt th{width:150px;color:var(--dim)}
+.on{font-weight:600}
+.sm{font-size:12px;color:var(--dim);line-height:1.6}
+.nowrap{white-space:nowrap} .tw{width:132px}
+.figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr));gap:10px}
+.fig{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:11px 13px}
+.fh{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px;margin-bottom:5px}
+.fl{font-size:12px;color:var(--dim);flex:1;min-width:100%;line-height:1.5}
+.fv{font-size:23px;font-weight:700;line-height:1.25}
+.fu{font-size:12px;font-weight:400;color:var(--dim);margin-left:4px}
+.fa{font-size:11px;color:var(--dim);margin-top:2px}
+.fn{font-size:11.5px;color:var(--dim);margin-top:7px;padding-top:7px;
+ border-top:1px solid var(--border);line-height:1.65}
+.corr{font-size:11.5px;margin-top:6px;padding:5px 8px;background:var(--surface2);
+ border-radius:4px;color:var(--warn)}
+.box{border-radius:8px;padding:14px 16px;margin:26px 0}
+.box .bt{font-size:13px;font-weight:700;margin-bottom:9px}
+.box .bc{display:inline-block;font-size:11px;padding:0 7px;border-radius:9px;
+ margin-left:7px;background:rgba(255,255,255,.09)}
+.box ul{list-style:none}
+.box li{padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.box li:first-child{border-top:none}
+.unk{background:#ffcc8014;border:1px solid #ffcc8044}
+.unk .bt{color:var(--warn)}
+.disc{background:#f48fb114;border:1px solid #f48fb144}
+.disc .bt{color:var(--danger)}
+.rep-box{background:#80cbc414;border:1px solid #80cbc444}
+.rep-box .bt{color:var(--ok)}
+.rep{padding:8px 0;border-top:1px solid rgba(255,255,255,.07)}
+.rep:first-of-type{border-top:none}
+.ui{font-weight:600;margin-right:6px}
+.cl{margin-left:18px} .cl li{margin:2px 0}
+.sub{font-size:12.5px;padding:3px 0;color:var(--text)}
+.rg{margin-bottom:16px}
+.rgt{font-size:12px;font-weight:700;color:var(--accent);margin-bottom:5px}
+.rg ol{list-style:none}
+.rg li{font-size:12.5px;padding:4px 0;line-height:1.7}
+.rid{font-family:monospace;color:var(--dim);margin-right:3px}
+a{color:var(--accent);text-decoration:none} a:hover{text-decoration:underline}
+code{background:var(--code);border-radius:3px;padding:1px 5px;font-size:12px;color:#a5b4fc}
+ul,ol{margin:8px 0 8px 20px} li{margin:3px 0}
+strong{color:#f1f5f9}
+/* 目次 — 広い画面では左に追従、狭い画面では折りたたみ */
+html{scroll-behavior:smooth}
+.blk,section,.part,.box,.less{scroll-margin-top:92px}
+.toc{background:var(--surface);border:1px solid var(--border);border-radius:8px;
+ padding:12px 14px;margin:18px 0}
+.toc>summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--accent);
+ list-style:none}
+.toc>summary::-webkit-details-marker{display:none}
+.toc>summary::before{content:"▾ ";font-size:11px}
+.toc:not([open])>summary::before{content:"▸ "}
+.tocl{list-style:none;margin:10px 0 0;padding:0;
+ columns:2;column-gap:22px}
+.tocl li{margin:0;break-inside:avoid}
+.tocl li.tg{font-size:11px;font-weight:700;letter-spacing:.04em;margin:9px 0 3px;
+ padding-top:7px;border-top:1px solid var(--border)}
+.tocl li.tg:first-child{margin-top:0;padding-top:0;border-top:none}
+.tocl li.tg1{color:var(--accent)}
+.tocl li.tg2{color:var(--ok)}
+.tocl li.tg3{color:var(--dim)}
+.tocl a{display:block;font-size:12.5px;padding:2.5px 0;line-height:1.55;
+ color:var(--text);text-decoration:none}
+.tocl a:hover{color:var(--accent);text-decoration:underline}
+@media(min-width:1180px){
+ /* PC で左右に大きな余白ができて「狭い」と見えていたので広げた
+    （1440px の画面で コンテナ1180px・本文870px＝画面の60%だった）。
+    minmax(0,1fr) にしないと、広い表が入ったときにカラムがはみ出す */
+ .wrap{max-width:1400px;display:grid;grid-template-columns:260px minmax(0,1fr);
+   gap:38px;align-items:start}
+ .wrap>.meta,.wrap>.lead,.wrap>footer{grid-column:2}
+ .toc{grid-column:1;grid-row:1 / span 99;position:sticky;top:92px;
+   max-height:calc(100vh - 110px);overflow:auto;margin:0}
+ .tocl{columns:1}
+ .toc>summary{pointer-events:none}
+ .toc>summary::before{content:""}
+}
+@media(max-width:1179px){
+ .tocl{max-height:none}
+}
+@media(min-width:1180px){
+ /* 本文カラムが広くなった分、段落だけ行長を保つ（表と図は全幅を使う） */
+ .wrap>*:not(.toc) p,.wrap>*:not(.toc) li{max-width:960px}
+}
+@media(max-width:600px){
+ .tocl{columns:1}
+}
+/* 2部構成の仕切り */
+.part{margin:34px 0 20px;padding:14px 16px;border-radius:8px}
+.part .ph{font-size:17px;font-weight:700;display:flex;align-items:center;gap:10px}
+.part .pn{font-size:11px;font-weight:700;padding:2px 9px;border-radius:4px;letter-spacing:.04em}
+.part .pd{font-size:12px;color:var(--dim);margin-top:6px;line-height:1.75}
+.p1{background:#64b5f612;border:1px solid #64b5f644;border-left:4px solid var(--accent)}
+.p1 .ph{color:var(--accent)} .p1 .pn{background:var(--accent);color:#0f1117}
+.p2{background:#80cbc412;border:1px solid #80cbc444;border-left:4px solid var(--ok)}
+.p2 .ph{color:var(--ok)} .p2 .pn{background:var(--ok);color:#0f1117}
+.blknote{font-size:11.5px;color:var(--dim);margin:-4px 0 10px;line-height:1.7}
+/* 攻撃の経過 */
+.chain{list-style:none;margin:10px 0 0}
+.chain li{position:relative;padding:10px 0 10px 16px;border-left:2px solid var(--border);
+ margin-left:4px}
+.chain li::before{content:"";position:absolute;left:-6px;top:16px;width:9px;height:9px;
+ border-radius:50%;background:var(--accent)}
+.stg{margin-bottom:5px}
+.b.stage{background:#64b5f626;color:var(--accent)}
+.b.do,.b.eff,.b.assess,.b.axis{color:var(--dim);border:1px solid var(--border)}
+/* 対応の指標 */
+.mets{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(160px,100%),1fr));gap:9px}
+.met{background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:10px 12px}
+.ml{font-size:11.5px;color:var(--dim);line-height:1.5}
+.mv{font-size:22px;font-weight:700;margin-top:3px}
+.dec{list-style:none;margin:6px 0 0}
+.dec li{padding:9px 0;border-top:1px solid var(--border)}
+.dec li:first-child{border-top:none}
+/* 構造図 */
+.dia{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}
+.diat{font-size:13px;font-weight:700;margin-bottom:8px}
+.svgwrap{overflow-x:auto}
+.svgwrap svg{min-width:620px}
+/* 学び */
+.less{background:#80cbc40e;border:1px solid #80cbc433;border-radius:8px;
+ padding:14px 16px;margin:18px 0}
+.lesst{font-size:13px;font-weight:700;color:var(--ok);margin-bottom:8px}
+.less ul{list-style:none;margin:0}
+.less li{padding:11px 0;border-top:1px solid rgba(255,255,255,.07)}
+.less li:first-child{border-top:none}
+.lp{font-weight:700;line-height:1.65}
+.lw{font-size:12.5px;color:var(--dim);margin-top:4px;line-height:1.7}
+.la{font-size:12.5px;margin-top:6px;padding:7px 10px;background:var(--surface2);
+ border-radius:5px;line-height:1.7}
+.la b{color:var(--ok);margin-right:6px}
+/* 内容が無いことを明示する箱（黙って省略しない） */
+.absent{font-size:12.5px;color:var(--dim);background:var(--surface);
+ border:1px dashed var(--border);border-radius:6px;padding:11px 13px;line-height:1.75}
+.less.empty{background:transparent;border-style:dashed}
+.less.empty .lesst{color:var(--dim)}
+.chk{color:var(--ok);font-weight:700;margin-right:5px}
+.cl.ok li{color:var(--text)} .cl.warn li{color:var(--warn)}
+.ctl{padding:2px 0;font-size:12.5px}
+footer{border-top:1px solid var(--border);margin-top:40px;padding:18px 0;
+ font-size:11.5px;color:var(--dim);line-height:1.9}
+@media(max-width:600px){
+ .wrap{padding:14px 12px} .figs{grid-template-columns:1fr}
+ table.g{font-size:12px} table.dt th{width:auto}
+ .twrap{width:auto}
+ .twrap table.g{min-width:520px}
+}
+</style>
+</head>
+<body>
+<h1 class="stickytitle"><span class="stid">INC-2026-1999</span>Linux カーネルに BunkerBuster</h1>
+<header class="site-header">
+  <p class="subtitle">**東京のセキュリティ企業 Ikotas Labs が、Linux カーネルの Netfilter に 12年前から存在する脆弱性「BunkerBuster」（CVE-2026-157642）を公表した** （出典3。2026年12月28日）〈重要〉。 **IPv6 の拡張ヘッダを含む断片化パケットを再構築する際に トランスポートヘッダの位置を誤って記録するため、 ホストファイアウォールが宛先ポートを取り違え、 遮断しているはずの SSH 等へ外部から到達できる**（出典1・3）。 **Ubuntu は優先度 Medium とし、22.04 LTS 以前を Vulnerable のまま 24.04／26.04／26.10 を修正作業中としている**（出典1）。 **Red Hat は影響を「システムの不安定化・サービス拒否」と記述しており、 ファイアウォール迂回という表現を用いていない**（出典2）〈齟齬1〉。</p>
+  <div><span class="b type">脆弱性</span><span class="b st">初報のみ</span><span class="b jr">日本に波及した海外事案</span><span class="b cause">設計・実装上の不備</span></div>
+</header>
+<div class="wrap">
+
+<div class="meta">
+  <span>初報: 2026年12月28日（Ikotas Labs による公表。出典3 の報道に拠る）</span>
+  <span>最終更新: 2026年12月31日（本記録の作成時点）</span>
+</div>
+
+<div class="lead"><p>Linux カーネルの Netfilter サブシステムに、 <strong>IPv6 の断片化パケットの再構築でトランスポートヘッダの位置を誤る脆弱性</strong>がある （出典1・2）。 <strong>CVE 番号は CVE-2026-157642、研究者側の呼称は「BunkerBuster」である</strong>（出典3）。 <strong>宛先ポートを保持するトランスポートヘッダの位置がずれるため、 ホストファイアウォールは許可された通信と判定するのに、 TCP スタックは同じパケットから実際の宛先ポートを読み取る</strong>（出典3。本記録の訳。原文英語）〈重要〉 ——<strong>結果として、ルールで遮断しているはずのサービスへ外部から接続できる。</strong> <strong>発見したのは東京のセキュリティ企業 Ikotas Labs で、上流へのパッチも提出している</strong>（出典3）。 <strong>修正は Linux 6.6.166／6.12.123／6.18.69／7.3.10／7.4 に入っている</strong>（出典3）。 <strong>Ubuntu は優先度 Medium とし、24.04 LTS（6.8.0-166.166）・26.04 LTS（7.0.0-61.61）・ 26.10（7.3.0-28.28）を修正作業中、22.04 LTS 以前を Vulnerable としている</strong>（出典1）。 <strong>Red Hat は CVSS 3.1 基本値 7.6（AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:H）・CWE-843 を付し、 影響を「システムの不安定化・サービス拒否」と記述している</strong>（出典2）〈齟齬1〉。 <strong>暫定の緩和策は IPv6 の無効化だが、IPv6 に依存するサービス・コンテナ網が壊れる</strong>（出典1・2・3）。 <strong>NVD と cve.org にはレコード本文が無く、Ikotas Labs 自身のアドバイザリの所在も 本記録は特定できていない</strong>〈齟齬3〉。</p></div>
+
+
+<details class="toc" id="toc" open><summary>目次</summary><ol class="tocl"><li class="tg tg1">起きたこと</li><li><a href="#s1" title="公表されていない・確定していないこと">公表されていない・確定していないこと</a></li><li><a href="#s2" title="関係した組織">関係した組織</a></li><li><a href="#s3" title="主な数値">主な数値</a></li><li><a href="#s4" title="公表・報道からわかったこと（5件）">公表・報道からわかったこと（5件）</a></li><li><a href="#s9" title="事案の詳細">事案の詳細</a></li><li><a href="#s10" title="経過">経過</a></li><li><a href="#s11" title="資料間の食い違い・留保">資料間の食い違い・留保</a></li><li class="tg tg2">ここから学べること</li><li><a href="#s12" title="波及の構造">波及の構造</a></li><li><a href="#s13" title="どこで止められたか">どこで止められたか</a></li><li><a href="#s14" title="対応の評価">対応の評価</a></li><li><a href="#s15" title="CISO・経営層への示唆">CISO・経営層への示唆</a></li><li><a href="#s16" title="セキュリティ技術者への示唆">セキュリティ技術者への示唆</a></li><li><a href="#s17" title="自組織に当てはまるか">自組織に当てはまるか</a></li><li class="tg tg3">資料</li><li><a href="#s18" title="出典">出典</a></li><li><a href="#s19" title="この記録の更新履歴">この記録の更新履歴</a></li><li><a href="#s20" title="タグ">タグ</a></li></ol></details>
+
+<div class="part p1" id="part1"><div class="ph"><span class="pn">Part 1</span>起きたこと</div><div class="pd">公表資料と報道から確認できた事実を記録します。確定した事実・報道にとどまる情報・公表されていない事項を区別して示します。評価や推奨はここには書きません。</div></div>
+<div id="s1"><div class="box unk"><div class=bt>公表されていない・確定していないこと<span class=bc>5</span></div><ul><li><span class=ui>実際の攻撃に使われた形跡の有無</span><span class="b rsn">公表されていない</span><div class=sm>**出典1・2 のいずれにも悪用の観測に関する記述は無い**（本記録の確認）〈重要〉。 **出典3 も「過去に悪用された証拠はない」と伝えている**（本記録の訳。原文英語）。 **本記録は CISA の KEV カタログ（2026年12月30日版・catalogVersion 2026.12.30）を 取得し、CVE-2026-157642 が収載されていないことを確認した。**</div></li><li><span class=ui>Ikotas Labs の公式アドバイザリの所在</span><span class="b rsn">探索したが未発見</span><div class=sm>**2026年12月31日時点で、ウェブ検索・直接取得のいずれでも 同社のアドバイザリ本体の URL を特定できなかった**（本記録の明示）〈重要〉〈齟齬3〉—— **技術的な説明（再構築時にトランスポートヘッダの位置を誤る、 ファイアウォールが許可判定する一方で TCP スタックは実際のポートを読む）の引用は、 すべて出典3（報道）が引用した同社の文章を経由している。** **NVD（nvd.nist.gov）と cve.org も、この CVE のレコード本文を返さなかった。**</div></li><li><span class=ui>影響を受けるホストの規模（インターネットに露出した IPv6 ホスト数）</span><span class="b rsn">公表されていない</span><div class=sm>**出典1・2・3 のいずれにも台数・規模の推計は無い**（本記録の確認）。 **出典3 は「事実上ほぼ全ての Linux ディストリビューションに影響しうる」と述べる一方、 成立には「インターネットから断片化 IPv6 パケットが未修正ホストへ届くこと」と 「ファイアウォールが他にどの通信を許可しているか」が要ると明示している** （本記録の訳。原文英語）〈重要〉—— **条件が2つ付くため、影響台数と実際に迂回しうる台数は一致しない**（本記録の整理）。</div></li><li><span class=ui>報告から公表までの期間</span><span class="b rsn">公表されていない</span><div class=sm>**出典3 は「先週パッチを提出した」とのみ述べ、報告日を示していない** （本記録の確認）——**受付から修正・公表までの時間は測れない。**</div></li><li><span class=ui>脆弱性が混入した起点のカーネル版</span><span class="b rsn">検証できない</span><div class=sm>**出典1・2 に混入時期の記載は無い**（本記録の確認）。 **出典3 の「12年前」という表現が唯一の手がかりだが、 一次資料で起点の版を確認できない**（本記録の明示）〈重要〉—— **このため本記録は、年数の出所を「報道が示した値」、確からしさを「約」として置いている。**</div></li></ul></div></div>
+<div class="blk " id="s2"><h3>関係した組織</h3><div class=orgs><div class=org><div class=org-h><span class=org-n>Linux カーネル開発コミュニティ（kernel.org）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Ikotas Labs（東京のセキュリティ企業）</span><span class="b role">発見・通報した主体</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Canonical（Ubuntu Security Team）</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div><div class=org><div class=org-h><span class=org-n>Red Hat</span><span class="b role">製品・部品の供給元</span><span class="b lc">確認済</span></div><div class=org-b></div></div></div></div>
+<div class="blk " id="s3"><h3>主な数値</h3><div class="blknote">各数値には確度（確定／約／最大）と出所（公表値／報道値／本記録の算出）を付しています。</div><div class=figs><div class=fig><div class=fh><span class=fl>脆弱性が存在していた年数（報道の表現）</span><span class="b conf">約</span><span class="b org">報道値</span></div><div class=fv>12<span class=fu>年</span></div><div class=fn>**出典3 は「A 12-year-old Linux kernel security flaw」と表現している** （本記録の訳。原文英語）。 **一次資料（出典1・2）には混入時期の記載が無く、 本記録は起点のカーネル版を確認できていない**（本記録の明示）〈重要〉—— **ウェブ検索の過程では「3.13 以降」とする第三者サイトの記述も見かけたが、 一次資料で裏が取れないため採用しない**（本記録の判断）。 **出所を「報道が示した値」、確からしさを「約」としたのはこのためである。**</div></div><div class=fig><div class=fh><span class=fl>修正が入ったカーネル系列の数</span><span class="b conf">確定</span><span class="b org">本記録の算出</span></div><div class=fv>5<span class=fu>系列</span></div><div class=fn>**6.6.166／6.12.123／6.18.69／7.3.10／7.4 の5系列である**（出典3。本記録の計数）—— **長期保守版を含む複数系列に同時にバックポートされており、 対象が広いことを示す**（本記録の整理）。</div></div></div></div>
+<section id="s4"><h2>ファイアウォールと TCP スタックが同じパケットの別の場所を読む<span class="b slot">原因・手口</span><span class=srcs>出典 [1] [3]</span></h2><p>Ubuntu の記述が、不備の所在をもっとも端的に示している（出典1。原文英語）。</p>
+<blockquote>
+<p>nf_ct_frag6_reasm() resets the transport header to the fragment header（nf_ct_frag6_reasm() がトランスポートヘッダをフラグメントヘッダに再設定する。本記録の訳）</p>
+</blockquote>
+<p>前段に IPv6 拡張ヘッダがある場合、この再設定によってスタックが混乱しうる（出典1）。修正は、<strong>フラグメント処理の時点ではトランスポートヘッダを使わず、再構築が終わってから調整する</strong>方式への変更である（出典1）。</p>
+<p>Ikotas Labs の説明を重ねると、何が起きるかが具体になる（出典3 が引用。本記録の訳。原文英語）。</p>
+<blockquote>
+<p>ホストファイアウォールは、プロトコルや宛先ポートといったフィールドを見て通してよいかを判断する。カーネルが特定の拡張ヘッダを含む IPv6 パケットを再構築するとき、宛先ポートを保持するトランスポートヘッダの位置を誤って記録することがある。攻撃者はこのずれを悪用して、ファイアウォールが許可する通信に一致させられる。サーバの TCP スタックは同じパケットから実際の宛先ポートを読み取る。</p>
+</blockquote>
+<p><strong>つまり、同じパケットについて「判定する側」と「処理する側」が別の場所を読む</strong>（本記録の整理）〈重要〉。ルールは有効なまま、通信だけが通る。ログ上もルールは「機能している」ように見えるため、<strong>遮断できていないことに気づく手がかりが乏しい</strong>（本記録の評価）。</p>
+<p>これは <code>ip6tables</code>／<code>nftables</code> の書き方の問題ではない。ルールが参照するデータそのものがずれているため、<strong>ルールをどれだけ厳しく書いても防げない</strong>（本記録の評価）。</p></section>
+<section id="s5"><h2>Red Hat は「DoS」と書き、研究者は「ファイアウォール迂回」と書いている<span class="b slot">評価・解釈</span><span class=srcs>出典 [1] [2] [3]</span></h2><p>同じ CVE について、一次資料の記述が食い違っている〈齟齬1〉。</p>
+<p><strong>Red Hat（出典2）</strong>——「リモートの攻撃者が、拡張ヘッダを含む細工された IPv6 フラグメントを送ると、トランスポートヘッダの処理でネットワークスタックが混乱し、システムの不安定化やサービス拒否（DoS）が起こる可能性がある」。CVSS 3.1 は 7.6（<code>AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:H</code>）、CWE-843。<strong>可用性への影響が H で、機密性・完全性は L である</strong>（出典2）。</p>
+<p><strong>Ikotas Labs（出典3 が引用）</strong>——ホストファイアウォールの遮断を回避して、保護されたサービスへ接続できる。実証では OpenSSH へのログインまで到達している（出典3）。</p>
+<p><strong>どちらかが誤っているとは限らない</strong>（本記録の評価）〈重要〉。ひとつの不備から複数の帰結が出ることはあり、ベンダーが自社製品の構成で確認できた影響だけを書く作法もある。ただし実務上は、<strong>読んだ資料によって対応の緊急度が変わってしまう</strong>（本記録の指摘）。</p>
+<ul>
+<li>Red Hat だけを読んだ運用者は「DoS のリスク」として扱う</li>
+<li>報道だけを読んだ運用者は「ファイアウォールが効いていない」として扱う</li>
+</ul>
+<p>さらに Red Hat のベクターは必要権限を <code>PR:L</code>（低）としており、<strong>出典3 が描く「リモートの未認証攻撃者」という像と整合しない</strong>〈齟齬2〉（本記録の指摘）。</p>
+<p>本記録の立場は次のとおりである（本記録の評価）。<strong>影響の確定は Ikotas Labs のアドバイザリ本体か NVD の評価を待つべきだが、対応（カーネル更新）はどちらの読み方でも同じである。</strong>迷うべきは緩和策の選択であって、更新そのものではない。</p></section>
+<section id="s6"><h2>緩和策としての IPv6 無効化は、副作用のほうが大きいことがある<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [2] [3]</span></h2><p>公表されている暫定の緩和策は IPv6 のパケット処理の無効化である（出典1・2・3）。</p>
+<pre><code>net.ipv6.conf.all.disable_ipv6 = 1
+net.ipv6.conf.default.disable_ipv6 = 1
+</code></pre>
+<p>Red Hat は永続化の方法（<code>/etc/sysctl.d/99-disable-ipv6.conf</code>）を示すと同時に、次の警告を添えている（出典3 が引用。本記録の訳。原文英語）〈重要〉。</p>
+<blockquote>
+<p>IPv6 を無効化すると、システム全体で IPv6 のネットワーク機能がすべて無効になり、IPv6 インタフェースや IPv6 のループバック接続に依存するアプリケーション・サービス・コンテナ網が壊れる。</p>
+</blockquote>
+<p>加えて、設定変更によって現在のネットワーク接続が切断されることがあるとも注意している（出典2）。</p>
+<p><strong>この緩和策の重さは、環境によって桁違いに変わる</strong>（本記録の評価）。</p>
+<ul>
+<li>IPv6 を使っていないホスト — 無効化の実害はほぼ無い</li>
+<li>コンテナ基盤 — <code>::1</code> への接続を前提にした実装があると、無効化で壊れる</li>
+<li>クラウド上のホスト — メタデータや内部名前解決が IPv6 を使う構成がある</li>
+</ul>
+<p><strong>つまり「緩和策がある」ことは「すぐ打てる」を意味しない</strong>（本記録の整理）。本件で先に決めるべきは、<strong>自環境のどのホストが IPv6 を実際に使っているかという棚卸し</strong>である（本記録の推奨）。棚卸しができていれば、無効化してよいホストと更新を待つホストを分けられる。</p></section>
+<section id="s7"><h2>22.04 LTS 以前には、まだ「更新する」という選択肢が無い<span class="b slot">対策・注意喚起</span><span class=srcs>出典 [1] [3]</span></h2><p>Ubuntu の状態表（出典1・2026年12月31日時点で本記録が確認）は次のとおりである。</p>
+<table>
+<thead>
+<tr>
+<th>リリース</th>
+<th>状態</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>26.10 (stonking)</td>
+<td>修正作業中（7.3.0-28.28）</td>
+</tr>
+<tr>
+<td>26.04 LTS (resolute)</td>
+<td>修正作業中（7.0.0-61.61）</td>
+</tr>
+<tr>
+<td>24.04 LTS (noble)</td>
+<td>修正作業中（6.8.0-166.166）</td>
+</tr>
+<tr>
+<td>22.04 LTS (jammy)</td>
+<td>Vulnerable</td>
+</tr>
+<tr>
+<td>20.04 LTS (focal)</td>
+<td>Vulnerable</td>
+</tr>
+<tr>
+<td>18.04 LTS (bionic)</td>
+<td>Vulnerable</td>
+</tr>
+<tr>
+<td>16.04 LTS (xenial)</td>
+<td>Vulnerable</td>
+</tr>
+<tr>
+<td>14.04 LTS (trusty)</td>
+<td>標準サポート終了のため対象外</td>
+</tr>
+</tbody>
+</table>
+<p>派生カーネル（<code>linux-aws</code>・<code>linux-azure</code>・<code>linux-gcp</code>・<code>linux-oracle</code>・<code>linux-fips</code> 等）も多くが Vulnerable と記載されている（出典1）〈重要〉。</p>
+<p><strong>優先度は Medium とされており、修正済みバージョンの確定記載はまだ無い</strong>（出典1）。</p>
+<p>ここから読めることは2つある（本記録の評価）。</p>
+<ol>
+<li><strong>上流で修正が出ていることと、自分の環境に修正が届くことは別である。</strong>修正は 6.6.166／6.12.123／6.18.69／7.3.10／7.4 に入っている（出典3）が、ディストリビューションのバックポートはこれから進む。</li>
+<li><strong>クラウド向けの派生カーネルは遅れがちである。</strong> <code>linux-aws</code> 等を使うインスタンスでは、汎用カーネルの対応予定だけを見ていると実態を読み違える。</li>
+</ol>
+<p>したがって確認すべきは上流の版番号ではなく、<strong>自分が動かしているカーネルパッケージ（<code>uname -r</code> と <code>apt policy linux-image-...</code>）の状態</strong>である（本記録の推奨）。</p></section>
+<section id="s8"><h2>発見者のアドバイザリ本体に、本記録は到達できていない<span class="b slot">未確定事項</span><span class=srcs>出典 [1] [2] [3]</span></h2><p>本記録の素材には、ひとつ埋まっていない穴がある（本記録の明示）〈重要〉〈齟齬3〉。</p>
+<ul>
+<li><strong>Ikotas Labs の公式アドバイザリ</strong> — 2026年12月31日時点で、ウェブ検索・直接取得のいずれでも URL を特定できなかった〈未確定2〉</li>
+<li><strong>NVD（nvd.nist.gov/vuln/detail/CVE-2026-157642）</strong> — レコード本文を返さなかった</li>
+<li><strong>cve.org（CVERecord?id=CVE-2026-157642）</strong> — 同じくレコード本文を返さなかった</li>
+<li><strong>CISA KEV（2026年12月30日版）</strong> — CVE-2026-157642 は収載されていない</li>
+</ul>
+<p>このため、<strong>技術的な説明の引用はすべて出典3（報道）が引用した同社の文章を経由している</strong>（本記録の明示）。裏取りできたのは、Ubuntu（出典1）と Red Hat（出典2）という<strong>ディストリビューション側の一次資料</strong>までである。</p>
+<p>本DBがこれを明記するのは、引用の鎖の長さが評価の確度を決めるためである（本記録の整理）。<strong>「nf_ct_frag6_reasm() がトランスポートヘッダを再設定する」という不備の所在はUbuntu（出典1）で裏が取れている。</strong> <strong>「ファイアウォールを迂回して SSH に到達できる」という影響は、報道経由の研究者の主張であり、一次資料では Red Hat が別の表現（DoS）を使っている</strong>〈齟齬1〉。</p>
+<p>読者が自組織で判断するときは、この2つを分けて扱うのが安全である（本記録の推奨）。</p></section>
+<div class="blk " id="s9"><h3>事案の詳細</h3><div class=twrap><table class="g dt"><tbody><tr><th>影響を受けたシステム</th><td><div class=sub><b>名称:</b> Linux カーネル Netfilter サブシステム（nf_conntrack_reasm / nf_ct_frag6_reasm()）　<b>ベンダー:</b> Linux カーネル開発コミュニティ（kernel.org）　<b>CVE番号:</b> CVE-2026-157642　<b>バージョン:</b> **修正が入ったのは Linux 6.6.166／6.12.123／6.18.69／7.3.10／7.4 である**（出典3）。 **Ubuntu の状態（出典1）: 26.10（7.3.0-28.28）・26.04 LTS（7.0.0-61.61）・ 24.04 LTS（6.8.0-166.166）は修正作業中。 22.04 LTS・20.04 LTS・18.04 LTS・16.04 LTS は Vulnerable。 14.04 LTS は標準サポート終了のため対象外。 linux-aws／linux-azure／linux-gcp／linux-oracle／linux-fips 等の派生カーネルも 多くが Vulnerable と記載されている**〈重要〉。 **Red Hat のページには影響製品と状態の表が無い**（出典2。本記録の確認）。 **混入の起点となった版は公表されていない**〈未確定5〉。　<b>概要:</b> **IPv6 断片化パケットの再構築時にトランスポートヘッダの位置を誤って記録する不備** （出典1・3）—— **Ubuntu は「nf_ct_frag6_reasm() resets the transport header to the fragment header」 と記述し、前段に IPv6 拡張ヘッダがある場合にスタックが混乱しうるとしている** （出典1。原文英語）。 **Red Hat は CWE-843（互換性のない型によるリソースへのアクセス）を付している**（出典2）。　<b>症状:</b> **Ikotas Labs の説明（出典3 が引用。本記録の訳。原文英語）**〈重要〉—— **「Linux のホストファイアウォールは、パケットを通してよいか判断するために プロトコルや宛先ポートといったフィールドを確認する。 特定の拡張ヘッダを含む IPv6 パケットをカーネルが再構築するとき、 宛先ポートを保持するトランスポートヘッダの位置を誤って記録することがある」**。 **「攻撃者はこのずれを悪用して、ファイアウォールが許可する通信に一致させられる。 サーバの TCP スタックは同じパケットから実際の宛先ポートを読み取る。 これにより、外部接続を遮断するルールが有効なまま、 保護されたサービスへ接続できてしまう」**。 **一方 Red Hat の記述は「ネットワークスタックが混乱し、 システムの不安定化やサービス拒否（DoS）が起こる可能性がある」である**（出典2）〈齟齬1〉。　<b>手法:</b> **実証は Ubuntu 24.04 LTS サーバ（Linux 6.8.0-147-generic）に対して行われた**（出典3）。 **ip6tables で ICMPv6 の制御通信を許可しつつ TCP 2222 への外部接続を明示的に DROP した 状態で、通常の接続試行はタイムアウトしたのに対し、 BunkerBuster 経由の通信は遮断を回避して OpenSSH のバナーを返し、 一般ユーザーとしてログインできた**（出典3）〈重要〉。 **Arch Linux でも再現している**（出典3）。 **実証コードは公開されていない**（本記録の確認）。　<b>内容:</b> **窃取されるデータがあるわけではない**（本記録の整理）—— **得られるのは「遮断しているはずのサービスへの到達性」である。** **サービス自身の認証は依然として突破する必要がある**（本記録の評価）〈重要〉。 **Red Hat の CVSS では機密性 L／完全性 L／可用性 H と評価されている**（出典2）。　<b>preconditions:</b> **出典3 が明示する前提は2つである**（本記録の訳。原文英語）〈重要〉—— **①インターネットから断片化された IPv6 パケットが未修正の Linux ホストへ届くこと、 ②ファイアウォールが他にどの通信を許可しているかに依存すること。** **Red Hat の CVSS ベクターは AV:N/AC:L/PR:L/UI:N であり、 必要な権限を L（低）としている**（出典2）〈齟齬2〉—— **出典3 が描く「リモートの未認証攻撃者」という像と整合しない**（本記録の指摘）。</div></td></tr><tr><th>緩和策</th><td><div class=sub><b>手順:</b> **修正済みカーネル（6.6.166／6.12.123／6.18.69／7.3.10／7.4、 またはディストリビューションのバックポート版）へ更新する**（出典1・3）。　<b>副作用:</b> **カーネル更新は原則として再起動が要る**（本記録の評価）—— **稼働中のサービスを止められない環境では、適用計画が要る。** **Ubuntu の LTS では22.04 以前が Vulnerable のままであり、 2026年12月31日時点で「更新する」という選択肢自体が無いリリースがある**（出典1）〈重要〉。</div><div class=sub><b>手順:</b> **暫定の緩和策として IPv6 のパケット処理を無効化する**（出典1・2・3）—— **net.ipv6.conf.all.disable_ipv6 = 1 および net.ipv6.conf.default.disable_ipv6 = 1。 永続化は /etc/sysctl.d/99-disable-ipv6.conf に記述する**（出典2）。　<b>副作用:</b> **Red Hat の警告（出典3 が引用。本記録の訳。原文英語）**〈重要〉—— **「IPv6 を無効化すると、システム全体で IPv6 のネットワーク機能がすべて無効になり、 IPv6 インタフェースや IPv6 のループバック接続に依存する アプリケーション・サービス・コンテナ網が壊れる」。** **Red Hat はさらに、設定変更によって現在のネットワーク接続が切断されることがあると 注意している**（出典2）。 **コンテナ基盤では IPv6 ループバックに依存する実装が珍しくないため、 副作用の確認なしに一斉適用すると障害になる**（本記録の評価）。</div><div class=sub><b>手順:</b> **ホストファイアウォールだけに依存せず、 上位のネットワーク境界（ルータ・クラウドのセキュリティグループ）でも 同じ遮断を二重にかける**（本記録の推奨）。　<b>副作用:</b> **ルールを2か所で持つことになり、整合の維持に手間が増える**（本記録の評価）—— **ただし本件のように「ホスト側の判定がずれる」種類の不備は、 層を分けていれば影響を受けない**（本記録の評価）〈重要〉。</div><div class=sub><b>手順:</b> **境界で断片化された IPv6 パケットの扱いを確認する**（本記録の推奨）—— **成立の前提が「インターネットから断片化 IPv6 パケットが届くこと」である**（出典3）。　<b>副作用:</b> **IPv6 の断片を一律に落とすと、経路 MTU が小さい経路からの正当な通信や 一部の DNS 応答が届かなくなる場合がある**（本記録の評価）—— **影響の確認なしに実施しない。**</div><span class="b rsn">stated</span></td></tr></tbody></table></div></div>
+<div class="blk " id="s10"><h3>経過</h3><div class=twrap><table class=g><tbody><tr><td class="sm nowrap tw">2026年12月（公表の前週。日付は非公表）</td><td class=nowrap><span class="b kind">外部からの指摘・通報</span></td><td>**Ikotas Labs がカーネル開発者へ脆弱性を報告し、上流向けのパッチを提出した**（出典3）—— **「submitted a patch last week」とされるのみで、 報告日・受理日は示されていない**（出典3。本記録の訳。原文英語）〈未確定4〉。</td></tr><tr><td class="sm nowrap tw">2026年12月28日（月）</td><td class=nowrap><span class="b kind">公表</span></td><td>**BunkerBuster（CVE-2026-157642）が公表された**（出典3）—— **Ubuntu と Arch Linux での再現、 Ubuntu 24.04 LTS（Linux 6.8.0-147-generic）に対する実証動画 （ip6tables で TCP 2222 への外部接続を DROP した状態で OpenSSH のバナーを取得し、 一般ユーザーとしてログイン）が示された**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年12月30日（水）</td><td class=nowrap><span class="b kind">報道・レポート公開</span></td><td>**BleepingComputer が本件を報じた**（出典3）—— **修正済みカーネル（6.6.166／6.12.123／6.18.69／7.3.10／7.4）と、 暫定緩和策としての IPv6 無効化、および Red Hat による副作用の警告を伝えている**（出典3）。</td></tr><tr><td class="sm nowrap tw">2026年12月31日（木）</td><td class=nowrap><span class="b kind">本記録の作成者による観測（現況確認）</span></td><td>**本記録の作成者が Ubuntu（出典1）と Red Hat（出典2）の CVE ページを取得して確認した** ——**Ubuntu は優先度 Medium、22.04 LTS／20.04 LTS／18.04 LTS／16.04 LTS を Vulnerable のままとし、24.04 LTS・26.04 LTS・26.10 を修正作業中としている。** **Red Hat は CVSS 7.6（暫定）・CWE-843 を付し、影響を不安定化・DoS と記述している。** **NVD と cve.org にはレコード本文が無く、 CISA の KEV カタログ（2026年12月30日版）にも収載されていない**（本記録の確認）〈重要〉。</td></tr></tbody></table></div></div>
+<div id="s11"><div class="box disc"><div class=bt>資料間の食い違い・留保<span class=bc>5</span></div><ul><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>Red Hat は影響を「不安定化・DoS」と記述し、研究者は「ファイアウォール迂回」と説明している</span><div class=sm>**出典2（Red Hat）の記述は「ネットワークスタックが混乱し、 システムの不安定化やサービス拒否（DoS）が起こる可能性がある」であり、 ファイアウォール迂回という表現を用いていない**（本記録の確認）〈重要〉。 **CVSS の影響指標も機密性 L／完全性 L／可用性 H で、可用性に寄っている**（出典2）。 **一方、出典3 が引用する Ikotas Labs の説明は 「遮断するルールが有効なまま保護されたサービスへ接続できる」であり、 実証では OpenSSH へのログインまで到達している**（本記録の訳。原文英語）。 **出典1（Ubuntu）は不備の所在（トランスポートヘッダの再設定）のみを述べ、 影響の帰結を書いていない**（本記録の確認）。 **本記録はどちらが誤りとも判定しない**（本記録の留保）—— **ひとつの不備から複数の帰結が出ることはあり、 ベンダーが自社構成で確認できた影響だけを書く作法もある。** **ただし読んだ資料によって対応の緊急度が変わる点は実務上の問題である**（本記録の指摘）。</div></li><li><span class="b dk">発表・報道間の食い違い</span><span class=ui>必要権限の評価が一次資料と報道で整合しない</span><div class=sm>**出典2（Red Hat）の CVSS ベクターは AV:N/AC:L/PR:L/UI:N であり、 必要な権限を L（低）としている**（本記録の確認）〈重要〉。 **一方、出典3 は「remote attackers」がホストファイアウォールのルールを迂回して 内部サービスへ到達できると説明しており、認証や権限を前提にしていない** （本記録の訳。原文英語）。 **NVD と cve.org にレコード本文が無いため、第三者による評価で突き合わせることができない** （本記録の明示）。 **この差は、社内で重大度を決めるときに直接効く**（本記録の評価）—— **PR:L を採れば「侵入後の問題」、PR:N と読めば「境界の問題」になる。**</div></li><li><span class="b dk">裏取りできていない</span><span class=ui>Ikotas Labs の公式アドバイザリに本記録は到達できていない</span><div class=sm>**2026年12月31日時点で、ウェブ検索・直接取得のいずれでも 同社のアドバイザリ本体の URL を特定できなかった**（本記録の明示）〈重要〉〈未確定2〉。 **NVD（nvd.nist.gov）と cve.org も CVE-2026-157642 のレコード本文を返さなかった。** **このため、不備の仕組みと影響に関する研究者の説明は、 すべて出典3（報道）が引用した文章を経由している。** **裏が取れているのは、出典1（Ubuntu）が記述する不備の所在 （nf_ct_frag6_reasm() がトランスポートヘッダをフラグメントヘッダに再設定する）と、 出典2（Red Hat）の CVSS・CWE・緩和策までである。**</div></li><li><span class="b dk">一次資料に裏付けなし</span><span class=ui>脆弱性の年数（12年）を一次資料で確認できていない</span><div class=sm>**出典3 は「A 12-year-old Linux kernel security flaw」と表現している** （本記録の訳。原文英語）。 **出典1・2 に混入時期の記載は無い**（本記録の確認）〈未確定5〉。 **ウェブ検索の過程で「3.13 以降が影響」とする第三者サイトの記述を見かけたが、 一次資料で裏が取れないため本記録は採用しない**（本記録の判断）〈重要〉。 **本記録は年数を数値として残しつつ、出所を「報道が示した値」、 確からしさを「約」として置いている。**</div></li><li><span class="b dk">本記録による推定</span><span class=ui>検索結果には同種の別の CVE が混在しており、取り違えやすい</span><div class=sm>**本記録の調査過程で、Netfilter の IPv6 ファイアウォール迂回として CVE-2026-139281（21年前の conntrack の不備）や CVE-2026-46244 が 検索結果に現れた**（本記録の確認）〈重要〉。 **いずれも本件（CVE-2026-157642）とは別の CVE である**（本記録の判断）—— **症状の説明が似ているため、社内での起票や照合の際に取り違える危険がある。** **本記録が扱うのは CVE-2026-157642 のみであり、 他の CVE との関係（同根か別件か）は公表されていない。**</div></li></ul></div></div>
+<div class="part p2" id="part2"><div class="ph"><span class="pn">Part 2</span>ここから学べること</div><div class="pd">上の事実をもとにした本記録の評価・示唆です。<b>当事者が述べたことではありません。</b>読者は日本の CISO・セキュリティ技術者を想定しています。</div></div>
+<div class="blk " id="s12"><h3>波及の構造</h3><div class="blknote">事案の構造を図にしたものです。数値は公表値に基づきます。</div><div class=dia><div class=diat>再構築でずれたヘッダ位置により、ファイアウォールと TCP スタックが別のポートを読む</div><div class=svgwrap><svg viewBox="0 0 1202 174" width="100%" preserveAspectRatio="xMidYMid meet" role="img"><path d="M166,87.0 C193.0,87.0 193.0,87.0 220,87.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M370,87.0 C397.0,87.0 397.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,48.0 C601.0,48.0 601.0,48.0 628,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,48.0 C805.0,48.0 805.0,48.0 832,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,48.0 C805.0,48.0 805.0,126.0 832,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,48.0 C1009.0,48.0 1009.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M982,126.0 C1009.0,126.0 1009.0,48.0 1036,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,48.0 C907.0,48.0 907.0,126.0 1036,126.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M778,126.0 C703.0,126.0 703.0,48.0 628,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><path d="M574,119.0 C499.0,119.0 499.0,48.0 424,48.0" fill="none" stroke="#2e3250" stroke-width="1.4"/><rect x="16" y="55.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="91.0" y="77.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">攻撃者（インターネット側</text><text x="91.0" y="91.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">。未認証とされる／Red</text><text x="91.0" y="105.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> Hat は PR:L…</text><rect x="220" y="62.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#ffcc80" stroke-width="1.4"/><text x="295.0" y="84.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">拡張ヘッダを含む断片化 </text><text x="295.0" y="98.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">IPv6 パケット</text><rect x="424" y="23.0" width="150" height="50" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="499.0" y="45.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">境界（断片化 IPv6 </text><text x="499.0" y="59.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">が通過することが前提）</text><rect x="628" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">nf_ct_frag6_</text><text x="703.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">reasm()（トランス</text><text x="703.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ポートヘッダをフラグメ…</text><rect x="832" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ホストファイアウォール（</text><text x="907.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">誤った位置の宛先ポートで</text><text x="907.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">許可判定）</text><rect x="832" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="907.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">TCP スタック（同じパ</text><text x="907.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ケットから実際の宛先ポー</text><text x="907.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">トを読む）</text><rect x="1036" y="16.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1111.0" y="38.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">遮断されているはずのサー</text><text x="1111.0" y="52.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">ビス（実証では TCP </text><text x="1111.0" y="66.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">2222 の Open…</text><rect x="1036" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#64b5f6" stroke-width="1.4"/><text x="1111.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">スタックの混乱・不安定化</text><text x="1111.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">／DoS（Red Hat</text><text x="1111.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5"> の記述）</text><rect x="628" y="94.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="703.0" y="116.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">修正版カーネル 6.6.</text><text x="703.0" y="130.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">166／6.12.123</text><text x="703.0" y="144.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">／6.18.69／7.…</text><rect x="424" y="87.0" width="150" height="64" rx="6" fill="#1a1d27" stroke="#f48fb1" stroke-width="1.4"/><text x="499.0" y="109.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">緩和策（IPv6 無効化</text><text x="499.0" y="123.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">。コンテナ網等が壊れる副</text><text x="499.0" y="137.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5">作用あり）</text></svg></div><div class=fn>公表資料（出典1・2・3）から、BunkerBuster が成立する経路を整理した図である （整理は本記録）。 **点線は、一次資料で裏が取れていない部分である。** **「ファイアウォール迂回」という影響は研究者の主張（出典3 経由）であり、 Red Hat（出典2）は同じ不備の影響を「不安定化・DoS」と記述している**〈齟齬1〉。 **実証は Ubuntu 24.04 LTS（6.8.0-147-generic）と Arch Linux で行われた**（出典3）。 **実際の攻撃は確認されていない**〈未確定1〉。</div></div></div>
+<div class="blk " id="s13"><h3>どこで止められたか</h3><div class="blknote">段階ごとに検知の機会があったか、どの対策があれば効きえたかを整理したものです。「効きえた対策」は本記録の評価であり、当事者が述べたものではありません。</div><div class="absent">公表された情報では攻撃の段階を分解できないため、段階ごとの検知機会と対策は整理できていません。外部からの攻撃ではない事案では、この節は該当しません。</div></div>
+<div class="blk " id="s14"><h3>対応の評価</h3><div class="blknote">評価材料がない判断は「評価材料なし」としています。結果論で断じないための区分です。</div><div class="absent">対応の巧拙を評価できる材料が公表資料から得られていません。</div></div>
+<div id="s15"><div class=less><div class=lesst>CISO・経営層への示唆</div><ul><li><div class=lp>ホストファイアウォールを唯一の遮断層にしていると、 ルールが正しくても遮断が効かない事態が起こりうる。層を分ける。</div><div class=lw>**本件は、ファイアウォールが判定に使うデータそのものがずれる不備である** （出典1・3）〈重要〉—— **ルールをどれだけ厳しく書いても防げず、 ログ上はルールが機能しているように見える**（本記録の評価）。 **実証では ip6tables で DROP しているポートに OpenSSH で到達している**（出典3）。</div><div class=la><b>取るべき行動</b> **インターネットに面したホストについて、 遮断がホスト側だけに依存していないかを棚卸しする。** **クラウドのセキュリティグループ・ネットワーク ACL・境界ルータのいずれかで 同じ遮断を二重にかける。**</div></li><li><div class=lp>「上流で修正が出た」と「自社の環境に修正が届いた」は別の話である。 報告は後者で行う。</div><div class=lw>**修正は 6.6.166／6.12.123／6.18.69／7.3.10／7.4 に入っている**（出典3）が、 **Ubuntu の 22.04 LTS 以前は2026年12月31日時点で Vulnerable のままであり、 24.04 LTS・26.04 LTS・26.10 も「修正作業中」である**（出典1）〈重要〉。 **クラウド向け派生カーネル（linux-aws 等）も多くが Vulnerable と記載されている**（出典1）。</div><div class=la><b>取るべき行動</b> **脆弱性の対応状況を「上流の修正版が出たか」ではなく 「自社が動かしているカーネルパッケージの版が修正済みか」で管理する。** **派生カーネルを使うインスタンスを別枠で集計する。**</div></li><li><div class=lp>緩和策が示されていても、副作用が大きければ打てない。 「緩和策あり」を対応済みと読まない。</div><div class=lw>**示されている暫定策は IPv6 の無効化のみである**（出典1・2・3）—— **Red Hat は「IPv6 に依存するアプリケーション・サービス・コンテナ網が壊れる」 「現在のネットワーク接続が切断されることがある」と警告している**（出典2・3）〈重要〉。</div><div class=la><b>取るべき行動</b> **自社のホストのうち IPv6 を実際に使っているものを棚卸しし、 「無効化してよいホスト」と「更新を待つホスト」を分けた一覧を作る。** **棚卸しができるまで一斉適用しない。**</div></li><li><div class=lp>同じ CVE でも、読む資料によって影響の記述が変わる。 判断の根拠にした資料を記録に残す。</div><div class=lw>**Red Hat は影響を「不安定化・DoS」と記述し（出典2）、 研究者は「ファイアウォール迂回」と説明している（出典3）**〈齟齬1〉〈重要〉。 **必要権限も Red Hat は PR:L とし、報道が描く未認証リモートの像と整合しない** 〈齟齬2〉（本記録の指摘）。</div><div class=la><b>取るべき行動</b> **脆弱性の起票に「どの資料のどの記述を根拠に重大度を決めたか」の欄を設け、 後から評価が変わったときに再判定できる状態にする。**</div></li></ul></div></div>
+<div id="s16"><div class=less><div class=lesst>セキュリティ技術者への示唆</div><ul><li><div class=lp>境界で IPv6 の断片化パケットがどう扱われているかを確認する。 本件の成立条件のひとつがそこにある。</div><div class=lw>**出典3 は成立の前提として「インターネットから断片化 IPv6 パケットが 未修正ホストへ届くこと」を明示している**（本記録の訳。原文英語）〈重要〉—— **届かない経路では、脆弱性があっても本件の形では悪用されない**（本記録の整理）。</div><div class=la><b>取るべき行動</b> **インターネットに面したセグメントについて、 IPv6 フラグメントが境界を通過するかを確認する。** **一律に落とす前に、経路 MTU が小さい経路からの通信や DNS 応答への影響を検証する。**</div></li><li><div class=lp>確認するのは `uname -r` と実際に入っているカーネルパッケージの版であって、 上流の版番号ではない。</div><div class=lw>**Ubuntu の状態は 24.04 LTS が 6.8.0-166.166 で修正作業中、 22.04 LTS 以前は Vulnerable である**（出典1）〈重要〉—— **実証されたのは 6.8.0-147-generic であり、 同じ 24.04 でも版によって状態が違う**（出典3）。</div><div class=la><b>取るべき行動</b> **対象ホストで `uname -r` を集計し、 ディストリビューションの CVE ページに記載された修正版と突き合わせる。** **linux-aws／linux-azure／linux-gcp／linux-oracle／linux-fips を使うホストは 個別に状態を確認する。**</div></li><li><div class=lp>ファイアウォールのルールが「効いている」ことを、ルールの存在ではなく 外形の到達性で確かめる。</div><div class=lw>**本件ではルールが有効なまま通信だけが通る**（出典1・3）〈重要〉—— **`ip6tables -L` の出力を見ても異常は分からない**（本記録の評価）。 **実証でも、通常の接続はタイムアウトし、細工した通信だけが通っている**（出典3）。</div><div class=la><b>取るべき行動</b> **遮断しているはずのポートについて、 外部から実際に到達できないことを定期的に試験する（IPv4 と IPv6 の両方で）。** **ルールの棚卸しだけで遮断を保証しない。**</div></li><li><div class=lp>IPv6 を「使っていないつもり」のホストほど、ルールの整備が IPv4 に偏っている。 両プロトコルでルールの対称性を確認する。</div><div class=lw>**本件は IPv6 経路でのみ成立する**（出典1・3）—— **IPv6 を意識せず有効のまま運用しているホストでは、 ip6tables／nftables の inet 側のルールが手薄になりやすい**（本記録の評価）〈重要〉。</div><div class=la><b>取るべき行動</b> **各ホストで IPv6 が有効かを集計し、有効なホストについて IPv4 側と IPv6 側のルールが同じ遮断を表しているかを突き合わせる。** **使っていないなら無効化する（本件の緩和策にもなる）。**</div></li><li><div class=lp>コンテナ基盤で IPv6 を無効化する前に、`::1` 依存を洗い出す。</div><div class=lw>**Red Hat は「IPv6 のループバック接続に依存するコンテナ網が壊れる」と 明示している**（出典2・3。本記録の訳。原文英語）〈重要〉—— **緩和策の実施そのものが障害になりうる。**</div><div class=la><b>取るべき行動</b> **コンテナ基盤では、緩和策の適用前に ①`::1` への接続を前提にした設定 ②IPv6 を使うサービスメッシュ・DNS を洗い出し、検証環境で無効化の影響を確認する。**</div></li></ul></div></div>
+<div class="blk " id="s17"><h3>自組織に当てはまるか</h3><div class="blknote">該当する項目があれば、この事案と同じ構図が自組織でも成立しうることを意味します。</div><div class=twrap><table class=g><thead><tr><th>観点</th><th>自社に当てはまるか</th><th>該当する場合に何が起きうるか</th></tr></thead><tbody><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> インターネットに面した Linux ホストがあり、IPv6 が有効で、 ホストファイアウォール（iptables／nftables／firewalld）で 特定のポートへの外部接続を遮断している。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> ホスト側の遮断に加えて、クラウドのセキュリティグループ・ネットワーク ACL・ 境界ルータのいずれかで同じ遮断を二重にかけている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> Ubuntu 22.04 LTS 以前、またはクラウド向け派生カーネル （linux-aws／linux-azure／linux-gcp／linux-oracle／linux-fips）を使っている。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">システム構成</span></td><td><span class=chk>□</span> コンテナ基盤・サービスメッシュで IPv6 ループバック（::1）や IPv6 インタフェースに依存する実装がある。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 遮断しているはずのポートについて、外部からの到達性を定期的に試験する仕組みが無い。</td><td class=sm></td></tr><tr><td class=nowrap><span class="b axis">運用・監視</span></td><td><span class=chk>□</span> 各ホストで IPv6 が有効かどうかを集計できておらず、 IPv4 側と IPv6 側のファイアウォールルールの対称性を確認していない。</td><td class=sm></td></tr></tbody></table></div></div>
+<div class="blk " id="s18"><h3>出典</h3><div class=rg><div class=rgt>当事者の公表</div><ol><li><span class=rid>[1]</span> <span class=sm>2026年12月（公開日の明示なし。本記録の取得は12月31日） Canonical（Ubuntu Security Team）</span> <a href="https://ubuntu.com/security/CVE-2026-157642" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-157642 — Ubuntu Security</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**ディストリビューション側の一次資料。** 不備の所在（nf_conntrack_reasm／nf_ct_frag6_reasm() がトランスポートヘッダを フラグメントヘッダに再設定する）、修正方式（再構築後に調整する）、 優先度 Medium、リリースごとの状態（26.10・26.04 LTS・24.04 LTS は修正作業中、 22.04 LTS 以前は Vulnerable、14.04 LTS は対象外）、 派生カーネルの状態を含む。 **修正済みバージョンの確定記載は無く、作業中のバージョンのみ**（本記録の確認）。 **原文は英語。本記録中の引用は本記録の訳である。** 取得した記載内容は output/incidents_work/primary/20261230/INC-2026-1999__1.txt に保存した。）</span></li><li><span class=rid>[2]</span> <span class=sm>2026年12月（公開日の明示なし。本記録の取得は12月31日） Red Hat</span> <a href="https://access.redhat.com/security/cve/CVE-2026-157642" target="_blank" rel="noreferrer noopener nofollow">CVE-2026-157642 — Red Hat Customer Portal</a> <span class="b kind">脆弱性情報（JVN/CVE等）</span><span class=sm>（**ディストリビューション側の一次資料。** 影響の記述（ネットワークスタックが混乱し、システムの不安定化や DoS が起こりうる）、 CVSS 3.1 基本値 7.6（CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:L/A:H。Red Hat の暫定値。 NVD／cve.org のスコアは N/A）、CWE-843、Bugzilla 2607172 へのリンク、 緩和策（IPv6 の無効化と、その副作用・接続切断の警告）を含む。 **影響製品と状態の表はページ上に無い**（本記録の確認）。 **ファイアウォール迂回という表現を用いていない点が、出典3 と食い違う**〈齟齬1〉。 **原文は英語。本記録中の引用は本記録の訳である。** 取得した記載内容は output/incidents_work/primary/20261230/INC-2026-1999__1.txt に保存した。）</span></li></ol></div><div class=rg><div class=rgt>政府・監督官庁</div><ol><li><span class=rid>[4]</span> <span class=sm>2026年12月30日（catalogVersion 2026.12.30） CISA（米サイバーセキュリティ・インフラストラクチャセキュリティ庁）</span> <a href="https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" target="_blank" rel="noreferrer noopener nofollow">Known Exploited Vulnerabilities Catalog（JSON フィード）</a> <span class="b kind">統計・集計資料</span><span class=sm>（**本記録が悪用状況の確認に用いた照合先。** **2026年12月30日版（収載数 1,882 件）に CVE-2026-157642 は含まれていない** （本記録の確認）。 本件そのものの資料ではないため relevance は comparison とした。）</span></li></ol></div><div class=rg><div class=rgt>報道</div><ol><li><span class=rid>[3]</span> <span class=sm>2026年12月30日 BleepingComputer</span> <a href="https://www.bleepingcomputer.com/news/security/new-bunkerbuster-linux-kernel-flaw-lets-attackers-bypass-firewalls/" target="_blank" rel="noreferrer noopener nofollow">New BunkerBuster Linux kernel flaw lets attackers bypass firewalls</a> <span class="b kind">記事</span><span class=sm>（**報道。本記録が Ikotas Labs の説明に到達する唯一の経路である**〈齟齬3〉。 呼称「BunkerBuster」、CVE-2026-157642、発見者が東京の Ikotas Labs であること、 上流へのパッチ提出、実証の内容（Ubuntu 24.04 LTS／Linux 6.8.0-147-generic に対し ip6tables で TCP 2222 の外部接続を DROP した状態で OpenSSH にログイン）、 Ubuntu と Arch Linux での再現、 修正済みカーネル（6.6.166／6.12.123／6.18.69／7.3.10／7.4）、 成立の前提（断片化 IPv6 パケットが届くこと・他に許可している通信に依存すること）、 緩和策と Red Hat の副作用警告、 「過去に悪用された証拠はない」ことを含む。 **原文は英語。本記録中の引用は本記録の訳である。** **本文末尾に広告（イベント告知）が混入しているが、本件とは無関係である**（本記録の確認）。）</span></li></ol></div></div>
+<div id="sec-updates"><div class="blk " id="s19"><h3>この記録の更新履歴</h3><ul class="sm"><li><span class=sm>2026年12月31日</span> <span class="b rev">新規作成</span> **2026年12月30日の BleepingComputer の報道（出典3）を起点に、 Ubuntu（出典1）と Red Hat（出典2）の CVE ページを取得して作成した。** **不備の所在と修正方式は出典1、CVSS・CWE・緩和策は出典2、 呼称・発見者・実証内容・修正済みカーネル版・成立の前提は出典3 に拠る。** **Ikotas Labs の公式アドバイザリは所在を特定できず、 NVD・cve.org にもレコード本文が無いため、 研究者の説明は報道経由であることを discrepancies に明記した。** **Red Hat と研究者で影響の記述が食い違う点、 必要権限の評価が整合しない点、年数が一次資料で確認できない点、 検索結果に同種の別 CVE が混在する点も discrepancies に記録した。** **悪用の有無は CISA の KEV カタログ（出典4・2026年12月30日版）を取得して 収載されていないことを確認した。**</li></ul></div></div>
+<div class="blk " id="s20"><h3>タグ</h3><span class="b tag">Linux カーネル</span><span class="b tag">Netfilter</span><span class="b tag">CVE-2026-157642</span><span class="b tag">BunkerBuster</span><span class="b tag">IPv6</span><span class="b tag">ファイアウォール迂回</span><span class="b tag">Ikotas Labs</span><span class="b tag">Ubuntu</span><span class="b tag">Red Hat</span><span class="b tag">脆弱性</span></div>
+
+<script>
+// 狭い画面では目次を畳んでおく（本文が遠くなるのを避ける）。
+// 広い画面ではサイドバーとして常時表示するので開いたままにする。
+(function () {
+  var toc = document.getElementById('toc');
+  if (!toc) return;
+  var narrow = window.matchMedia('(max-width: 1179px)');
+  function sync(e) { if (e.matches) toc.removeAttribute('open'); else toc.setAttribute('open', ''); }
+  sync(narrow);
+  if (narrow.addEventListener) narrow.addEventListener('change', sync);
+  // 目次から飛んだら、狭い画面では畳んで本文を見せる
+  toc.addEventListener('click', function (ev) {
+    if (ev.target.tagName === 'A' && narrow.matches) toc.removeAttribute('open');
+  });
+})();
+</script>
+
+<footer>
+  インシデント事例DB — 自動生成｜作成 2026-12-31 09:45 JST<br>
+  <b>Part 1（起きたこと）</b>は公表資料・報道に基づく事実の記録です。数値には確度と出所を、
+  出典には一次情報／報道の別を付しています。公表されていない事項は削除せず明示しています。<br>
+  <b>Part 2（学べること）</b>は本記録による評価・示唆であり、当事者の見解ではありません。
+</footer>
+</div>
+</body>
+</html>
